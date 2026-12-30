@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { ModelPicker } from "../../features/agents/ModelPicker";
 import type { AgentModels } from "../../features/agents/agent-models";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { AgentSection } from "../../features/agents/tabs";
@@ -100,27 +101,55 @@ const fieldOf = (agent: Agent, name: string) => {
   return typeof value === "string" ? value : "";
 };
 
-/** A form over the agent's synced config: while clean it shows the config
- * as it arrives; the first edit pins the heads it was made over, and Save
- * revises those, so a stale edit conflicts instead of overwriting. */
-function useDraft<T>(agents: Pick<Agents, "save">, agent: Agent, synced: T) {
-  const [draft, setDraft] = useState<{
-    value: T;
-    base: ConfigBase | undefined;
-  }>();
+type Side = keyof ConfigBase;
+type Fields = Record<string, string>;
+
+/** A form over the agent's synced config, kept per side: an untouched side
+ * shows its config as it arrives; a side's first edit pins the head it was
+ * made over, and Save revises only edited sides against those heads, so a
+ * stale edit conflicts instead of overwriting. A side the relay confirms
+ * leaves the draft, so a retry never resubmits it over its own write. */
+function useDraft(
+  agents: Pick<Agents, "save">,
+  agent: Agent,
+  synced: Record<Side, Fields>,
+) {
+  const [drafts, setDrafts] = useState<
+    Partial<Record<Side, { value: Fields; base: string | null | undefined }>>
+  >({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const dirty = Object.keys(drafts).length > 0;
   // The shared tabs ask before switching away from an unsaved edit.
-  useAgentSaveState(!!draft, saving);
-  const edit = (value: T) =>
-    setDraft({ value, base: draft ? draft.base : agent.configBase });
-  const save = async (config: object) => {
-    const base = draft?.base;
+  useAgentSaveState(dirty, saving);
+  const value = (side: Side) => drafts[side]?.value ?? synced[side];
+  const edit = (side: Side, value: Fields) =>
+    setDrafts((prior) => ({
+      ...prior,
+      [side]: {
+        value,
+        base: prior[side] ? prior[side].base : agent.configBase?.[side],
+      },
+    }));
+  const save = async (config: (side: Side) => object) => {
+    const edited = Object.keys(drafts) as Side[];
     setSaving(true);
     setError("");
     try {
-      await agents.save(agent.key, { config, ...(base && { base }) });
-      setDraft(undefined);
+      await agents.save(
+        agent.key,
+        {
+          config: Object.assign(
+            { ...(agent.config as object) },
+            ...edited.map(config),
+          ),
+          base: Object.fromEntries(
+            edited.map((side) => [side, drafts[side]?.base]),
+          ),
+        },
+        (side) => setDrafts(({ [side]: _confirmed, ...rest }) => rest),
+      );
+      setDrafts({});
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -128,15 +157,14 @@ function useDraft<T>(agents: Pick<Agents, "save">, agent: Agent, synced: T) {
     }
   };
   // Nothing to revise on a side until its config has arrived here.
-  const missing = (side: keyof ConfigBase) =>
+  const missing = (side: Side) =>
     !agent.configProblem && agent.configBase?.[side] === undefined;
   return {
-    value: draft ? draft.value : synced,
-    dirty: !!draft,
+    value,
+    dirty,
     // Locked while saving too: a confirmation clears the draft, so an edit
     // typed meanwhile would be lost.
-    locked: (side: keyof ConfigBase) =>
-      saving || !!agent.configProblem || missing(side),
+    locked: (side: Side) => saving || !!agent.configProblem || missing(side),
     missing,
     edit,
     save,
@@ -170,33 +198,106 @@ function Identity({
   schema: NonNullable<RegisteredAgentType["syncedSettings"]>["schema"];
 }) {
   const names = Object.keys(schema);
-  const form = useDraft(
-    agents,
-    agent,
-    Object.fromEntries(
-      [...names, "instructions"].map((name) => [name, fieldOf(agent, name)]),
+  const form = useDraft(agents, agent, {
+    settings: Object.fromEntries(
+      names.map((name) => [name, fieldOf(agent, name)]),
     ),
-  );
+    instructions: { instructions: fieldOf(agent, "instructions") },
+  });
   const listed = useAgentModels(agents, agent);
-  const listId = useId();
-  const values = form.value;
-  const settingsLocked = form.locked("settings");
-  const set = (name: string, value: string) =>
-    form.edit({ ...values, [name]: value });
+  const values = form.value("settings");
+  const locked = form.locked("settings");
+  const set = (change: Fields) =>
+    form.edit("settings", { ...values, ...change });
+  const offered = suggestions(listed, values);
+  const row = (name: string, rule: string | readonly string[]) => {
+    const label = FIELD_LABELS[name] ?? name;
+    const value = values[name] ?? "";
+    if (name === "model")
+      return (
+        <ModelPicker
+          key={name}
+          label={label}
+          allowCustomModel
+          models={offered.model}
+          value={value}
+          defaultLabel="Server default"
+          defaultDescription="Server default"
+          disabled={locked}
+          onChange={(model) => set({ model })}
+        />
+      );
+    const choices =
+      rule === "string"
+        ? offered[name as "provider" | "effort"]?.map(({ id, label }) => [
+            id,
+            label,
+          ])
+        : (rule as readonly string[]).map((choice) => [
+            choice,
+            CHOICE_LABELS[choice] ?? choice,
+          ]);
+    if (choices?.length) {
+      const options = [["", "Server default"], ...choices];
+      // A saved value the list lacks still shows, and is kept.
+      if (value && !options.some(([id]) => id === value))
+        options.push([value, value]);
+      return (
+        <Select
+          key={name}
+          label={label}
+          variant="preference"
+          value={value}
+          groups={[
+            {
+              label,
+              options: options.map(([value = "", label = ""]) => ({
+                value,
+                label,
+              })),
+            },
+          ]}
+          disabled={locked}
+          onValueChange={(value: string) =>
+            // A new provider has its own models.
+            set(
+              name === "provider"
+                ? { provider: value, model: "" }
+                : { [name]: value },
+            )
+          }
+        />
+      );
+    }
+    return (
+      <PreferenceRow
+        key={name}
+        title={label}
+        trailing={
+          <Input
+            aria-label={label}
+            placeholder="Server default"
+            value={value}
+            disabled={locked}
+            onChange={(event) => set({ [name]: event.target.value })}
+          />
+        }
+      />
+    );
+  };
   return (
     <form
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        // An empty field leaves the setting to the server's default.
-        const settings = Object.fromEntries(
-          names.map((name) => [name, values[name] || undefined]),
+        void form.save((side) =>
+          side === "settings"
+            ? // An empty field leaves the setting to the server's default.
+              Object.fromEntries(
+                names.map((name) => [name, values[name] || undefined]),
+              )
+            : form.value("instructions"),
         );
-        void form.save({
-          ...(agent.config as object),
-          ...settings,
-          instructions: values.instructions ?? "",
-        });
       }}
     >
       <SettingsGroup>
@@ -208,62 +309,19 @@ function Identity({
             </span>
           }
         />
-        {Object.entries(schema).map(([name, rule]) => (
-          <PreferenceRow
-            key={name}
-            title={FIELD_LABELS[name] ?? name}
-            trailing={
-              rule === "string" ? (
-                <Input
-                  aria-label={FIELD_LABELS[name] ?? name}
-                  placeholder="Server default"
-                  list={`${listId}-${name}`}
-                  value={values[name] ?? ""}
-                  disabled={settingsLocked}
-                  onChange={(event) => set(name, event.target.value)}
-                />
-              ) : (
-                <Select
-                  label={FIELD_LABELS[name] ?? name}
-                  variant="compact"
-                  value={values[name] ?? ""}
-                  groups={[
-                    {
-                      label: FIELD_LABELS[name] ?? name,
-                      options: rule.map((value) => ({
-                        value,
-                        label: CHOICE_LABELS[value] ?? value,
-                      })),
-                    },
-                  ]}
-                  disabled={settingsLocked}
-                  onValueChange={(value: string) => set(name, value)}
-                />
-              )
-            }
-          />
-        ))}
+        {Object.entries(schema).map(([name, rule]) => row(name, rule))}
       </SettingsGroup>
       {names.length > 0 && (
         <p className="m-0 text-body-sm text-secondary">
           {listed
-            ? "Suggestions are the models its server last reported. If one doesn't work, the agent says so in its reply to the next mention."
+            ? "These are the models its server last reported. If one doesn't work, the agent says so in its reply to the next mention."
             : "Leave a field empty to use the server's default."}
         </p>
       )}
-      {Object.entries(suggestions(listed, values)).map(([name, options]) => (
-        <datalist key={name} id={`${listId}-${name}`}>
-          {options.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </datalist>
-      ))}
       <AgentInstructions
-        value={values.instructions ?? ""}
+        value={form.value("instructions").instructions ?? ""}
         disabled={form.locked("instructions")}
-        onChange={(instructions) => set("instructions", instructions)}
+        onChange={(instructions) => form.edit("instructions", { instructions })}
       />
       {(form.missing("instructions") ||
         (names.length > 0 && form.missing("settings"))) && <Waiting />}
@@ -328,11 +386,13 @@ function SaveRow({
   );
 }
 
-/** The agent's server-reported model list, read once per agent. */
+/** The agent's server-reported model list, read again whenever its settings
+ * head changes, so a panel opened before its config arrived fills in. */
 function useAgentModels(agents: Pick<Agents, "agentModels">, agent: Agent) {
   const [models, setModels] = useState<AgentModels>();
+  const head = agent.configBase?.settings;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new settings head means its channel may now hold a list
   useEffect(() => {
-    setModels(undefined);
     const abort = new AbortController();
     agents
       .agentModels?.(agent.key, abort.signal)
@@ -341,27 +401,26 @@ function useAgentModels(agents: Pick<Agents, "agentModels">, agent: Agent) {
         // No list: the fields stay typed.
       });
     return () => abort.abort();
-  }, [agents, agent.key]);
+  }, [agents, agent.key, head]);
   return models;
 }
 
-/** Typed-entry suggestions from the list: providers, then the chosen
- * provider's models, then the chosen model's efforts. A typed value is never
- * replaced, so one the list lacks still shows. */
+/** Choices from the list: its providers, the chosen provider's models, and
+ * the chosen model's efforts. */
 export function suggestions(
   listed: AgentModels | undefined,
   values: Record<string, string | undefined>,
-): Record<string, [string, string][]> {
-  if (!listed) return {};
-  const rows = listed.models.filter(
+): Record<"provider" | "model" | "effort", { id: string; label: string }[]> {
+  const all = listed?.models ?? [];
+  const rows = all.filter(
     (row) => !values.provider || row.provider === values.provider,
   );
   const model = rows.find((row) => row.id === values.model);
   return {
-    provider: [
-      ...new Set(listed.models.flatMap((row) => row.provider ?? [])),
-    ].map((provider) => [provider, provider]),
-    model: rows.map((row) => [row.id, row.label]),
-    effort: (model?.efforts ?? []).map((effort) => [effort, effort]),
+    provider: [...new Set(all.flatMap((row) => row.provider ?? []))].map(
+      (id) => ({ id, label: id }),
+    ),
+    model: rows.map(({ id, label }) => ({ id, label })),
+    effort: (model?.efforts ?? []).map((id) => ({ id, label: id })),
   };
 }

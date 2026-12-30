@@ -2245,7 +2245,12 @@ export type Agents = {
   portTeam(input: Readonly<{ id: string; type: string }>): Promise<TeamPort>;
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
-  save(agent: AgentKey, change: AgentChange): Promise<void>;
+  save(
+    agent: AgentKey,
+    change: AgentChange,
+    /** Called as each synced side's revision is confirmed. */
+    onRevision?: (side: Side, revision: string) => void,
+  ): Promise<void>;
   /** Saves only this owner's device preference, independently of Save. */
   setSharedChannels?(agent: AgentKey, value: SharedChannels): Promise<void>;
   /** Saves `list` as the agent's MCP servers with its settings, which sync

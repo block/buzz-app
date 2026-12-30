@@ -89,10 +89,14 @@ it("saves instructions as a revision of the head it opened", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await vi.waitFor(() =>
-    expect(service.save).toHaveBeenCalledWith(agent.key, {
-      config: { instructions: "new" },
-      base: { instructions: "head1" },
-    }),
+    expect(service.save).toHaveBeenCalledWith(
+      agent.key,
+      {
+        config: { instructions: "new" },
+        base: { instructions: "head1" },
+      },
+      expect.any(Function),
+    ),
   );
 });
 
@@ -144,10 +148,14 @@ it("saves twice in a row, each on the head the last save left", async () => {
   };
   await edit("one");
   await edit("two");
-  expect(service.save).toHaveBeenLastCalledWith(agent.key, {
-    config: { instructions: "two" },
-    base: { instructions: "head2" },
-  });
+  expect(service.save).toHaveBeenLastCalledWith(
+    agent.key,
+    {
+      config: { instructions: "two" },
+      base: { instructions: "head2" },
+    },
+    expect.any(Function),
+  );
 });
 
 it("shows config that arrives while the form is clean", () => {
@@ -198,9 +206,7 @@ it("labels the synced settings and their choices in plain words", () => {
     />,
   );
   fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
-  expect((screen.getByLabelText("Model") as HTMLInputElement).placeholder).toBe(
-    "Server default",
-  );
+
   expect(screen.getAllByText("Session scope").length).toBeGreaterThan(0);
   expect(screen.queryByText("scope")).toBeNull();
 });
@@ -221,6 +227,7 @@ it("locks the instructions while a save is out, so a later edit isn't lost", asy
 });
 
 const goose = {
+  title: "goose",
   syncedSettings: {
     schema: { model: "string", provider: "string", effort: "string" },
   },
@@ -233,8 +240,10 @@ const listed = {
     { id: "m2", label: "Model two", provider: "p2" },
   ],
 };
+const synced = (config: object, configBase: object = { settings: "s1" }) =>
+  ({ ...agent, config, configBase }) as Agent;
 
-it("suggests the server's models and says what they are", async () => {
+it("offers the server's providers and thinking as local dropdowns", async () => {
   const service = {
     ...agents([]),
     agentModels: vi.fn(async () => listed),
@@ -242,103 +251,163 @@ it("suggests the server's models and says what they are", async () => {
   render(
     <RemoteAgentTabs
       agents={service}
-      agent={
-        {
-          ...agent,
-          config: { model: "typed-own" },
-          configBase: { settings: "s1" },
-        } as Agent
-      }
+      agent={synced({ provider: "p1", model: "m1", effort: "kept" })}
       type={goose}
     />,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
   await screen.findByText(/models its server last reported/);
   expect(screen.queryByText(/checks/)).toBeNull();
-  const model = screen.getByLabelText("Model") as HTMLInputElement;
-  // A saved value the list lacks still shows, unchanged.
-  expect(model.value).toBe("typed-own");
-  const options = [...(model.list?.options ?? [])].map((o) => o.value);
-  expect(options).toEqual(["m1", "m2"]);
+  // Lists, not text boxes, once the server reported choices.
+  expect(screen.queryByRole("textbox", { name: "Provider" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Thinking" })).toBeNull();
+  // A saved value the list lacks still shows.
+  expect(screen.getAllByText("kept").length).toBeGreaterThan(0);
 });
 
-it("without a list, keeps the fields typed with no suggestions", () => {
+it("without a list, keeps provider and thinking typed", () => {
   render(
-    <RemoteAgentTabs
-      agents={agents([])}
-      agent={{ ...agent, configBase: { settings: "s1" } } as Agent}
-      type={goose}
-    />,
+    <RemoteAgentTabs agents={agents([])} agent={synced({})} type={goose} />,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
-  expect((screen.getByLabelText("Model") as HTMLInputElement).list).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Provider" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Thinking" })).toBeTruthy();
   expect(screen.getByText(/server's default/)).toBeTruthy();
+});
+
+it("reads the list again once the config arrives", async () => {
+  const agentModels = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValue(listed);
+  const service = { ...agents([]), agentModels } as unknown as Agents;
+  const { rerender } = render(
+    <RemoteAgentTabs agents={service} agent={agent} type={goose} />,
+  );
+  await vi.waitFor(() => expect(agentModels).toHaveBeenCalledTimes(1));
+  rerender(
+    <RemoteAgentTabs agents={service} agent={synced({})} type={goose} />,
+  );
+  await screen.findByText(/models its server last reported/);
 });
 
 it("narrows models to the provider and efforts to the model", () => {
   expect(suggestions(listed, { provider: "p1", model: "m1" })).toEqual({
     provider: [
-      ["p1", "p1"],
-      ["p2", "p2"],
+      { id: "p1", label: "p1" },
+      { id: "p2", label: "p2" },
     ],
-    model: [["m1", "Model one"]],
+    model: [{ id: "m1", label: "Model one" }],
     effort: [
-      ["low", "low"],
-      ["high", "high"],
+      { id: "low", label: "low" },
+      { id: "high", label: "high" },
     ],
   });
   expect(suggestions(listed, { model: "m2" }).effort).toEqual([]);
-  expect(suggestions(undefined, {})).toEqual({});
+  expect(suggestions(undefined, {}).model).toEqual([]);
 });
 
-it("opens on Identity: harness, its settings, then instructions, in one Save", async () => {
+it("saves only the edited sides, each on the head it opened", async () => {
   const service = agents([]);
   render(
     <RemoteAgentTabs
       agents={service}
-      agent={
-        {
-          ...agent,
-          config: { instructions: "old", model: "m1" },
-          configBase: { instructions: "head1", settings: "s1" },
-        } as Agent
-      }
-      type={{ title: "goose", ...(goose as object) } as never}
+      agent={synced(
+        { instructions: "old", provider: "p1" },
+        { instructions: "head1", settings: "s1" },
+      )}
+      type={goose}
     />,
   );
   expect(screen.getByText("Harness")).toBeTruthy();
-  expect(screen.getByText("goose")).toBeTruthy();
-  expect(screen.getAllByText("Thinking").length).toBeGreaterThan(0);
   expect(screen.queryByRole("tab", { name: "Model" })).toBeNull();
-  fireEvent.change(screen.getByLabelText("Model"), {
-    target: { value: "m2" },
-  });
   fireEvent.change(screen.getByLabelText("Instructions"), {
     target: { value: "new" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await vi.waitFor(() =>
-    expect(service.save).toHaveBeenCalledWith(agent.key, {
-      config: { instructions: "new", model: "m2" },
-      base: { instructions: "head1", settings: "s1" },
-    }),
+    expect(service.save).toHaveBeenCalledWith(
+      agent.key,
+      {
+        config: { instructions: "new", provider: "p1" },
+        base: { instructions: "head1" },
+      },
+      expect.any(Function),
+    ),
   );
 });
 
-it("locks only the fields whose config hasn't arrived", () => {
-  render(
+it("retries only the side that failed after the other saved", async () => {
+  const save = vi
+    .fn()
+    .mockImplementationOnce(async (_key, _change, saved) => {
+      saved("settings", "s2");
+      throw new Error("Instructions refused");
+    })
+    .mockResolvedValue(undefined);
+  const service = { ...agents([]), save } as unknown as Agents;
+  const opened = synced(
+    { instructions: "old", provider: "p1" },
+    { instructions: "head1", settings: "s1" },
+  );
+  const { rerender } = render(
+    <RemoteAgentTabs agents={service} agent={opened} type={goose} />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Provider" }), {
+    target: { value: "p2" },
+  });
+  fireEvent.change(screen.getByLabelText("Instructions"), {
+    target: { value: "new" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Instructions refused");
+  expect(save.mock.calls[0]?.[1].base).toEqual({
+    settings: "s1",
+    instructions: "head1",
+  });
+  // The settings save arrives; the instructions edit is still pending.
+  rerender(
     <RemoteAgentTabs
-      agents={agents([])}
-      agent={agent}
-      type={{ title: "goose", ...(goose as object) } as never}
+      agents={service}
+      agent={synced(
+        { instructions: "old", provider: "p2" },
+        { instructions: "head1", settings: "s2" },
+      )}
+      type={goose}
     />,
   );
-  expect((screen.getByLabelText("Model") as HTMLInputElement).disabled).toBe(
-    true,
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1]?.[1]).toEqual({
+    config: { instructions: "new", provider: "p2" },
+    base: { instructions: "head1" },
+  });
+});
+
+it("keeps showing settings that arrive after an instructions edit", () => {
+  const { rerender } = render(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={synced({ instructions: "old" }, { instructions: "head1" })}
+      type={goose}
+    />,
   );
-  expect(
-    (screen.getByLabelText("Instructions") as HTMLTextAreaElement).disabled,
-  ).toBe(false);
+  const provider = () =>
+    screen.getByRole("textbox", { name: "Provider" }) as HTMLInputElement;
+  expect(provider().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Instructions"), {
+    target: { value: "new" },
+  });
+  rerender(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={synced(
+        { instructions: "old", provider: "p1" },
+        { instructions: "head1", settings: "s1" },
+      )}
+      type={goose}
+    />,
+  );
+  expect(provider().value).toBe("p1");
+  expect(provider().disabled).toBe(false);
 });
 
 it("shows Pi only its harness and instructions", () => {
@@ -350,6 +419,6 @@ it("shows Pi only its harness and instructions", () => {
     />,
   );
   expect(screen.getByText("Pi")).toBeTruthy();
-  expect(screen.queryByLabelText("Model")).toBeNull();
+  expect(screen.queryByText("Model")).toBeNull();
   expect(screen.getByLabelText("Instructions")).toBeTruthy();
 });

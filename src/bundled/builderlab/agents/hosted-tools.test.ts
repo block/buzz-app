@@ -161,8 +161,21 @@ async function fixture() {
     for (const watcher of watchers) watcher();
   };
   const listed = [agent];
+  // Whether plugins have finished starting, and who watches that.
+  const plugins = { settled: true, watchers: new Set<() => void>() };
+  const settle = (settled: boolean) => {
+    plugins.settled = settled;
+    for (const watcher of plugins.watchers) watcher();
+  };
   const start = () =>
     tools.start({
+      plugins: {
+        settled: () => plugins.settled,
+        subscribe: (watcher) => {
+          plugins.watchers.add(watcher);
+          return () => plugins.watchers.delete(watcher);
+        },
+      },
       agents: {
         snapshot: () => ({ agents: listed }) as never,
         subscribe: () => () => {},
@@ -177,6 +190,7 @@ async function fixture() {
     session,
     start,
     reconnect,
+    settle,
     clientFor,
     server,
     serve,
@@ -296,6 +310,98 @@ it("stops asking a server that has no tool call routes", async () => {
   expect(h.release).toHaveBeenCalledTimes(1);
   stop();
   expect(h.release).toHaveBeenCalledTimes(1);
+});
+
+it("asks a server without the routes again after a while and on a new connection", async () => {
+  const h = await fixture();
+  h.claimToolCall.mockRejectedValue(
+    Object.assign(new Error("missing"), { status: 404 }),
+  );
+  h.turns.push({ agent: agent.pubkey, state: "working", timestamp: 0 });
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(299_000);
+  expect(h.claimToolCall).toHaveBeenCalledTimes(1);
+  // The answer is old: the agent's turn is reason to ask once more.
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.claimToolCall).toHaveBeenCalledTimes(2);
+  expect(h.activate).toHaveBeenCalledTimes(2);
+  h.reconnect();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.claimToolCall).toHaveBeenCalledTimes(3);
+  stop();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(h.claimToolCall).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a result whose lease ran out and settles it under the next claim's lease", async () => {
+  const h = await fixture();
+  h.claimToolCall
+    .mockResolvedValueOnce(claimed("lease-1"))
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(claimed("lease-2"));
+  h.settleToolCall.mockResolvedValueOnce(false);
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.settleToolCall).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  // The next claim of the call does not run its tool again.
+  expect(h.callHostedTool).toHaveBeenCalledTimes(1);
+  expect(h.settleToolCall).toHaveBeenCalledTimes(2);
+  expect(h.settleToolCall).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ lease: "lease-2" }),
+    { text: "done", isError: false },
+    expect.any(AbortSignal),
+    expect.any(Function),
+  );
+  stop();
+});
+
+it("gives up a result whose lease ran out when no claim follows before the deadline", async () => {
+  const h = await fixture();
+  h.claimToolCall.mockResolvedValueOnce(claimed("lease-1"));
+  h.settleToolCall.mockResolvedValueOnce(false);
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(130_000);
+  expect(h.settleToolCall).toHaveBeenCalledTimes(1);
+  // The call is over, so nothing keeps the agent asked.
+  const asked = h.claimToolCall.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.claimToolCall).toHaveBeenCalledTimes(asked);
+  stop();
+});
+
+it("starts a call only after plugins have finished starting", async () => {
+  const h = await fixture();
+  h.settle(false);
+  h.claimToolCall.mockResolvedValueOnce(claimed("lease-1"));
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.callHostedTool).not.toHaveBeenCalled();
+  expect(h.settleToolCall).not.toHaveBeenCalled();
+  h.settle(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.callHostedTool).toHaveBeenCalledTimes(1);
+  expect(h.settleToolCall).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+it("settles once a tool that failed with an abort of its own", async () => {
+  const h = await fixture();
+  h.callHostedTool.mockRejectedValueOnce(
+    new DOMException("The request timed out.", "AbortError"),
+  );
+  h.claimToolCall.mockResolvedValueOnce(claimed("lease-1"));
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.settleToolCall).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ lease: "lease-1" }),
+    { text: "The request timed out.", isError: true },
+    expect.any(AbortSignal),
+    expect.any(Function),
+  );
+  stop();
 });
 
 it("learns what each agent may call from its server's answers, before any call", async () => {

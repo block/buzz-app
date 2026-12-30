@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useAgentIdentities } from "../../features/agents/use-known";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { useHeaderChannel } from "../../features/relay/listed-channel";
 import type { RelaySession } from "../../features/relay/session";
 import { ownSolo } from "../../features/solo/labels";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -8,58 +9,87 @@ import { GlobeIcon, UsersIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { RowEndMark } from "./RowEnd";
 
-/** Unknown classification is not evidence of a private conversation. Only a
- * verified current roster plus a known non-agent profile supplies Shared. */
-function useSharedWithPeople(
+/** View only and Public chats are readable by the whole community. A pending
+ * classification is not evidence; a cached Public one still warns. */
+const visibleToCommunity = (channel: ChannelSummary | undefined) =>
+  channel?.channelType === "solo" &&
+  channel.visibility === "public" &&
+  !channel.metadataPending;
+
+/** The roster that can prove a chat is shared: a verified current one. */
+const sharedRoster = (channel: ChannelSummary | undefined) =>
+  channel?.channelType === "solo" && !channel.cached
+    ? channel.members
+    : undefined;
+
+const sharingMarks = {
+  community: { Icon: GlobeIcon, label: "Anyone in the community can view" },
+  people: { Icon: UsersIcon, label: "Shared with people" },
+} as const;
+
+export type ChatSharing = (typeof sharingMarks)[keyof typeof sharingMarks];
+
+/** How far a chat reaches beyond its owner: the whole community outranks the
+ * people added to it. Only a known non-agent profile counts as a person, and
+ * unknown is not evidence of a private chat. Selects the answer, so profile
+ * traffic re-renders only when it changes. */
+function useSharing(
   session: RelaySession,
-  channel: ChannelSummary | undefined,
-) {
-  const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
-  );
+  channelId: string | undefined,
+  roster: readonly string[] | undefined,
+  community: boolean,
+): ChatSharing | undefined {
   const identities = useAgentIdentities(session);
-  const roles = useSyncExternalStore(
-    session.memberAdministration.subscribe,
-    () =>
-      channel ? session.memberAdministration.snapshot(channel.id) : undefined,
-  );
-  const human =
-    !channel?.cached &&
-    channel?.members?.some((key) => {
+  const withPeople = () => {
+    if (!channelId || !roster) return false;
+    const profiles = session.profiles.snapshot();
+    const roles =
+      session.memberAdministration.snapshot(channelId)?.authority.roles;
+    return roster.some((key) => {
       const profile = profiles.get(key);
       return (
         key !== session.viewer &&
-        roles?.authority.roles[key] !== "bot" &&
-        profile &&
+        roles?.[key] !== "bot" &&
+        !!profile &&
         !profile.isAgent &&
         !profile.nameIsFallback &&
         !identities.some((agent) => agent.pubkey === key)
       );
     });
-  return !!human;
-}
-
-/** View only and Public chats are readable by the whole community. A pending
- * classification is not evidence; a cached Public one still warns. */
-const visibleToCommunity = (channel: ChannelSummary | undefined) =>
-  channel?.visibility === "public" && !channel.metadataPending;
-
-/** How far a chat reaches beyond its owner: the whole community outranks the
- * people added to it. */
-export function useChatSharing(
-  session: RelaySession,
-  channel: ChannelSummary | undefined,
-) {
-  const people = useSharedWithPeople(session, channel);
-  if (visibleToCommunity(channel)) return sharingMarks.community;
+  };
+  useSyncExternalStore(session.profiles.subscribe, withPeople);
+  const people = useSyncExternalStore(
+    session.memberAdministration.subscribe,
+    withPeople,
+  );
+  if (community) return sharingMarks.community;
   return people ? sharingMarks.people : undefined;
 }
 
-const sharingMarks = {
-  community: { Icon: GlobeIcon, label: "Anyone in the community can view" },
-  people: { Icon: UsersIcon, label: "Shared" },
-} as const;
+/** A chat's sharing for its sidebar row, which already holds its summary. */
+export const useChatSharing = (
+  session: RelaySession,
+  channel: ChannelSummary | undefined,
+) =>
+  useSharing(
+    session,
+    channel?.id,
+    sharedRoster(channel),
+    visibleToCommunity(channel),
+  );
+
+/** The same sharing for a header, which follows single facts about its chat
+ * rather than the summary every message replaces. */
+export const useHeaderChatSharing = (
+  session: RelaySession,
+  channelId: string,
+) =>
+  useSharing(
+    session,
+    channelId,
+    useHeaderChannel(session.channels, channelId, sharedRoster),
+    useHeaderChannel(session.channels, channelId, visibleToCommunity),
+  );
 
 /** The person whose Solo chat another member is viewing. Absent in the
  * viewer's own chats and until the creator's profile is known. */

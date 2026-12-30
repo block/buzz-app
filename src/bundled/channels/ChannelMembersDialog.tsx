@@ -71,7 +71,11 @@ import {
 } from "../../features/search/person-match";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import styles from "./ChannelMembersDialog.module.css";
-import { SoloOwnerAvatar, soloOwnerLabel } from "./ChatSharedMark";
+import {
+  SoloOwnerAvatar,
+  soloOwnerLabel,
+  useHeaderChatSharing,
+} from "./ChatSharedMark";
 import {
   authorizeMemberChange,
   type MemberChange,
@@ -523,6 +527,8 @@ export function ChannelMembersButton({
   const setOpen = presentation ? presentation.onOpenChange : setLocalOpen;
   const trigger = useRef<HTMLButtonElement>(null);
   const access = useHeaderChannel(session.channels, channelId, memberAccess);
+  const sharing = useHeaderChatSharing(session, channelId);
+  const SharingIcon = sharing?.Icon ?? UsersIcon;
   return (
     <>
       {conversationName !== undefined ? (
@@ -533,6 +539,7 @@ export function ChannelMembersButton({
           name={conversationName}
           access={access}
           detail={owner && soloOwnerLabel(owner)}
+          sharing={sharing}
           aria-expanded={open}
           onClick={() => setOpen(true)}
         />
@@ -540,8 +547,16 @@ export function ChannelMembersButton({
         <IconButton
           ref={trigger}
           size="sm"
-          aria-label={owner ? `${label}, ${soloOwnerLabel(owner)}` : label}
-          title={owner ? soloOwnerLabel(owner) : label}
+          aria-label={[
+            label,
+            owner && soloOwnerLabel(owner),
+            sharing?.label.toLowerCase(),
+          ]
+            .filter(Boolean)
+            .join(", ")}
+          title={[owner ? soloOwnerLabel(owner) : label, sharing?.label]
+            .filter(Boolean)
+            .join(" · ")}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen(true)}
@@ -549,7 +564,7 @@ export function ChannelMembersButton({
             owner ? (
               <SoloOwnerAvatar owner={owner} />
             ) : (
-              <UsersIcon size="1rem" aria-hidden="true" />
+              <SharingIcon size="1rem" aria-hidden="true" />
             )
           }
         />

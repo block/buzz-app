@@ -65,9 +65,11 @@ export function configSupport(info: unknown): ConfigSupport {
   };
 }
 
+const PUBKEY = /^[0-9a-f]{64}$/;
+
 /** The subject label of an agent's or team's config channel. */
 export const agentSubject = (pubkey: string) => {
-  if (!/^[0-9a-f]{64}$/.test(pubkey)) throw new Error("Invalid agent pubkey");
+  if (!PUBKEY.test(pubkey)) throw new Error("Invalid agent pubkey");
   return pubkey;
 };
 export const teamSubject = (team: string) => teamLabel(team);
@@ -96,6 +98,7 @@ export type ConfigChannel = Readonly<{
   id: string;
   archived: boolean;
   members?: readonly string[] | undefined;
+  cached?: true;
 }>;
 
 /** A verified config channel of `family` for `subject`, made by `owner`.
@@ -166,6 +169,33 @@ export function createConfigChannels(
     return [...selected.values()];
   }
 
+  /** The owner's agent config channels, archived ones included: the selected
+   * (oldest) one per agent pubkey. Returns `undefined` when the raw page
+   * truncated newest-first, so callers fall back to targeted lookups. */
+  async function agents(
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, ConfigChannel> | undefined> {
+    const findLabeled = session.channels.findLabeled;
+    if (!findLabeled) throw new Error("Config channels are unavailable");
+    const found = await findLabeled(
+      { creator: owner, label: "agent-config" },
+      { consistency: "strong", complete: true, ...(signal ? { signal } : {}) },
+    );
+    if (!found) return undefined;
+    const selected = new Map<string, ConfigChannel>();
+    for (const channel of found) {
+      for (const label of channel.labels ?? []) {
+        if (
+          PUBKEY.test(label) &&
+          !selected.has(label) &&
+          isConfig(channel, owner, "agent-config", label)
+        )
+          selected.set(label, view(channel));
+      }
+    }
+    return selected;
+  }
+
   /** Find, and create only when a complete lookup found none. Concurrent
    * creators each make one; every client then selects the oldest. */
   async function ensure(
@@ -224,6 +254,7 @@ export function createConfigChannels(
   return {
     find,
     teams,
+    agents,
     /** Whether `pubkey`'s newest profile carries this owner's NIP-OA proof. */
     owns,
     ensure,
@@ -283,4 +314,5 @@ const view = (channel: ChannelSummary): ConfigChannel => ({
   id: channel.id,
   archived: !!channel.archived,
   members: channel.members,
+  ...(channel.cached ? { cached: true as const } : {}),
 });

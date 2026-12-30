@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex } from "nostr-tools/utils";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import type { EventTemplate } from "nostr-tools";
 import { describe, expect, it, vi } from "vitest";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import type { VerifiedEvent } from "nostr-tools";
 import type {
   ArtifactSyncSnapshot,
   ArtifactSyncView,
 } from "../relay/artifact-sync";
 import { PublishRejected } from "../relay/outbox";
+import { createRelaySession } from "../relay/session";
 import { keypair, signed } from "../relay/testing";
 import {
   AgentConfigStore,
@@ -24,11 +28,16 @@ import {
   changes,
   type ConfigAgent,
   fields,
+  sessionFeed,
 } from "./community-config";
 import { type ConfigFeed, createConfigSync } from "./config-sync";
 import { createConfigWriter } from "./config-writes";
 import { memoryStorage } from "./test-fakes";
-import { teamSubject } from "./config-channels";
+import {
+  type ConfigChannel,
+  createConfigChannels,
+  teamSubject,
+} from "./config-channels";
 import { SyncedTeams, teamSources } from "./team-config";
 
 const key = generateSecretKey();
@@ -606,10 +615,16 @@ describe("a newly selected channel", () => {
   });
 
   it("a connection moves settings in when the attach for a late schema failed", async () => {
-    const f = setup();
+    let failSave = false;
+    const f = setup({
+      beforePublish() {
+        if (!failSave) return;
+        failSave = false;
+        throw new Error("offline");
+      },
+    });
     await f.configs.attach([agent]);
-    f.ensure.mockRejectedValueOnce(new Error("offline"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    failSave = true;
     await f.configs.attach([
       {
         ...agent,
@@ -617,8 +632,9 @@ describe("a newly selected channel", () => {
         config: { instructions: "local text", model: "m1" },
       },
     ]);
-    warn.mockRestore();
-    expect(f.configs.binding(agent.pubkey)?.settings).toBeUndefined();
+    // Adopting a schema on an already-bound channel makes no channel lookup.
+    expect(f.ensure).toHaveBeenCalledOnce();
+    expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("local");
     await f.configs.reconnected();
     expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("synced");
     const head = f.heads.get(await artifactD("buzz.agent.settings", channel));
@@ -1305,5 +1321,995 @@ describe("settings fields", () => {
       }),
     );
     expect(JSON.parse(JSON.stringify(off))).not.toHaveProperty("modelRoute");
+  });
+});
+
+describe("batched startup attach", () => {
+  const makeAgent = (
+    index: number,
+    schema?: ConfigAgent["schema"],
+  ): ConfigAgent => ({
+    pubkey: (index + 1).toString(16).padStart(64, "0"),
+    name: `Agent ${index}`,
+    type: "example/echo",
+    config: {
+      instructions: `local ${index}`,
+      ...(schema ? { model: "m1" } : {}),
+    },
+    ...(schema ? { schema } : {}),
+  });
+
+  const channelId = (index: number) =>
+    `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, "0")}`;
+
+  function matchesFilter(filter: ReadFilter, event: RelayEvent) {
+    if (filter.kinds && !filter.kinds.includes(event.kind)) return false;
+    if (filter.authors && !filter.authors.includes(event.pubkey)) return false;
+    return Object.entries(filter).every(
+      ([name, values]) =>
+        !name.startsWith("#") ||
+        event.tags.some(
+          ([tagName, value]) =>
+            tagName === name.slice(1) &&
+            (values as readonly string[]).includes(value ?? ""),
+        ),
+    );
+  }
+
+  function batchFixture(options: {
+    agentsLookup: (
+      signal?: AbortSignal,
+    ) => Promise<ReadonlyMap<string, ConfigChannel> | undefined>;
+    ensure?: (
+      family: string,
+      subject: string,
+      name: string,
+      signal?: AbortSignal,
+    ) => Promise<ConfigChannel>;
+    addMember?: (
+      id: string,
+      pubkey: string,
+      signal?: AbortSignal,
+    ) => Promise<{ status: "confirmed" | "failed"; error?: string }>;
+    online?: () => boolean;
+  }) {
+    const store = new AgentConfigStore(memoryStorage());
+    const bind = vi.fn(async (_bindings: readonly unknown[]) => {});
+    const ensure = vi.fn(
+      options.ensure ??
+        (async (_family, subject) => ({
+          id: `ch-${subject.slice(-4)}`,
+          archived: false,
+          members: ["o", subject],
+        })),
+    );
+    const addMember = vi.fn(
+      options.addMember ?? (async () => ({ status: "confirmed" as const })),
+    );
+    const agentsLookup = vi.fn(options.agentsLookup);
+    const heads = new Map<string, RelayEvent>();
+    const read: SnapshotRead = async (filters) => {
+      const head = heads.get(filters[0]?.["#d"]?.[0] ?? "");
+      return head ? [head] : [];
+    };
+    const configs = agentConfigs({
+      channels: {
+        agents: agentsLookup,
+        ensure,
+        find: async () => undefined,
+        archive: async () => {},
+        archived: async () => false,
+        addMember,
+        removeMember: async () => ({ status: "confirmed" }),
+        teams: async () => [],
+        owns: async () => true,
+      },
+      sync: { bind, unbind: () => {}, dispose: () => {} },
+      writer: createConfigWriter({
+        owner: "o",
+        read,
+        store,
+        maxEventBytes: 512 * 1024,
+        signal: new AbortController().signal,
+        online: options.online ?? (() => true),
+        writer: {
+          sign: async (template) => sign(template),
+          publish: async (event) => {
+            const d = tag(event, "d") ?? "";
+            heads.set(d, event);
+          },
+        },
+      }),
+      teams: new SyncedTeams(memoryStorage()),
+      online: options.online ?? (() => true),
+      read,
+      store,
+      owner: "o",
+      community: "c",
+      signal: new AbortController().signal,
+      changed: () => {},
+    });
+    return { configs, bind, ensure, addMember, agentsLookup, heads, store };
+  }
+
+  it("attaches 10 steady-state local agents with exactly 3 strong relay reads", async () => {
+    const owner = keypair();
+    const relay = keypair();
+    const agentKeys = Array.from({ length: 10 }, () => keypair());
+    const agentList: ConfigAgent[] = agentKeys.map((kp, index) => ({
+      pubkey: kp.pubkey,
+      name: `Agent ${index}`,
+      type: "example/echo",
+      schema: { model: "string" },
+      config: { instructions: `local ${index}`, model: "m1" },
+    }));
+    const records: RelayEvent[] = [];
+    const artifacts: VerifiedEvent[] = [];
+    for (const [i, kp] of agentKeys.entries()) {
+      const id = channelId(i);
+      const pk = kp.pubkey;
+      records.push(
+        signed(relay, {
+          kind: 39000,
+          content: "",
+          created_at: 100 + i,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["t", "agent-config"],
+            ["t", pk],
+            ["P", owner.pubkey],
+            ["private"],
+            ["created_at", String(100 + i)],
+          ],
+        }),
+        signed(relay, {
+          kind: 39002,
+          content: "",
+          created_at: 100 + i,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["p", owner.pubkey, "", "owner"],
+            ["p", pk, "", "member"],
+          ],
+        }),
+      );
+      const dInstructions = await artifactD("buzz.agent.instructions", id);
+      const dSettings = await artifactD("buzz.agent.settings", id);
+      artifacts.push(
+        signed(
+          owner,
+          artifactTemplate({
+            channel: id,
+            type: "buzz.agent.instructions",
+            d: dInstructions,
+            op: "create",
+            title: "Agent instructions",
+            content: JSON.stringify({ version: 1, text: `synced ${i}` }),
+          }),
+        ) as VerifiedEvent,
+        signed(
+          owner,
+          artifactTemplate({
+            channel: id,
+            type: "buzz.agent.settings",
+            d: dSettings,
+            op: "create",
+            title: "Agent settings",
+            content: JSON.stringify({
+              version: 1,
+              agentType: "example/echo",
+              settings: { model: "m1" },
+            }),
+          }),
+        ) as VerifiedEvent,
+      );
+    }
+
+    const strongReads: (readonly ReadFilter[])[] = [];
+    let syncOpens = 0;
+    const owned = createRelaySession({
+      viewer: owner.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: "https://one.example",
+      channelIdentity: true,
+      artifactSync: true,
+      media: () => undefined,
+      query(filters) {
+        if (filters.some((f) => f.consistency === "strong"))
+          strongReads.push(filters);
+        return Promise.resolve(
+          records.filter((event) =>
+            filters.some((filter) => matchesFilter(filter, event)),
+          ),
+        );
+      },
+      subscribe(callbacks) {
+        callbacks.state({ status: "connected", routes: [] });
+        return {
+          update() {},
+          retry() {},
+          dispose() {},
+          syncArtifacts(filter, sink) {
+            syncOpens++;
+            queueMicrotask(() => {
+              for (const event of artifacts)
+                if (filter["#h"]?.includes(tag(event, "h") ?? ""))
+                  sink.event(event);
+              sink.eose();
+            });
+            return () => {};
+          },
+        };
+      },
+    });
+    try {
+      const { session } = owned;
+      const read = session.snapshotRead;
+      if (!read) throw new Error("snapshotRead unavailable");
+      const store = new AgentConfigStore(memoryStorage());
+      const feed = sessionFeed(session, read, relay.pubkey);
+      const sync = createConfigSync(store, feed, owner.pubkey, "c");
+      const channels = createConfigChannels(session, owner.pubkey, feed);
+      const configs = agentConfigs({
+        channels: { ...channels, teams: async () => [] },
+        sync,
+        writer: createConfigWriter({
+          owner: owner.pubkey,
+          read,
+          store,
+          maxEventBytes: 512 * 1024,
+          signal: new AbortController().signal,
+          online: () => true,
+          writer: {
+            sign: async (t) => signed(owner, t),
+            publish: async () => {},
+          },
+        }),
+        read,
+        store,
+        teams: new SyncedTeams(memoryStorage()),
+        online: () => true,
+        owner: owner.pubkey,
+        community: "c",
+        signal: new AbortController().signal,
+        changed: () => {},
+      });
+      await configs.attach(agentList);
+      for (const item of agentList) {
+        expect(configs.binding(item.pubkey)?.instructions?.mode).toBe("synced");
+        expect(configs.binding(item.pubkey)?.settings?.mode).toBe("synced");
+      }
+      // 1) findLabeled 39000, 2) resolve 39000+39002, 3) batched confirm 39000+39002.
+      expect(strongReads).toHaveLength(3);
+      expect(
+        strongReads.some((fs) => fs.some((f) => f.kinds?.includes(0))),
+      ).toBe(false);
+      expect(
+        strongReads.some((fs) => fs.some((f) => f.kinds?.includes(39001))),
+      ).toBe(false);
+      expect(syncOpens).toBe(1);
+      configs.dispose();
+    } finally {
+      owned.dispose();
+    }
+  });
+
+  it("re-adds an owned agent missing from its strong roster", async () => {
+    const owner = keypair();
+    const relay = keypair();
+    const ownedBot = keypair();
+    const siblingBot = keypair();
+    const chOwned = channelId(0);
+    const chSibling = channelId(1);
+    const authTag = (target: string) => [
+      "auth",
+      owner.pubkey,
+      "",
+      bytesToHex(
+        schnorr.sign(
+          new Uint8Array(
+            createHash("sha256").update(`nostr:agent-auth:${target}:`).digest(),
+          ),
+          owner.secret,
+        ),
+      ),
+    ];
+    const membersByChannel = new Map<string, string[]>([
+      [chOwned, [owner.pubkey]],
+      [chSibling, [owner.pubkey, siblingBot.pubkey]],
+    ]);
+    const published: RelayEvent[] = [];
+    const buildRecords = () => [
+      signed(ownedBot, {
+        kind: 0,
+        content: "{}",
+        tags: [authTag(ownedBot.pubkey)],
+      }),
+      ...(
+        [
+          [chOwned, ownedBot.pubkey],
+          [chSibling, siblingBot.pubkey],
+        ] as const
+      ).flatMap(([id, pk]) => [
+        signed(relay, {
+          kind: 39000,
+          content: "",
+          created_at: 100,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["t", "agent-config"],
+            ["t", pk],
+            ["P", owner.pubkey],
+            ["private"],
+            ["created_at", "100"],
+          ],
+        }),
+        signed(relay, {
+          kind: 39001,
+          content: "",
+          created_at: 100,
+          tags: [
+            ["d", id],
+            ["p", owner.pubkey, "owner"],
+          ],
+        }),
+        signed(relay, {
+          kind: 39002,
+          content: "",
+          created_at: 100,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ...(membersByChannel.get(id) ?? []).map((p) => [
+              "p",
+              p,
+              "",
+              p === owner.pubkey ? "owner" : "member",
+            ]),
+          ],
+        }),
+      ]),
+    ];
+
+    const owned = createRelaySession({
+      viewer: owner.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: "https://one.example",
+      channelIdentity: true,
+      memberAdministration: {
+        sign: async (template) => signed(owner, template),
+        publish: async (event) => {
+          published.push(event);
+          const id = tag(event, "h") ?? "";
+          const pk = tag(event, "p") ?? "";
+          const list = membersByChannel.get(id);
+          if (list && !list.includes(pk)) list.push(pk);
+        },
+      },
+      media: () => undefined,
+      query(filters) {
+        return Promise.resolve(
+          buildRecords().filter((event) =>
+            filters.some((filter) => matchesFilter(filter, event)),
+          ),
+        );
+      },
+      subscribe(callbacks) {
+        callbacks.state({ status: "connected", routes: [] });
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    });
+    try {
+      const { session } = owned;
+      const read = session.snapshotRead;
+      if (!read) throw new Error("snapshotRead unavailable");
+      const store = new AgentConfigStore(memoryStorage());
+      const channels = createConfigChannels(session, owner.pubkey, {
+        read,
+        relayAuthor: relay.pubkey,
+      });
+      const bind = vi.fn(async () => {});
+      const configs = agentConfigs({
+        channels: { ...channels, teams: async () => [] },
+        sync: { bind, unbind: () => {}, dispose: () => {} },
+        writer: createConfigWriter({
+          owner: owner.pubkey,
+          read,
+          store,
+          maxEventBytes: 512 * 1024,
+          signal: new AbortController().signal,
+          online: () => true,
+          writer: {
+            sign: async (t) => signed(owner, t),
+            publish: async () => {},
+          },
+        }),
+        read,
+        store,
+        teams: new SyncedTeams(memoryStorage()),
+        online: () => true,
+        owner: owner.pubkey,
+        community: "c",
+        signal: new AbortController().signal,
+        changed: () => {},
+      });
+      await configs.attach([
+        {
+          pubkey: ownedBot.pubkey,
+          name: "Owned",
+          type: "example/echo",
+          config: { instructions: "ok" },
+        },
+        {
+          pubkey: siblingBot.pubkey,
+          name: "Sibling",
+          type: "example/echo",
+          config: { instructions: "already member" },
+        },
+      ]);
+      expect(published).toHaveLength(1);
+      expect(published[0] && tag(published[0], "p")).toBe(ownedBot.pubkey);
+      expect(configs.binding(ownedBot.pubkey)?.instructions).toBeDefined();
+      expect(configs.binding(siblingBot.pubkey)?.instructions).toBeDefined();
+      configs.dispose();
+    } finally {
+      owned.dispose();
+    }
+  });
+
+  it("falls back to targeted lookup when a 100-item raw page drops a channel during resolve", async () => {
+    const owner = keypair();
+    const relay = keypair();
+    const targetBot = keypair();
+    const oldestActive = channelId(0);
+    const newerArchived = channelId(200);
+    // 101 total agent-config channels (newest first by created_at):
+    // - oldestActive at created_at=100 (sits past the 100-item page)
+    // - 99 other channels at created_at=101..199, with one missing owner's roster
+    //   so post-filter summaries would be 99 < 100
+    // - newerArchived duplicate for targetBot at created_at=200 (inside the top 100)
+    const records: RelayEvent[] = [
+      signed(relay, {
+        kind: 39000,
+        content: "",
+        created_at: 200,
+        tags: [
+          ["d", newerArchived],
+          ["t", "system"],
+          ["t", "agent-config"],
+          ["t", targetBot.pubkey],
+          ["P", owner.pubkey],
+          ["private"],
+          ["archived", "true"],
+          ["created_at", "200"],
+        ],
+      }),
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        created_at: 200,
+        tags: [
+          ["d", newerArchived],
+          ["t", "system"],
+          ["p", owner.pubkey, "", "owner"],
+          ["p", targetBot.pubkey, "", "member"],
+        ],
+      }),
+    ];
+    for (let i = 199; i >= 101; i--) {
+      const id = channelId(i);
+      const pk = i.toString(16).padStart(64, "0");
+      records.push(
+        signed(relay, {
+          kind: 39000,
+          content: "",
+          created_at: i,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["t", "agent-config"],
+            ["t", pk],
+            ["P", owner.pubkey],
+            ["private"],
+            ["created_at", String(i)],
+          ],
+        }),
+      );
+      // Omit one unrelated channel's roster so resolve would yield 99 summaries.
+      if (i !== 150)
+        records.push(
+          signed(relay, {
+            kind: 39002,
+            content: "",
+            created_at: i,
+            tags: [
+              ["d", id],
+              ["t", "system"],
+              ["p", owner.pubkey, "", "owner"],
+              ["p", pk, "", "member"],
+            ],
+          }),
+        );
+    }
+    records.push(
+      signed(relay, {
+        kind: 39000,
+        content: "",
+        created_at: 100,
+        tags: [
+          ["d", oldestActive],
+          ["t", "system"],
+          ["t", "agent-config"],
+          ["t", targetBot.pubkey],
+          ["P", owner.pubkey],
+          ["private"],
+          ["created_at", "100"],
+        ],
+      }),
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        created_at: 100,
+        tags: [
+          ["d", oldestActive],
+          ["t", "system"],
+          ["p", owner.pubkey, "", "owner"],
+          ["p", targetBot.pubkey, "", "member"],
+        ],
+      }),
+    );
+
+    const owned = createRelaySession({
+      viewer: owner.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: "https://one.example",
+      channelIdentity: true,
+      media: () => undefined,
+      query(filters) {
+        const seen = new Set<string>();
+        const result: RelayEvent[] = [];
+        for (const filter of filters) {
+          const matched = records.filter((event) =>
+            matchesFilter(filter, event),
+          );
+          const page =
+            filter.limit !== undefined
+              ? matched.slice(0, filter.limit)
+              : matched;
+          for (const event of page) {
+            if (!seen.has(event.id)) {
+              seen.add(event.id);
+              result.push(event);
+            }
+          }
+        }
+        return Promise.resolve(result);
+      },
+      subscribe(callbacks) {
+        callbacks.state({ status: "connected", routes: [] });
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    });
+    try {
+      const { session } = owned;
+      const read = session.snapshotRead;
+      if (!read) throw new Error("snapshotRead unavailable");
+      const channels = createConfigChannels(session, owner.pubkey, {
+        read,
+        relayAuthor: relay.pubkey,
+      });
+      // Raw 100-event cutoff is caught before resolve/filtering can shrink it to 99.
+      expect(await channels.agents()).toBeUndefined();
+      // Targeted lookup still selects the oldest active channel past the page edge.
+      const selected = await channels.find("agent-config", targetBot.pubkey);
+      expect(selected?.id).toBe(oldestActive);
+      expect(selected?.archived).toBe(false);
+    } finally {
+      owned.dispose();
+    }
+  });
+
+  it("uses targeted ensure only for agents absent from the shared lookup and binds together", async () => {
+    const list = Array.from({ length: 4 }, (_, i) => makeAgent(i));
+    const found = new Map<string, ConfigChannel>(
+      list
+        .slice(0, 3)
+        .map((a, i) => [
+          a.pubkey,
+          { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+        ]),
+    );
+    const f = batchFixture({ agentsLookup: async () => found });
+    await f.configs.attach(list);
+    expect(f.agentsLookup).toHaveBeenCalledOnce();
+    expect(f.ensure).toHaveBeenCalledOnce();
+    expect(f.ensure).toHaveBeenCalledWith(
+      "agent-config",
+      list[3]?.pubkey,
+      "Agent 3 config",
+      expect.any(AbortSignal),
+    );
+    expect(f.addMember).not.toHaveBeenCalled();
+    expect(f.bind).toHaveBeenCalledOnce();
+    expect(f.bind.mock.calls[0]?.[0]).toHaveLength(4);
+  });
+
+  it("caps fallback single-agent lookups at concurrency 4 when the shared lookup overflows", async () => {
+    const list = Array.from({ length: 10 }, (_, i) => makeAgent(i));
+    let inFlight = 0;
+    let peak = 0;
+    const f = batchFixture({
+      agentsLookup: async () => undefined,
+      ensure: async (_family, subject) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight--;
+        return {
+          id: `ch-${subject.slice(-4)}`,
+          archived: false,
+          members: ["o", subject],
+        };
+      },
+    });
+    await f.configs.attach(list);
+    expect(f.agentsLookup).toHaveBeenCalledOnce();
+    expect(f.ensure).toHaveBeenCalledTimes(10);
+    expect(peak).toBe(4);
+    expect(f.bind).toHaveBeenCalledOnce();
+    expect(f.bind.mock.calls[0]?.[0]).toHaveLength(10);
+  });
+
+  it("retries an access-change cancellation on the shared lookup without fanning out", async () => {
+    const list = Array.from({ length: 5 }, (_, i) => makeAgent(i));
+    const found = new Map<string, ConfigChannel>(
+      list.map((a, i) => [
+        a.pubkey,
+        { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+      ]),
+    );
+    let calls = 0;
+    const f = batchFixture({
+      agentsLookup: async () => {
+        if (++calls === 1)
+          throw new DOMException("Stale channel lookup", "AbortError");
+        return found;
+      },
+    });
+    await f.configs.attach(list);
+    expect(f.agentsLookup).toHaveBeenCalledTimes(2);
+    expect(f.ensure).not.toHaveBeenCalled();
+    expect(f.bind).toHaveBeenCalledOnce();
+    expect(f.bind.mock.calls[0]?.[0]).toHaveLength(5);
+  });
+
+  it("never fans out to per-agent lookups when the shared lookup fails, then recovers batched on reconnect", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const list = Array.from({ length: 5 }, (_, i) => makeAgent(i));
+      const found = new Map<string, ConfigChannel>(
+        list.map((a, i) => [
+          a.pubkey,
+          { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+        ]),
+      );
+      let fail = true;
+      const f = batchFixture({
+        agentsLookup: async () => {
+          if (fail) throw new Error("relay unavailable");
+          return found;
+        },
+      });
+      const first = f.configs.attach(list);
+      await vi.runAllTimersAsync();
+      await first;
+      // 1 initial attempt + 2 bounded retries, zero single-agent fallbacks.
+      expect(f.agentsLookup).toHaveBeenCalledTimes(3);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.bind).not.toHaveBeenCalled();
+
+      fail = false;
+      await f.configs.reconnected();
+      expect(f.agentsLookup).toHaveBeenCalledTimes(4);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.bind).toHaveBeenCalledOnce();
+      expect(f.bind.mock.calls[0]?.[0]).toHaveLength(5);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a reconnect mid-startup batched across staggered attaches without blocking on a slow peer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const list = Array.from({ length: 4 }, (_, i) => makeAgent(i));
+      const found = new Map<string, ConfigChannel>(
+        list.map((a, i) => [
+          a.pubkey,
+          { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+        ]),
+      );
+      let releaseSlow!: () => void;
+      let calls = 0;
+      const f = batchFixture({
+        agentsLookup: (sig) => {
+          calls++;
+          if (calls === 1)
+            // First wave hits a hung lookup that aborts as soon as reconnect fires.
+            return new Promise((_resolve, reject) => {
+              sig?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          return Promise.resolve(found);
+        },
+      });
+      // Agent 0 enters an exclusive hold while agents 1..3 are in a hung startup.
+      const first = f.configs.attach(list);
+      await vi.waitFor(() => expect(f.agentsLookup).toHaveBeenCalledOnce());
+      const slow = f.configs.exclusive(
+        list[0]?.pubkey ?? "",
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSlow = resolve;
+          }),
+      );
+      const reconnected = f.configs.reconnected();
+      // Healthy peers (agents 1..3) finish binding immediately without waiting on agent 0.
+      await vi.waitFor(() => {
+        for (const a of list.slice(1))
+          expect(f.configs.binding(a.pubkey)?.instructions?.mode).toBe(
+            "synced",
+          );
+      });
+      releaseSlow();
+      await Promise.all([first, slow, reconnected]);
+      // All 4 wave-2 follow-ups shared the single wave-2 lookup (2 total).
+      expect(f.agentsLookup).toHaveBeenCalledTimes(2);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.configs.binding(list[0]?.pubkey ?? "")?.instructions?.mode).toBe(
+        "synced",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not adopt a late schema onto a newly selected channel whose addMember failed, and reseeds instructions on retry", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const a = makeAgent(0);
+      const oldChannel = channelId(0);
+      const newChannel = channelId(1);
+      let currentRoom: ConfigChannel = {
+        id: oldChannel,
+        archived: false,
+        members: ["o", a.pubkey],
+      };
+      let failAdd = true;
+      const f = batchFixture({
+        agentsLookup: async () => new Map([[a.pubkey, currentRoom]]),
+        ensure: async () => currentRoom,
+        addMember: async () => {
+          if (failAdd) {
+            failAdd = false;
+            return { status: "failed", error: "Not an agent you own" };
+          }
+          return { status: "confirmed" };
+        },
+      });
+      await f.configs.attach([a]);
+      expect(f.bind).toHaveBeenCalledTimes(1);
+      const oldD = await artifactD("buzz.agent.instructions", oldChannel);
+      expect(f.heads.get(oldD)).toBeDefined();
+
+      // Discover older empty channel whose membership check fails once.
+      currentRoom = { id: newChannel, archived: false, members: ["o"] };
+      f.configs.discovered(
+        signed(relayKey, {
+          kind: 39000,
+          content: "",
+          tags: [
+            ["d", newChannel],
+            ["t", "agent-config"],
+            ["t", a.pubkey],
+          ],
+        }),
+      );
+      await f.configs.exclusive(a.pubkey, async () => {});
+      expect(f.configs.binding(a.pubkey)).toBeUndefined();
+      expect(f.bind).toHaveBeenCalledTimes(1);
+
+      // Late schema arrives: must run full attach (addMember + bind) and still
+      // reseed the old channel's instructions into the new channel.
+      await f.configs.attach([
+        {
+          ...a,
+          schema: { model: "string" },
+          config: { instructions: "stale local", model: "m1" },
+        },
+      ]);
+      expect(f.addMember).toHaveBeenCalledTimes(2);
+      expect(f.bind).toHaveBeenCalledTimes(2);
+      expect(f.bind.mock.calls[1]?.[0]).toEqual([
+        { family: "agent-config", subject: a.pubkey, channel: newChannel },
+      ]);
+      expect(f.configs.binding(a.pubkey)?.instructions?.mode).toBe("synced");
+      expect(f.configs.binding(a.pubkey)?.settings?.mode).toBe("synced");
+      const newD = await artifactD("buzz.agent.instructions", newChannel);
+      expect(JSON.parse(f.heads.get(newD)?.content ?? "null")).toEqual({
+        version: 1,
+        text: "local 0",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("refreshes a queued agent's wave lookup after a second reconnect or agent-config discovery", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Case 1: second reconnect while agent 0 is held in exclusive().
+      const list = Array.from({ length: 3 }, (_, i) => makeAgent(i));
+      const initial = new Map<string, ConfigChannel>(
+        list.map((a, i) => [
+          a.pubkey,
+          { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+        ]),
+      );
+      let releaseEdit!: () => void;
+      let calls = 0;
+      const f = batchFixture({
+        agentsLookup: (sig) => {
+          calls++;
+          if (calls <= 2)
+            return new Promise((_resolve, reject) => {
+              sig?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          return Promise.resolve(initial);
+        },
+      });
+      const first = f.configs.attach(list);
+      await vi.waitFor(() => expect(calls).toBe(1));
+      const edit = f.configs.exclusive(
+        list[0]?.pubkey ?? "",
+        () =>
+          new Promise<void>((resolve) => {
+            releaseEdit = resolve;
+          }),
+      );
+      const r1 = f.configs.reconnected();
+      await vi.waitFor(() => expect(calls).toBe(2));
+      const r2 = f.configs.reconnected();
+      await vi.waitFor(() => {
+        for (const a of list.slice(1))
+          expect(f.configs.binding(a.pubkey)?.instructions?.mode).toBe(
+            "synced",
+          );
+      });
+      releaseEdit();
+      await Promise.all([first, edit, r1, r2]);
+      expect(f.configs.binding(list[0]?.pubkey ?? "")?.instructions?.mode).toBe(
+        "synced",
+      );
+
+      // Case 2: older agent-config channel discovered while agent 1 is queued.
+      const pair = [makeAgent(10), makeAgent(11)];
+      const newerCh = channelId(11);
+      const olderCh = channelId(99);
+      let releaseHold!: () => void;
+      let wave2Calls = 0;
+      const f2 = batchFixture({
+        agentsLookup: async () => {
+          wave2Calls++;
+          return new Map<string, ConfigChannel>([
+            [
+              pair[0]?.pubkey ?? "",
+              {
+                id: channelId(10),
+                archived: false,
+                members: ["o", pair[0]?.pubkey ?? ""],
+              },
+            ],
+            [
+              pair[1]?.pubkey ?? "",
+              {
+                id: wave2Calls === 1 ? newerCh : olderCh,
+                archived: false,
+                members: ["o", pair[1]?.pubkey ?? ""],
+              },
+            ],
+          ]);
+        },
+      });
+      const hold = f2.configs.exclusive(
+        pair[1]?.pubkey ?? "",
+        () =>
+          new Promise<void>((resolve) => {
+            releaseHold = resolve;
+          }),
+      );
+      const attached = f2.configs.attach(pair);
+      await vi.waitFor(() => expect(wave2Calls).toBe(1));
+      f2.configs.discovered(
+        signed(relayKey, {
+          kind: 39000,
+          content: "",
+          tags: [
+            ["d", olderCh],
+            ["t", "agent-config"],
+            ["t", pair[1]?.pubkey ?? ""],
+          ],
+        }),
+      );
+      releaseHold();
+      await Promise.all([hold, attached]);
+      expect(wave2Calls).toBe(2);
+      expect(
+        f2.configs.binding(pair[1]?.pubkey ?? "")?.instructions?.subject
+          .channel,
+      ).toBe(olderCh);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("still runs addMember when a channel summary came from a cached roster", async () => {
+    const pair = [makeAgent(0), makeAgent(1)];
+    const f = batchFixture({
+      agentsLookup: async () =>
+        new Map<string, ConfigChannel>(
+          pair.map((a, i) => [
+            a.pubkey,
+            {
+              id: channelId(i),
+              archived: false,
+              members: ["o", a.pubkey],
+              cached: true,
+            },
+          ]),
+        ),
+    });
+    await f.configs.attach(pair);
+    expect(f.addMember).toHaveBeenCalledTimes(2);
+  });
+
+  it("adopts late plugin schemas on already-bound agents with zero channel reads or sync reopens", async () => {
+    const list = Array.from({ length: 5 }, (_, i) => makeAgent(i));
+    const found = new Map<string, ConfigChannel>(
+      list.map((a, i) => [
+        a.pubkey,
+        { id: channelId(i), archived: false, members: ["o", a.pubkey] },
+      ]),
+    );
+    const f = batchFixture({ agentsLookup: async () => found });
+    await f.configs.attach(list);
+    expect(f.agentsLookup).toHaveBeenCalledOnce();
+    expect(f.bind).toHaveBeenCalledOnce();
+
+    // Plugin registers later and supplies settings schema for all 5 agents.
+    const withSchema = list.map((a) => ({
+      ...a,
+      schema: { model: "string" } as const,
+      config: { ...a.config, model: "m1" },
+    }));
+    await f.configs.attach(withSchema);
+    expect(f.agentsLookup).toHaveBeenCalledOnce();
+    expect(f.ensure).not.toHaveBeenCalled();
+    expect(f.addMember).not.toHaveBeenCalled();
+    expect(f.bind).toHaveBeenCalledOnce();
+    for (const a of withSchema)
+      expect(f.configs.binding(a.pubkey)?.settings?.mode).toBe("synced");
   });
 });

@@ -32,6 +32,7 @@ import {
   roster,
   scriptedTransport,
 } from "../../features/relay/testing";
+import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
@@ -1028,6 +1029,13 @@ it("opens a Settings section from overall search, never from a conversation's", 
       ),
     ).toHaveTextContent("Buzz");
     expect(retainVisibility).toHaveBeenCalled();
+    // A row that just arrived takes Enter only after a moment.
+    await vi.waitFor(() =>
+      expect(
+        within(dialog).getByRole("option", { selected: true }),
+      ).toHaveTextContent("Shortcuts"),
+    );
+    await new Promise((done) => setTimeout(done, SHIFT_GUARD_MS + 20));
     await user.keyboard("{Enter}");
     expect(select).toHaveBeenCalledExactlyOnceWith("settings", {
       section: "shortcuts",

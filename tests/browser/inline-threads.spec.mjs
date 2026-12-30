@@ -1,6 +1,7 @@
 import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import { markAllRead } from "./reading.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
@@ -554,6 +555,57 @@ test.describe("Inline", () => {
       ]);
   });
 
+  test("Move to side panel keeps the reader's place and the New messages line", async ({
+    page,
+    app,
+  }) => {
+    const [root] = roots(app);
+    const replies = Array.from({ length: 12 }, (_, i) =>
+      app.append(
+        "primary",
+        "alpha",
+        `Long reply ${i}. ${filler}`,
+        false,
+        false,
+        root.id,
+        undefined,
+        [],
+        root.created_at + i + 1,
+      ),
+    );
+    await open(page, app, { cold: true });
+    await clickRow(page, viewThread(page, root));
+    const line = (scope) => scope.locator("[data-new-messages-boundary]");
+    const pane = (scope) => scope.locator("[data-message-scroller]");
+    const row = (scope) =>
+      scope.locator(`[data-message-id="${replies[2].id}"]`);
+    const top = async (scope) =>
+      (await row(scope).boundingBox()).y - (await pane(scope).boundingBox()).y;
+    await expect(line(sheet(page))).toBeInViewport();
+    // Read past the line, short of the end. The top row keeps its place; rows
+    // below it shift as text wraps in the narrower panel.
+    await row(sheet(page)).evaluate((element) => {
+      element.scrollIntoView();
+      element.closest("[data-message-scroller]").scrollBy(0, 100);
+    });
+    const before = await top(sheet(page));
+    // The loaded thread moves as it is: nothing reads it again.
+    const reads = () =>
+      app.report.queries.filter(({ filter }) =>
+        [...(filter.ids ?? []), ...(filter["#e"] ?? [])].includes(root.id),
+      ).length;
+    const read = reads();
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect
+      .poll(async () => Math.abs((await top(side(page))) - before))
+      .toBeLessThan(2);
+    await pane(side(page)).evaluate((element) => element.scrollTo(0, 0));
+    await expect(line(side(page))).toBeInViewport();
+    expect(reads()).toBe(read);
+  });
+
   test("Move inline hands a thread tab and its draft back to the sheet", async ({
     page,
     app,
@@ -698,5 +750,119 @@ test.describe("Inline", () => {
     } finally {
       release();
     }
+  });
+
+  // Browser-only: opening a multi-page thread whose first page fills with
+  // folded agent runs reveals the held root once the older page arrives.
+  // Switching `[data-thread-root]` to `display: contents` rebuilt the
+  // container-query root row (`.message`), and WebKit's initial padding-only
+  // layout pass clamped `scrollTop` upward, leaving the newest unread reply
+  // below the viewport edge and the thread unread.
+  test("opening a long thread from a link with one unread reply reveals and reads it", async ({
+    page,
+    app,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const root = app.append(
+      "primary",
+      "alpha",
+      "Long thread root line 1\n\nLine 2 with context\n\nLine 3 more details\n\nLine 4 closing note",
+      false,
+      true,
+    );
+    let ts = root.created_at + 10;
+    for (let i = 1; i <= 30; i++) {
+      const agentsRun =
+        (i >= 5 && i <= 9) || (i >= 15 && i <= 19) || (i >= 24 && i <= 26);
+      ts += 10;
+      app.append(
+        "primary",
+        "alpha",
+        agentsRun ? `Agent step ${i}` : `Short reply ${i}`,
+        false,
+        i % 2 === 1,
+        root.id,
+        undefined,
+        agentsRun ? [["audience", "agents"]] : [],
+        ts,
+      );
+    }
+    ts += 10;
+    app.append(
+      "primary",
+      "alpha",
+      "Latest channel message",
+      false,
+      true,
+      undefined,
+      undefined,
+      [],
+      ts,
+    );
+    const linkMessage = app.append(
+      "primary",
+      "beta",
+      `[Open long thread](buzz://message?channel=alpha&id=${root.id}&thread=${root.id})`,
+      false,
+      true,
+    );
+
+    await open(page, app, { cold: true });
+    await markAllRead(page);
+    await page.locator('button[data-channel-id="beta"]').click();
+    await expect(
+      page.locator(
+        `[data-channel-timeline] [data-message-id="${linkMessage.id}"]`,
+      ),
+    ).toBeVisible();
+
+    // One ordinary unread reply arrives while away, then reload so nothing is
+    // kept in memory.
+    app.append(
+      "primary",
+      "alpha",
+      "Newest unread reply",
+      false,
+      false,
+      root.id,
+      undefined,
+      [],
+      Math.max(ts + 60, Math.floor(Date.now() / 1000) + 60),
+    );
+    await page.reload();
+    await expect(
+      page.locator(
+        `[data-channel-timeline] [data-message-id="${linkMessage.id}"]`,
+      ),
+    ).toBeVisible();
+
+    const alpha = page.locator('button[data-channel-id="alpha"]');
+    await expect(alpha.locator("[data-channel-unread]")).toHaveCount(1);
+
+    await page
+      .locator(`[data-channel-timeline] [data-message-id="${linkMessage.id}"]`)
+      .getByRole("link", { name: "Open long thread" })
+      .click();
+
+    const panel = sheet(page);
+    const scroller = panel.locator("[data-message-scroller]");
+    const line = panel.locator("[data-new-messages-boundary]");
+    await expect(line).toBeAttached();
+    await expect(scroller).not.toHaveAttribute("data-positioning");
+    // Wait for the older page to finish loading and reveal the held root.
+    await expect(panel.locator("[data-held-root]")).toHaveCount(0);
+    await settle(page, scroller);
+
+    const unreadReply = panel.getByText("Newest unread reply", { exact: true });
+    await expect(line).toBeInViewport();
+    await expect(unreadReply).toBeInViewport();
+    await expect(scroller).not.toHaveAttribute("data-jump-visible");
+    expect(
+      await scroller.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    ).toBeLessThan(2);
+    await expect(alpha.locator("[data-channel-unread]")).toHaveCount(0);
   });
 });

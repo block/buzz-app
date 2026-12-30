@@ -2461,15 +2461,28 @@ test("plugin deep link opens the consent flow", async ({ page, app }) => {
     name: "Review Linked plugin Plugin access",
     exact: true,
   });
+  const dialog = page.getByRole("dialog", {
+    name: "Add a plugin",
+    exact: true,
+  });
+  const start = dialog.getByRole("button", {
+    name: "Review plugin",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      window.importCalls.filter((call) =>
+        call.command.startsWith("plugin_import_"),
+      ),
+    ),
+  ).toHaveLength(0);
+  await start.click();
   await expect(review).toBeVisible();
   await expect(
     page.getByRole("region", { name: "Computer access" }),
   ).toBeVisible();
   await review.getByRole("button", { name: "Back", exact: true }).click();
-  const dialog = page.getByRole("dialog", {
-    name: "Add a plugin",
-    exact: true,
-  });
   await expect(dialog.getByLabel("Git or GitHub repository")).toHaveValue(
     repository,
   );
@@ -2483,10 +2496,12 @@ test("plugin deep link opens the consent flow", async ({ page, app }) => {
   await expect(dialog).toBeHidden();
   await expect(review).toBeHidden();
   await page.evaluate((link) => window.deliverPluginLink(link), link);
+  await start.click();
   await expect(review).toBeVisible();
   await review.press("Escape");
   await expect(review).toBeHidden();
   await page.evaluate((link) => window.deliverPluginLink(link), link);
+  await start.click();
   await expect(review).toBeVisible();
   const install = page.getByRole("button", {
     name: "Install plugin",
@@ -2515,6 +2530,9 @@ test("plugin deep link opens the consent flow", async ({ page, app }) => {
     )
     .toBe(1);
   await expect(review).toBeHidden();
+  const details = page.getByRole("dialog", { name: "Plugin details" });
+  await expect(button(details, "Enable")).toBeVisible();
+  await button(details, "Close").click();
   await selectSettingsSection(page, "Appearance");
   await page.goBack();
   await expect(review).toBeHidden();
@@ -2549,7 +2567,11 @@ test("a linked preview can close during acquisition and a later link still opens
     name: "Add a plugin",
     exact: true,
   });
-  await expect(loading).toBeVisible();
+  const start = loading.getByRole("button", {
+    name: "Review plugin",
+    exact: true,
+  });
+  await start.click();
   await expect
     .poll(() => page.evaluate(() => typeof window.resolveImport))
     .toBe("function");
@@ -2562,7 +2584,7 @@ test("a linked preview can close during acquisition and a later link still opens
     window.importDelay = false;
     window.deliverPluginLink(link.replace("ref=first", "ref=next"));
   }, link);
-  await expect(loading).toBeVisible();
+  await start.click();
   await page.evaluate(() => window.resolveImport());
   const review = page.getByRole("dialog", {
     name: "Review Linked Plugin access",

@@ -1,6 +1,8 @@
 import { CHANNEL_ROW_KINDS } from "./membership";
 import { isObject, objectBody } from "./body";
+import { RelayReadTooLarge } from "./errors";
 import { hasTag, type ReadFilter, type RelayEvent } from "./events";
+import type { ReadOptions, RelayReader } from "./reader";
 
 export type WindowCursor = Readonly<{ createdAt: number; eventId: string }>;
 export type WindowPage = Readonly<{
@@ -36,6 +38,78 @@ export function windowFilter(
     ...(summaries ? { include_summaries: true } : {}),
     ...(cursor ? { until: cursor.createdAt, before_id: cursor.eventId } : {}),
   };
+}
+/** Edits per read in `readWindow`'s fallback: few enough that the largest
+ * messages the relay stores still fit one response. */
+const EDIT_PAGE = 10;
+
+/** Read a window page. An aux closure holds every edit of every row, each with
+ * the whole message again, so one often-edited message can put the page past
+ * the response budget. Then read the rows bare, and only their newest edits:
+ * the fold shows no other. As in the closure, deletions of those edits and
+ * reactions follow: the relay can still return one deleted long ago. */
+export async function readWindow(
+  source: Pick<RelayReader, "read">,
+  filters: readonly [ReadFilter, ...ReadFilter[]],
+  options: ReadOptions,
+): Promise<readonly RelayEvent[]> {
+  const [{ include_aux: aux, ...bare }, ...rest] = filters;
+  try {
+    return await source.read(filters, options);
+  } catch (error) {
+    if (!aux || !(error instanceof RelayReadTooLarge)) throw error;
+  }
+  const events = [...(await source.read([bare, ...rest], options))];
+  let ids = events
+    .filter((event) => WINDOW_KINDS.includes(event.kind))
+    .map((event) => event.id);
+  if (!ids.length) return events;
+  // By `#e` alone: a deletion need not carry the channel's `h` tag.
+  const about = await source.read(
+    [{ kinds: [5, 7, 9005], "#e": ids, limit: 500 }],
+    options,
+  );
+  events.push(...about);
+  let removable = about.filter((event) => event.kind === 7);
+  let before: Pick<ReadFilter, "until" | "before_id"> = {};
+  // Newest first, until each row has an edit that stands or has no more.
+  while (ids.length) {
+    const edits = await source.read(
+      [
+        {
+          kinds: [40003],
+          "#h": bare["#h"] ?? [],
+          "#e": ids,
+          limit: EDIT_PAGE,
+          ...before,
+        },
+      ],
+      options,
+    );
+    removable = [...removable, ...edits];
+    const deletions = removable.length
+      ? await source.read(
+          [
+            {
+              kinds: [5, 9005],
+              "#e": removable.map((event) => event.id),
+              limit: 500,
+            },
+          ],
+          options,
+        )
+      : [];
+    removable = [];
+    events.push(...edits, ...deletions);
+    const last = edits.at(-1);
+    if (!last || edits.length < EDIT_PAGE) break;
+    const standing = edits.filter(
+      (edit) => !deletions.some((deletion) => hasTag(deletion, "e", edit.id)),
+    );
+    ids = ids.filter((id) => !standing.some((edit) => hasTag(edit, "e", id)));
+    before = { until: last.created_at, before_id: last.id };
+  }
+  return events;
 }
 /** The relay's membership notices in a channel, newest first, below `cursor`
  * by the same composite keyset the window pages use. */

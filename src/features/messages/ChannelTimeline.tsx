@@ -227,11 +227,18 @@ function afterIdle(callback: () => void) {
 function openingEstimate(
   rows: readonly TimelineRow[],
   folded: ReadonlySet<string>,
+  empty: ((index: number) => boolean) | undefined,
 ): VirtualizerHandle["cache"] {
-  const sample = rows.slice(-12);
+  const from = Math.max(0, rows.length - 12);
+  const sample = rows.slice(from);
   if (!sample.length) return [[], 40];
   let pixels = 0;
-  for (const row of sample) {
+  let slots = 0;
+  for (const [index, row] of sample.entries()) {
+    // A slot Virtua starts at 0 takes no share of the estimate and adds no
+    // height to it, such as a join notice shown inside a gutter run.
+    if (empty?.(from + index)) continue;
+    slots++;
     // Folded rows still occupy a slot, but add no height. Most details
     // show only a brief. Approximate its first block and four-line cap
     // without parsing Markdown on the switch.
@@ -251,7 +258,7 @@ function openingEstimate(
   }
   // Virtua fills an empty size list with unmeasured entries. Using
   // itemSize here would disable its automatic estimation for this visit.
-  return [[], Math.max(40, Math.round(pixels / sample.length))];
+  return [[], Math.max(40, Math.round(pixels / Math.max(1, slots)))];
 }
 
 /** With restored geometry, Virtua already knows which rows fill the
@@ -270,7 +277,9 @@ function DeferredVirtualizer({
   foldedActivity: ReadonlySet<string>;
 }) {
   const [cache] = useState(
-    () => props.cache ?? openingEstimate(props.data, foldedActivity),
+    () =>
+      props.cache ??
+      openingEstimate(props.data, foldedActivity, props.emptyItem),
   );
   const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
   const { scrollRef, ref } = props;
@@ -375,8 +384,8 @@ function roomFollowOffset(element: HTMLElement, gap: number | undefined) {
 }
 
 /** Keeps a following reader at the end when layout below the list moves it.
- * Virtua reads a plain scroll as the reader's and unmounts the rows buffered
- * behind it until idle mounts them again; announced, it keeps them. */
+ * Virtua reads a plain scroll as the reader's and takes its direction, which
+ * decides which resized rows move the reading position; announced, it does not. */
 function followLayout(element: HTMLElement, top: number) {
   const before = element.scrollTop;
   element.scrollTop = top;
@@ -385,6 +394,25 @@ function followLayout(element: HTMLElement, top: number) {
   // announcement at idle.
   if (element.scrollTop !== before)
     element.dispatchEvent(new Event("virtua-scroll-adjust"));
+}
+
+// Built outside the timeline: it outlives renders, and would keep the one that
+// made it, along with that render's older callbacks.
+function verifiedRootReader(
+  queries: RelaySession,
+  channelId: string,
+  messageId: string | undefined,
+) {
+  return () => {
+    const current = queries.channels.window(channelId);
+    return current.status === "ready" &&
+      current.freshness === "verified" &&
+      current.rows.some(
+        (row) => row.id === messageId && !row.threadRootId && !row.delivery,
+      )
+      ? messageId
+      : undefined;
+  };
 }
 
 function renderedMessageId(noticeIds: ReadonlyMap<string, string>, id: string) {
@@ -1755,8 +1783,14 @@ function Timeline({
       ? [index]
       : [],
   );
+  // Stable, reading the latest rows: if it changed with them, it and
+  // fillViewport would each hold a render holding an older copy of the other,
+  // keeping every render this timeline ever had.
+  const shownRows = useRef({ rows, noticeIds });
+  shownRows.current = { rows, noticeIds };
   const recordPosition = useCallback(
     (element: HTMLElement, layoutOwned = false) => {
+      const { rows, noticeIds } = shownRows.current;
       // A delayed membership event can replace a group's rendered representative.
       // Keep the restored event anchored through that change until reader input.
       const anchor = restoredAnchor.current;
@@ -1863,7 +1897,7 @@ function Timeline({
         viewport: element.clientHeight,
       };
     },
-    [rows, noticeIds],
+    [],
   );
   const updateJumpToLatest = useCallback(
     (element: HTMLElement, followingLayout = false) => {
@@ -2120,16 +2154,10 @@ function Timeline({
     navigation?.target.kind === "conversation"
       ? navigation.target.messageId
       : undefined;
-  const verifiedRoot = useCallback(() => {
-    const current = queries.channels.window(channelId);
-    return current.status === "ready" &&
-      current.freshness === "verified" &&
-      current.rows.some(
-        (row) => row.id === linkMessage && !row.threadRootId && !row.delivery,
-      )
-      ? linkMessage
-      : undefined;
-  }, [queries, channelId, linkMessage]);
+  const verifiedRoot = useMemo(
+    () => verifiedRootReader(queries, channelId, linkMessage),
+    [queries, channelId, linkMessage],
+  );
   const offeringLink = useMessageLinkOffer(
     offerMessageLinks ? navigation : undefined,
     verifiedRoot,
@@ -3465,6 +3493,31 @@ function Timeline({
       {width > 0 && (
         <DeferredVirtualizer
           foldedActivity={foldedActivity}
+          // A folded row keeps its slot but renders nothing. Virtua would
+          // size the slot like an average row until it mounts, so a page of
+          // folded rows lands too tall and shrinks under the reader.
+          emptyItem={(index) => {
+            const row = rows[index];
+            if (
+              !row ||
+              row.id === newMessageBoundaryId ||
+              !(foldedActivity.has(row.id) || containedOwners.has(row.id))
+            )
+              return false;
+            const disclosure = disclosures.get(row.id);
+            if (!disclosure) return true;
+            // A closed gutter mark sits beside the message after it. Its own
+            // row has height only for what it shows above the mark: an open
+            // tray, the people who joined, the first line of a day.
+            const before = rows[index - 1];
+            return (
+              "gutter" in disclosure &&
+              !disclosure.expanded &&
+              !disclosure.memberships.length &&
+              !!before &&
+              calendarDay(before.createdAt) === calendarDay(row.createdAt)
+            );
+          }}
           startAtBottom={
             rows.length > 0 &&
             size.height > 0 &&

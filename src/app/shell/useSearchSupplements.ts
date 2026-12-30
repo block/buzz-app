@@ -11,10 +11,9 @@ import { relayOrigin } from "../../features/communities/destination";
 /** The most rows one supplement shows. */
 export const SUPPLEMENT_LIMIT = 8;
 /** How long search waits for a supplement's answer before it counts as
- * failed. Enter and Ask wait while a supplement answers, so a plugin that
- * never answers must not hold them for good. Change notices restart the
- * search but not the wait for Enter and Ask: that starts again only after an
- * answer. */
+ * failed. Ask waits while a supplement answers, so a plugin that never
+ * answers must not hold it for good. Change notices restart the search but
+ * not Ask's wait: that starts again only after an answer. */
 export const SUPPLEMENT_WAIT = 1000;
 const TEXT_LIMIT = 200;
 
@@ -45,7 +44,7 @@ export type SupplementAnswer = Readonly<{
   state: "pending" | "ready" | "failed";
   rows: readonly SupplementRow[];
   status?: string;
-  /** Whether Enter and Ask still wait for this supplement: it is answering,
+  /** Whether Ask still waits for this supplement: it is answering,
    * and the wait for its answer to this text has not run out. */
   waiting: boolean;
   /** Whether this answer still belongs to the open query, scope and
@@ -364,7 +363,7 @@ export function useSearchSupplements({
         clearTimeout(timer);
         // A plugin that answers, even with an error, gets a fresh wait for
         // its next search. One that ran out of time does not, so change
-        // notices cannot keep Enter and Ask waiting.
+        // notices cannot keep Ask waiting.
         if (answered) {
           const wait = waits.current.get(entry.key);
           if (wait?.entry === entry && wait.request === request)

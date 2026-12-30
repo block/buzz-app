@@ -43,6 +43,8 @@ import {
 import {
   createEventVerifier,
   eventDto,
+  eventPayloadBytes,
+  type FullEventVerifier,
   type RelayEvent,
   type SignatureVerifier,
 } from "./events";
@@ -456,15 +458,83 @@ export function nativeRelaySigner(community: string): Signer {
       nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,
     verifySignatures: verifyNativeSignatures,
+    verifyEvents: verifyNativeEvents,
   };
 }
 
-export const verifyNativeSignatures: SignatureVerifier = (claims) =>
-  nativeReadInvoke<boolean[]>("relay_verify_signatures", { claims });
+const MAX_NATIVE_VERIFY_CLAIMS = 4096;
+const MAX_NATIVE_VERIFY_BYTES = 2 * 1024 * 1024;
+
+function signatureClaimBytes(claim: {
+  id: string;
+  pubkey: string;
+  sig: string;
+}): number {
+  return claim.id.length + claim.pubkey.length + claim.sig.length;
+}
+
+async function invokeChunkedVerify<T>(
+  command: string,
+  field: "claims" | "events",
+  items: readonly T[],
+  itemBytes: (item: T) => number,
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  if (!items.length) return [];
+  const results: boolean[] = [];
+  let batch: T[] = [];
+  let batchBytes = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    signal?.throwIfAborted();
+    const checked = await nativeReadInvoke<boolean[]>(command, {
+      [field]: batch,
+    });
+    signal?.throwIfAborted();
+    if (checked.length !== batch.length)
+      throw new Error("Native verification returned a mismatched result count");
+    results.push(...checked);
+    batch = [];
+    batchBytes = 0;
+  };
+  for (const item of items) {
+    const bytes = itemBytes(item);
+    if (
+      batch.length >= MAX_NATIVE_VERIFY_CLAIMS ||
+      (batch.length > 0 && batchBytes + bytes > MAX_NATIVE_VERIFY_BYTES)
+    )
+      await flush();
+    batch.push(item);
+    batchBytes += bytes;
+  }
+  await flush();
+  return results;
+}
+
+export const verifyNativeSignatures: SignatureVerifier = (claims, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_signatures",
+    "claims",
+    claims,
+    signatureClaimBytes,
+    signal,
+  );
+
+export const verifyNativeEvents: FullEventVerifier = (events, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_events",
+    "events",
+    events,
+    eventPayloadBytes,
+    signal,
+  );
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
+  return parseEvents(
+    values,
+    createEventVerifier(verifyNativeSignatures, undefined, verifyNativeEvents),
+  );
 }
 
 export const NOT_A_COMMUNITY_ERROR =
@@ -557,6 +627,12 @@ export async function connectNativeTransport(
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const groups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-groups");
+  const mentionableGroups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-mentionable-groups");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -1292,6 +1368,8 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
+    ...(groups ? { groups: true as const } : {}),
+    ...(mentionableGroups ? { mentionableGroups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

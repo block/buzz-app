@@ -4,7 +4,8 @@ import { cachedRoster, writableRoster } from "./testing";
 import { assert, afterEach, describe, expect, it, vi } from "vitest";
 import { huddleDescription } from "../huddle/lifecycle";
 import { ReadError } from "./errors";
-import { listByteSize } from "./budget";
+import { listByteSize, PROFILE_CACHE_BASE } from "./budget";
+import { profileTarget } from "../profiles/target";
 import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
@@ -360,6 +361,113 @@ describe("channel store", () => {
     queries.loadOlder("c");
     expect(older()).toBeDefined();
   });
+  it("shows a channel whose edit history exceeds the read budget with each message's latest text", async () => {
+    const edit = (target: RelayEvent, content: string, at: number) =>
+      signed(alice, {
+        kind: 40003,
+        content,
+        created_at: at,
+        tags: [
+          ["h", "c"],
+          ["e", target.id],
+        ],
+      });
+    // Two status posts, rewritten in place until their edits pass 8 MiB each.
+    const status = (at: number) => {
+      const post = message(alice, "c", "first status", at);
+      const edits = Array.from({ length: 140 }, (_, n) =>
+        edit(post, `status ${n} ${"x".repeat(64_000)}`, 1_000 + n),
+      );
+      return { post, edits };
+    };
+    const [older, newer] = [status(10), status(20)];
+    const plain = message(alice, "c", "typo", 30);
+    // An old relay write kept this deletion but not its effect on the edit. It
+    // is the newest edit, so the status posts' edits crowd out the valid one.
+    const withdrawn = edit(plain, "withdrawn", 1_140);
+    const aux = [
+      ...older.edits,
+      ...newer.edits,
+      edit(plain, "fixed", 40),
+      withdrawn,
+      signed(alice, {
+        kind: 5,
+        content: "",
+        created_at: 1_141,
+        tags: [["e", withdrawn.id]],
+      }),
+      signed(viewer, {
+        kind: 7,
+        content: "+",
+        created_at: 41,
+        tags: [
+          ["h", "c"],
+          ["e", plain.id],
+        ],
+      }),
+    ];
+    const about = (event: RelayEvent, ids: readonly string[]) =>
+      event.tags.some(([name, id]) => name === "e" && ids.includes(id ?? ""));
+    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+    let live!: LiveCallbacks;
+    const store = createRelaySession({
+      ...scripted.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+      async query(filters) {
+        return filters.flatMap((filter) => {
+          if (filter.top_level) {
+            const rows = filter.until ? [older.post] : [plain, newer.post];
+            const ids = rows.map((row) => row.id);
+            const cursor = filter.until
+              ? `${filter.until}:${filter.before_id}`
+              : "head";
+            return [
+              ...rows,
+              ...(filter.include_aux ? aux.filter((e) => about(e, ids)) : []),
+              bounds(relay, "c", cursor, {
+                has_more: !filter.until,
+                next_cursor: filter.until
+                  ? null
+                  : { created_at: 20, id: newer.post.id },
+              }),
+            ];
+          }
+          return aux
+            .filter(
+              (event) =>
+                filter.kinds?.includes(event.kind) &&
+                about(event, filter["#e"] ?? []) &&
+                (filter.until === undefined ||
+                  event.created_at < filter.until ||
+                  (event.created_at === filter.until &&
+                    event.id > (filter.before_id ?? ""))),
+            )
+            .sort(
+              (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+            )
+            .slice(0, filter.limit);
+        });
+      },
+    });
+    const queries = store.session.channels;
+    live.receive([roster(relay, "c", [viewer.pubkey])]);
+    queries.ensure("c");
+    const texts = () =>
+      queries.window("c").rows.map((row) => row.content.slice(0, 10));
+    await vi.waitFor(() => expect(texts()).toEqual(["status 139", "fixed"]));
+    expect(queries.window("c")).toMatchObject({
+      status: "ready",
+      error: undefined,
+    });
+    expect(queries.window("c").rows[1]?.reactions).toHaveLength(1);
+    queries.loadOlder("c");
+    await vi.waitFor(() =>
+      expect(texts()).toEqual(["status 139", "status 139", "fixed"]),
+    );
+  });
   describe("an older page's aux closure", () => {
     const newer = message(alice, "c", "newer", 20);
     const row = (at: number) => message(alice, "c", `row ${at}`, at);
@@ -618,6 +726,72 @@ describe("channel store", () => {
       expect(queries.window("c").rows.map((row) => row.id)).not.toContain(
         late.id,
       );
+    });
+    it("requests profiles for links added by aux edits, older live edits, and caps link-heavy windows", async () => {
+      const auxLinked = id(0x2001);
+      const liveLinked = id(0x2002);
+      const { take, page, scripted, live } = await opened();
+      const requestedProfiles = () =>
+        scripted.pending
+          .flatMap((read) => read.filters)
+          .filter((filter) => filter.kinds?.includes(0))
+          .flatMap((filter) => filter.authors ?? []);
+      // 1. Older page edit arriving in fillAux requests its linked profile.
+      const target = row(10);
+      await page(newer, target);
+      const auxEdit = on(
+        40003,
+        target,
+        `Edited [@Aux](${profileTarget(auxLinked)})`,
+      );
+      take(true).respond([target, auxEdit, below(newer)]);
+      await flush();
+      expect(requestedProfiles()).toContain(auxLinked);
+      // 2. Live edit more than 12 rows from the end requests its linked profile.
+      const filler = Array.from({ length: 14 }, (_, i) =>
+        message(alice, "c", `fill ${i}`, 30 + i),
+      );
+      live.receive(filler);
+      await flush();
+      const liveEdit = signed(alice, {
+        kind: 40003,
+        content: `Edited [@Live](${profileTarget(liveLinked)})`,
+        created_at: 50,
+        tags: [
+          ["e", target.id],
+          ["h", "c"],
+        ],
+      });
+      live.receive([liveEdit]);
+      await flush();
+      expect(requestedProfiles()).toContain(liveLinked);
+      // 3. Link-heavy window (>1024 links across rows) stays within budget and still requests profiles.
+      const heavyRows = Array.from({ length: 35 }, (_, r) => {
+        const body = Array.from(
+          { length: 32 },
+          (_, i) => `[@L](${profileTarget(id(0x3000 + r * 32 + i))})`,
+        ).join(" ");
+        return message(alice, "c", body, 100 + r);
+      });
+      const latestLink = id(0x3000 + 34 * 32 + 31);
+      const heavy = setup();
+      heavy.store.session.channels.ensure("c");
+      heavy
+        .next()
+        .respond([
+          ...heavyRows,
+          bounds(relay, "c", "head", { has_more: false, next_cursor: null }),
+        ]);
+      await flush();
+      const heavyRequested = heavy.pending
+        .flatMap((read) => read.filters)
+        .filter((filter) => filter.kinds?.includes(0))
+        .flatMap((filter) => filter.authors ?? []);
+      expect(heavyRequested.length).toBeGreaterThan(0);
+      expect(heavyRequested.length).toBeLessThanOrEqual(PROFILE_CACHE_BASE);
+      expect(heavyRequested).toContain(alice.pubkey);
+      expect(heavyRequested).toContain(latestLink);
+      heavy.store.dispose();
     });
     it("keeps a live row from the head read when aux merges", async () => {
       const late = message(alice, "c", "late", 25);

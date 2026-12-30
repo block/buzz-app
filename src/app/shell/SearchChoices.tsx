@@ -259,6 +259,8 @@ const rowKeysOf = (elements: readonly Element[]) =>
 
 export function SearchChoices({
   groups: originalGroups,
+  sort,
+  lead,
   query,
   onQueryChange,
   chips,
@@ -275,7 +277,6 @@ export function SearchChoices({
   inlineSettings,
   open = true,
   pending = false,
-  holdFirst,
   isAction,
   views,
   highlightEmpty = false,
@@ -288,20 +289,22 @@ export function SearchChoices({
   onBack,
 }: SearchInputProps & {
   groups: readonly SearchGroup[];
+  /** The order the person chose here, if any. Choosing another drops the
+   * highlight and order kept from before, and leaves a group shown whole
+   * unless it is to `lead`. */
+  sort?: string | undefined;
+  /** The group that order puts first, by `label`, while it has rows or may
+   * still get them. */
+  lead?: string | undefined;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
    * however long the list: a limit on what is searched and its recovery. */
   footer?: ReactNode;
-  /** A row that should lead may still arrive, so Enter before any row
-   * waits until it has. */
+  /** Results may still arrive, so a row that only acts on the search isn't
+   * highlighted, nor taken by Enter, until they have or the person moves to
+   * it. */
   pending?: boolean;
-  /** The first row of Top results may still give way to another for this
-   * text, so Enter that no one moved waits like `pending`, even with rows
-   * showing. One group shown whole keeps its order, so its Enter never
-   * waits. */
-  holdFirst?: ((key: string) => boolean) | undefined;
-  /** Whether a row acts on the search rather than being a result, so Enter
-   * on it can wait for `pending` like Enter before any row. */
+  /** Whether a row acts on the search rather than being a result. */
   isAction?: (key: string) => boolean;
   views?: SearchViews | undefined;
   /** Highlight the first row before anything is typed, for a view whose
@@ -395,6 +398,12 @@ export function SearchChoices({
   const frozen = useRef<{ query: string; labels: string[] }>(undefined);
   if (frozen.current && frozen.current.query !== query)
     frozen.current = undefined;
+  const [sortedBy, setSortedBy] = useState(sort);
+  if (sortedBy !== sort) {
+    setSortedBy(sort);
+    frozen.current = undefined;
+    if (lead && peekScope !== lead) setPeekScope(undefined);
+  }
   const order = peek?.ranked ? frozen.current?.labels : undefined;
   if (order) {
     const place = (group: SearchGroup) => {
@@ -513,8 +522,7 @@ export function SearchChoices({
     ),
   );
   const highlight = useSearchHighlight({
-    // A view over the results has a highlight of its own, so an Enter
-    // waiting for results never runs one of its rows.
+    // A view over the results has a highlight of its own.
     query: onBack ? `\u0000${query}` : query,
     keys,
     onCancelPendingChoice,
@@ -524,13 +532,11 @@ export function SearchChoices({
       destinations.find((row) => row.key === key)?.run();
     },
     open,
-    pending,
-    holdFirst: scoped ? undefined : holdFirst,
-    isAction,
-    passOver: (key) => passed.has(key),
+    guardShifts: true,
+    passOver: (key) => passed.has(key) || (pending && !!isAction?.(key)),
     highlightEmpty,
     followFirst: !!peek?.ranked,
-    within: scope?.id,
+    within: JSON.stringify([scope?.id, sort]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
     ...(place?.key && keys.includes(place.key)
       ? { initial: place.key }
@@ -558,14 +564,15 @@ export function SearchChoices({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Freezes the order just shown, once per text.
   useLayoutEffect(() => {
     if (!moved || frozen.current) return;
-    // Only groups on screen keep a place; one still empty arrives later.
+    // Only groups on screen keep a place; one still empty arrives later,
+    // unless it was asked to lead.
     frozen.current = {
       query,
       labels: merged
-        .filter((group) => group.destinations.length)
+        .filter((group) => group.destinations.length || group.label === lead)
         .map(({ label }) => label),
     };
-  }, [moved, query]);
+  }, [moved, query, lead]);
   // A highlight is kept only while its row is in view: one scrolled away
   // would reopen with Enter choosing a row nobody can see.
   useEffect(() => {
@@ -1212,11 +1219,15 @@ export function SearchChoices({
                 {group && group !== landing && (
                   <span className="search-peek-count">{countOf(group)}</span>
                 )}
-                {index === 1 && group !== landing && !!query.trim() && (
-                  <Badge size="xs" tone="success">
-                    Best match
-                  </Badge>
-                )}
+                {/* A group asked for leads by choice, not by its match. */}
+                {index === 1 &&
+                  !lead &&
+                  group !== landing &&
+                  !!query.trim() && (
+                    <Badge size="xs" tone="success">
+                      Best match
+                    </Badge>
+                  )}
               </Button>
             ))}
           </fieldset>

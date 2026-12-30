@@ -589,10 +589,20 @@ export const TypingIndicator = memo(function TypingIndicator({
     readEvictions,
     readEvictions,
   );
+  // The raised bubble needs the profile to name a working agent and to
+  // recognize a typing-only agent owned by someone else.
+  const namedPubkeys = humans.slice(0, 2).map((entry) => entry.pubkey);
+  if (
+    raisedAgent &&
+    (agents.includes(raisedAgent) ||
+      entries.some(
+        (entry) =>
+          entry.pubkey === raisedAgent && entry.threadRootId === threadRootId,
+      ))
+  )
+    namedPubkeys.push(raisedAgent);
   const unloaded = presented
-    ? humans
-        .slice(0, 2)
-        .map((entry) => entry.pubkey)
+    ? namedPubkeys
         .filter((pubkey) => !profiles.has(pubkey))
         .sort()
         .join(":")

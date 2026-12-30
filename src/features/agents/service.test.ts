@@ -4747,9 +4747,11 @@ it("passes the model and effort its owner asked for, and no other", async () => 
       asked("model", viewer, ["model", bot, "deep"], ["effort", bot, "max"]),
       asked("mismatch", viewer, ["model", bot, "deep"], ["effort", bot, "low"]),
       asked("unknown", viewer, ["model", bot, "gone"], ["effort", bot, "low"]),
+      // An ID from when the model was on another provider.
+      asked("earlier", viewer, ["model", bot, "other/deep"]),
     ],
   });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(7));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(8));
   expect(run.mock.calls[0]?.[0]).not.toHaveProperty("session");
   expect(
     run.mock.calls.map(([{ model, effort }]) => ({ model, effort })),
@@ -4762,6 +4764,7 @@ it("passes the model and effort its owner asked for, and no other", async () => 
     { model: "deep", effort: "max" },
     { model: "deep", effort: undefined },
     { model: undefined, effort: "low" },
+    { model: "deep", effort: undefined },
   ]);
 });
 

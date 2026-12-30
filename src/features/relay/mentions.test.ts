@@ -973,6 +973,15 @@ it.each([false, true])(
       honey.pubkey,
       "anthropic/claude-sonnet-5-5",
     ]);
+    // Pi puts an escaped provider before the model's own ID.
+    const pi = "pi:my%20proxy/global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+    post({ [honey.pubkey]: { model: pi } });
+    await flush();
+    expect(h.publish.mock.calls[2]?.[0]?.tags).toContainEqual([
+      "model",
+      honey.pubkey,
+      pi,
+    ]);
     expect(() => post({ [namesake.pubkey]: { effort: "high" } })).toThrow(
       /addressed agent/,
     );

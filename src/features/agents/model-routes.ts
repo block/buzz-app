@@ -25,6 +25,14 @@ export const ROUTE_PREFIX = "route:";
 /** The longest a turn waits for a router before it runs the fallback. */
 export const ROUTE_TIMEOUT_MS = 30_000;
 
+/** The listed model a pick names, by its ID or an earlier one. */
+export const pickedModel = (
+  models: readonly Model[],
+  id: string | undefined,
+): Model | undefined =>
+  models.find((item) => item.id === id) ??
+  (id ? models.find((item) => item.aliases?.includes(id)) : undefined);
+
 /** The model value an agent saves for route `id`. */
 export const routeModel = (id: string) => `${ROUTE_PREFIX}${id}`;
 /** The route id a saved model names, if it names one. */

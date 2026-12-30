@@ -59,12 +59,17 @@ export function runsAt(levels: readonly string[], level: string) {
   );
 }
 
+/** How long a list of models waits for a provider the agent isn't using. */
+const READY_MS = 1_000;
+
 export class PiSetup {
   private readonly listed = new Map<string, Promise<readonly PiModel[]>>();
 
   private revision = 0;
   private workspaceRevision = 0;
   private listeners = new Set<() => void>();
+  /** What each provider last listed, for `readyModels`. */
+  private known = new Map<string, readonly PiModel[]>();
   private listing: Promise<Providers> | undefined;
   private workspace:
     | { at: number; models: Promise<readonly PiModel[]> }
@@ -81,6 +86,7 @@ export class PiSetup {
   private changed(id: string) {
     this.listing = undefined;
     this.listed.delete(id);
+    this.known.delete(id);
     if (id === "databricks") {
       this.workspaceRevision++;
       this.workspace = undefined;
@@ -148,6 +154,38 @@ export class PiSetup {
       if (this.workspace?.models === models) this.workspace = undefined;
     });
     return models;
+  }
+
+  /** `mentionModels` for a provider the agent isn't using. One slow to answer
+   * gives what it last listed, or nothing yet (`incomplete`). Subscribers hear
+   * when the late list lands, or fails with nothing listed before it. */
+  async readyModels(
+    id: string,
+  ): Promise<Readonly<{ models: readonly PiModel[]; incomplete?: true }>> {
+    const { revision } = this;
+    let late = false;
+    const read = this.mentionModels(id).then(
+      (models) => ({ models, tell: true }),
+      () => ({ models: this.known.get(id) ?? [], tell: !this.known.has(id) }),
+    );
+    const settled = read.then(({ models, tell }) => {
+      if (revision !== this.revision) return { models };
+      this.known.set(id, models);
+      if (late && tell) for (const listener of this.listeners) listener();
+      return { models };
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<{
+      models: readonly PiModel[];
+      incomplete?: true;
+    }>((resolve) => {
+      timer = setTimeout(() => {
+        late = true;
+        const models = this.known.get(id);
+        resolve(models ? { models } : { models: [], incomplete: true });
+      }, READY_MS);
+    });
+    return Promise.race([settled, waited]).finally(() => clearTimeout(timer));
   }
 
   /** Saves a provider's API key with Pi's own login. */

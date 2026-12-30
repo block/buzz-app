@@ -27,7 +27,7 @@ import {BACKGROUND_CONTEXT as context,withTelemetry} from '@earendil-works/chord
 import {AuthFile,serve,composeGateway,routeModels,gatewayModel,requestTelemetry,requestOf,databricksProvider} from './host.mjs';
 import {createHash} from 'node:crypto';
 import {bindSession,inferenceBundle,bindingAdmits} from './contract.ts';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync as writeSync} from 'node:fs';
 // The shared vectors' synthetic header profile, and a synthetic Pi upstream base.
 const V=JSON.parse(readFileSync(new URL('./vectors.json',import.meta.url),'utf8')), P=V.VECTOR_PROFILE, H=P.headers, BASE='/upstream/pi';
 // This test's literal names below are the profile's.
@@ -274,6 +274,11 @@ for(const model of [models.getModel('faux','faux-1'),models.getModel('google','g
   await picker.rpc('logout',{provider:'openai'});
   assert.equal(await authFile.read('openai'),undefined);
   assert.equal((await authFile.read('anthropic')).key,'test-key-anthropic');
+  // A file Pi can't read lists no saved credentials, and still every provider.
+  writeSync(data+'/provider-test.json','{');
+  const unread=await picker.rpc('providers',{});
+  assert.deepEqual(unread.providers.map(p=>p.id),list.providers.map(p=>p.id));
+  assert.ok(unread.providers.every(p=>!p.saved));
  } finally {await picker.stop();}
 }
 // The signed-in picker lists accessible models across pages, including a

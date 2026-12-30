@@ -42,7 +42,11 @@ import {
   GaugeIcon,
   ArrowsSplitIcon,
 } from "../../shared/design-system/icons/index";
-import { routeOf, useLatestRoutedTurn } from "../agents/model-routes";
+import {
+  pickedModel,
+  routeOf,
+  useLatestRoutedTurn,
+} from "../agents/model-routes";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -133,7 +137,18 @@ export function useComposerModels({
     [given, automatic],
   );
   const [retry, setRetry] = useState(0);
-  const mentioned = useMentionModels(enabled ? pubkeys : NO_PUBKEYS, retry);
+  const listed = useMentionModels(enabled ? pubkeys : NO_PUBKEYS, retry);
+  // A pick still being looked up waits for the rest of its agent's list.
+  const mentioned = useMemo<readonly MentionModelChoice[]>(
+    () =>
+      listed.map((choice) => {
+        const model = value[choice.pubkey]?.model;
+        return choice.incomplete && model && !pickedModel(choice.models, model)
+          ? { ...choice, loading: true }
+          : choice;
+      }),
+    [listed, value],
+  );
   const choices = useMemo<readonly MentionModelChoice[]>(
     () =>
       mentioned.flatMap((choice) => {
@@ -230,13 +245,15 @@ export function useComposerModels({
     for (const choice of resettable ? mentioned : choices) {
       if (choice.loading || choice.failed) continue;
       const saved = value[choice.pubkey] ?? {};
-      const selected = choice.models.find((item) => item.id === saved.model);
+      const selected = pickedModel(choice.models, saved.model);
       const runs = runModel(choice, saved.model);
+      // What shows is what sends. The composer falls back to the draft's own
+      // pick, so one that left the list needs an empty pick in its place.
+      if (resolved[choice.pubkey]) resolved[choice.pubkey] = {};
       if (!runs?.id) continue;
       const explicitEffort = runs.efforts.find(
         (item) =>
-          item.id === saved.effort &&
-          (!resettable || !saved.model || selected !== undefined),
+          item.id === saved.effort && (!saved.model || selected !== undefined),
       )?.id;
       const effort =
         explicitEffort ??
@@ -248,7 +265,7 @@ export function useComposerModels({
           model: runs.id,
           ...(effort ? { effort } : {}),
         };
-      } else if (resettable && (selected || explicitEffort)) {
+      } else if (selected || explicitEffort) {
         resolved[choice.pubkey] = {
           ...(selected ? { model: selected.id } : {}),
           ...(explicitEffort ? { effort: explicitEffort } : {}),
@@ -277,14 +294,14 @@ export function useComposerModels({
     if (choice.loading) return [];
     const { model, effort } = value[choice.pubkey] ?? {};
     const runs = runModel(choice, model);
-    const selected = choice.models.some((item) => item.id === model);
+    const selected = !!pickedModel(choice.models, model);
     const unavailable = unavailableSavedPick(
       choice,
       value[choice.pubkey] ?? {},
       resettable,
       explicitOnly,
     );
-    const savedEffortApplies = !resettable || !model || selected;
+    const savedEffortApplies = !model || selected;
     const supportedEffort = savedEffortApplies
       ? runs.efforts.find((item) => item.id === effort)
       : undefined;
@@ -614,7 +631,7 @@ const runModel = (
   choice: MentionModelChoice,
   picked: string | undefined,
 ): Model =>
-  choice.models.find((item) => item.id === picked) ??
+  pickedModel(choice.models, picked) ??
   choice.models.find((item) => item.id === choice.current) ??
   choice.models[0] ?? { id: "", label: "", efforts: [] };
 
@@ -680,8 +697,8 @@ function unavailableSavedPick(
   resettable: boolean,
   explicitOnly: boolean,
 ) {
-  if (!resettable || choice.loading || choice.failed) return undefined;
-  const selectedModel = choice.models.some((item) => item.id === value.model);
+  if (choice.loading || choice.failed) return undefined;
+  const selectedModel = !!pickedModel(choice.models, value.model);
   const runs = runModel(choice, value.model);
   const unavailableModel = Boolean(value.model && !selectedModel);
   const unavailableEffort = Boolean(
@@ -711,7 +728,11 @@ function unavailableSavedPick(
     : modelIsKnown && runs.id
       ? `Saved effort is unavailable for ${modelLabel(runs)}.`
       : "Saved effort is unavailable.";
-  return `${reason} ${fallback}. Your saved choice is retained until you reset it.`;
+  return `${reason} ${fallback}. ${
+    resettable
+      ? "Your saved choice is retained until you reset it."
+      : "Choose another to replace it."
+  }`;
 }
 
 /** `text` with a line break allowed after each `.`, `_` and `/`, where a
@@ -778,11 +799,9 @@ function AgentChoice({
       </div>
     );
   const runs = runModel(choice, value.model);
-  const selectedModel = choice.models.some((item) => item.id === value.model)
-    ? value.model
-    : undefined;
+  const selectedModel = pickedModel(choice.models, value.model)?.id;
   const selectedEffort =
-    !chatScoped || !value.model || selectedModel !== undefined
+    !value.model || selectedModel !== undefined
       ? runs.efforts.find((item) => item.id === value.effort)?.id
       : undefined;
   const several = choice.models.length > 1;

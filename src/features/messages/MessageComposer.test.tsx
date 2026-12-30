@@ -100,6 +100,7 @@ import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
+import { refreshModelLists } from "../agents/model-routes";
 import { AgentsContext } from "../agents/react";
 import { outgoingMentionPolicy } from "../../bundled/agents/mention-policy";
 import type { Agents, Models } from "../agents/service";
@@ -5865,6 +5866,37 @@ it("picks a provider and a supported effort for the next message, even when name
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send.mock.calls.at(-1)?.[6]).toEqual({
     [first.pubkey]: { model: "b/fast", effort: "max" },
+  });
+});
+
+it("says a picked model has gone and sends without it", async () => {
+  const fast = { id: "fast", label: "Fast", efforts: [] };
+  const models = [
+    { ...fast, provider: { id: "a", name: "First" } },
+    { ...fast, id: "b/fast", provider: { id: "b", name: "Second" } },
+  ];
+  const agents = sessionAgents("channel", models);
+  const h = mount({}, undefined, second.pubkey, agents);
+  act(() => h.commands().insertMention(first));
+  await h.user.type(h.input(), "try it");
+  await h.user.click(
+    await screen.findByRole("button", { name: /Model.*effort/ }),
+  );
+  await h.user.click(
+    await screen.findByRole("button", { name: "Model for Honey's next run" }),
+  );
+  (await screen.findByRole("menuitem", { name: "Second" })).focus();
+  await h.user.keyboard("{ArrowRight}");
+  await h.user.click(
+    await screen.findByRole("menuitemradio", { name: "Fast" }),
+  );
+  models.pop();
+  act(() => refreshModelLists());
+  await screen.findAllByText(/Saved model is unavailable\. Using First · Fast/);
+  await h.user.keyboard("{Escape}");
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send.mock.calls.at(-1)?.[6]).toEqual({
+    [first.pubkey]: {},
   });
 });
 

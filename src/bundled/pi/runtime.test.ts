@@ -3450,6 +3450,7 @@ it("offers the provider's models with the thinking levels each supports", async 
     models: [
       {
         id: "claude-x",
+        aliases: ["pi:anthropic/claude-x"],
         label: "Claude X",
         efforts: [
           { id: "off", label: "Off" },
@@ -3460,6 +3461,7 @@ it("offers the provider's models with the thinking levels each supports", async 
       },
       {
         id: "claude-y",
+        aliases: ["pi:anthropic/claude-y"],
         label: "Claude Y",
         efforts: [{ id: "off", label: "Off" }],
         effort: "off",
@@ -3525,6 +3527,47 @@ it("keeps identical models on different connections distinct for one turn", asyn
     model: "",
     pick: { provider: "databricks", model: "family/x", thinking: "xhigh" },
   });
+});
+
+it("lists the agent's own models while another connection is slow, and waits for the one a turn picked", async () => {
+  vi.useFakeTimers();
+  try {
+    let answer = (_: unknown) => {};
+    const slow = new Promise((resolve) => (answer = resolve));
+    const { runtime } = setup({
+      providers: () => ({
+        defaults: { provider: "anthropic", model: "x" },
+        providers: [
+          { id: "anthropic", name: "Anthropic", configured: "OAuth" },
+          { id: "databricks", name: "Databricks", configured: "OAuth" },
+        ],
+      }),
+      models: ({ provider }) =>
+        provider === "databricks"
+          ? slow
+          : [{ id: "x", name: "X", thinking: ["low"] }],
+    });
+    const changed = vi.fn();
+    runtime.setup.subscribe(changed);
+    const agent = { key: self, config: DEFAULT_CONFIG } as Agent<Config>;
+    const listing = runtime.models(agent);
+    const delivery = runtime.models(agent, "pi:databricks/y");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = await listing;
+    expect(first.models.map((model) => model.id)).toEqual(["x"]);
+    expect(first.incomplete).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+    answer([{ id: "y", name: "Y", thinking: ["low"] }]);
+    const ids = async (list: ReturnType<typeof runtime.models>) =>
+      (await list).models.map((model) => model.id);
+    expect(await ids(delivery)).toEqual(["x", "pi:databricks/y"]);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    const second = runtime.models(agent);
+    expect(await ids(second)).toEqual(["x", "pi:databricks/y"]);
+    expect((await second).incomplete).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("labels gateway picks and excludes connections the gateway can't route", async () => {

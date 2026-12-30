@@ -2995,9 +2995,12 @@ export function serve({
     async providers() {
       const providers = [];
       // Only report the kind of credential that can be removed here.
-      // Environment credentials can remain usable after a sign-out.
+      // Environment credentials can remain usable after a sign-out. A file
+      // that can't be read lists none: the gateway and the environment work
+      // without it.
       const saved = new Map();
-      for (const { providerId, type } of (await authFile?.list()) ?? []) {
+      const entries = (await authFile?.list().catch(() => [])) ?? [];
+      for (const { providerId, type } of entries) {
         if (type === "api_key" || type === "oauth") saved.set(providerId, type);
       }
       for (const provider of models.getProviders()) {

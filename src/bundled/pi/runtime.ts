@@ -121,7 +121,7 @@ import {
   type ToolCall,
   type ToolResult,
 } from "./pi";
-import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
+import { DEFAULT_THINKING, type PiModel, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
 import { readUsage, reportAnswer } from "./usage";
 import { parseBinding } from "../../features/agents/gateway/contract";
@@ -484,8 +484,9 @@ export class PiRuntime {
 
   /** Keep the agent's own catalog first, even when only the gateway or the
    * agent's own environment can authenticate it. Other connections are
-   * explicit picks for this message or Solo chat. */
-  async models(agent: Agent<Config>): Promise<Models> {
+   * explicit picks for this message or Solo chat, and only the one a turn
+   * picked holds up the list. */
+  async models(agent: Agent<Config>, picked?: string): Promise<Models> {
     const { provider, model, effort } = config(agent.config);
     const { providers, defaults } = await this.setup.providers();
     const id = provider || defaults.provider;
@@ -504,13 +505,21 @@ export class PiRuntime {
         (!gateway || gatewayProvider(gateway, item.id)),
     );
     const active = providers.find((p) => p.id === id) ?? { id, name: id };
+    const awaited = turnModel(picked).provider;
+    let incomplete = false as boolean;
     const catalogs = await Promise.all(
       [active, ...others].map(async (source) => {
-        const listed = this.setup.mentionModels(source.id);
+        let items: readonly PiModel[];
+        if (source === active)
+          items = await this.setup.mentionModels(source.id);
         // A failed secondary catalog shouldn't take down the agent's own picker.
-        const items = await (source === active
-          ? listed
-          : listed.catch(() => []));
+        else if (source.id === awaited)
+          items = await this.setup.mentionModels(source.id).catch(() => []);
+        else {
+          const ready = await this.setup.readyModels(source.id);
+          items = ready.models;
+          if (ready.incomplete) incomplete = true;
+        }
         const name =
           gateway && gatewayProvider(gateway, source.id)
             ? `${source.name} (gateway)`
@@ -518,7 +527,7 @@ export class PiRuntime {
         return items.map((item) => ({
           ...(source !== active || item.id.startsWith("pi:")
             ? { id: qualified(source.id, item.id), resolvedModel: item.id }
-            : { id: item.id }),
+            : { id: item.id, aliases: [qualified(source.id, item.id)] }),
           ...((others.length || gateway || item.id.startsWith("pi:")) && {
             provider: { id: source.id, name },
           }),
@@ -531,6 +540,7 @@ export class PiRuntime {
     return {
       current: current.startsWith("pi:") ? qualified(id, current) : current,
       models: catalogs.flat(),
+      ...(incomplete && { incomplete }),
     };
   }
 

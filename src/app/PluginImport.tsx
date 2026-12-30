@@ -94,6 +94,8 @@ type PluginImportError = {
   message: string;
   recoveryHint?: string;
   closeOnDismiss?: boolean;
+  /** The review can't go on; the only way forward is to close it. */
+  ends?: boolean;
 };
 
 function errorMessage(reason: unknown) {
@@ -204,11 +206,14 @@ export function PluginImport({
     | {
         origin?: string | undefined;
         validate(): string | { message: string; transient: true } | undefined;
-        /** Takes `release` as the one under review, if a recent check found it. */
+        /**
+         * Takes `release` as the one under review, if a recent check found it.
+         * "moved" means the installed plugin or its update settings changed.
+         */
         adopt(release: {
           revision: string;
           publisher?: string | null;
-        }): boolean;
+        }): boolean | "moved";
         confirmed(): (() => void) | undefined;
         settled(outcome: PluginInstallOutcome): void;
         ended(error?: string): void;
@@ -280,6 +285,8 @@ export function PluginImport({
   const [loading, setLoading] = useState(false);
   const [abandonable, setAbandonable] = useState(false);
   const [fetchingLatest, setFetchingLatest] = useState(false);
+  // A newer check finished while this preview was being read.
+  const [superseded, setSuperseded] = useState(false);
   // Fetches since the review last matched a check.
   const latestAttempts = useRef(0);
   const mounted = useRef(true);
@@ -397,28 +404,8 @@ export function PluginImport({
   const previewBack = useRef<HTMLButtonElement>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
   const installButton = useRef<HTMLButtonElement>(null);
+  const doneButton = useRef<HTMLButtonElement>(null);
   const errorReturnsToBack = useRef(false);
-  useLayoutEffect(() => {
-    if (!open || loading || discarding) return;
-    if (preview) {
-      const checked = !reviewing
-        ? previewRegion.current?.querySelector<HTMLElement>(
-            '[role="radio"][aria-checked="true"], input[type="radio"]:checked, [role="checkbox"][aria-checked="true"]',
-          )
-        : null;
-      (
-        checked ?? (updateId ? installButton.current : previewBack.current)
-      )?.focus();
-    } else if (sourceTrigger.current) {
-      if (
-        sourceTrigger.current === document.body ||
-        !sourceTrigger.current.isConnected
-      )
-        browse.current?.focus();
-      else sourceTrigger.current.focus();
-      sourceTrigger.current = null;
-    }
-  }, [open, preview, loading, discarding, reviewing, updateId]);
   const errorTrigger = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (busy || loading || discarding) return;
@@ -653,15 +640,44 @@ export function PluginImport({
     !increasesEffectiveAccess(candidate, releaseTarget) &&
     !!existing &&
     samePluginRelease(candidate, releaseTarget);
+  const overtaken =
+    superseded &&
+    !!candidate &&
+    !!checkedRelease &&
+    !samePluginRelease(candidate, checkedRelease);
   // The source moved since the check that opened this review.
   const outdated =
     !!queuedUpdate &&
-    !!driftError &&
     !!reviewing &&
     !pinError &&
-    !upToDate &&
-    !error;
-  const nowCurrent = !!queuedUpdate && !!driftError && upToDate;
+    !error &&
+    (overtaken || (!!driftError && !upToDate));
+  const nowCurrent = !!queuedUpdate && !!driftError && upToDate && !overtaken;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A disabled Update can't take focus, so refocus once a newer version is adopted.
+  useLayoutEffect(() => {
+    if (!open || loading || discarding) return;
+    if (preview) {
+      const checked = !reviewing
+        ? previewRegion.current?.querySelector<HTMLElement>(
+            '[role="radio"][aria-checked="true"], input[type="radio"]:checked, [role="checkbox"][aria-checked="true"]',
+          )
+        : null;
+      (
+        checked ??
+        (updateId
+          ? (installButton.current ?? doneButton.current)
+          : previewBack.current)
+      )?.focus();
+    } else if (sourceTrigger.current) {
+      if (
+        sourceTrigger.current === document.body ||
+        !sourceTrigger.current.isConnected
+      )
+        browse.current?.focus();
+      else sourceTrigger.current.focus();
+      sourceTrigger.current = null;
+    }
+  }, [open, preview, loading, discarding, reviewing, updateId, outdated]);
   // Closing while Buzz catches up cancels the review; it did not fail.
   queuedUpdateError.current =
     outdated || nowCurrent ? undefined : (updateError ?? undefined);
@@ -728,8 +744,17 @@ export function PluginImport({
   const blocked = busy || loading || discarding;
   const catchUp = () => {
     if (!queuedUpdate || !candidate) return;
-    if (queuedUpdate.adopt(candidate)) {
+    const adopted = queuedUpdate.adopt(candidate);
+    if (adopted === "moved") {
+      const message = `${existing?.manifest.name ?? "This plugin"} or its update settings changed. Close this review and check again.`;
+      rememberQueuedUpdateFailure(message);
+      setError({ message, ends: true });
+      setPreview(null);
+      return;
+    }
+    if (adopted) {
       latestAttempts.current = 0;
+      setSuperseded(false);
       return;
     }
     // One newer release can land during a fetch; try once more, then stop.
@@ -746,9 +771,10 @@ export function PluginImport({
     prepareReview(true);
   };
   const catchUpOutdated = useEffectEvent(catchUp);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A quick read can finish without `blocked` ever rendering.
   useEffect(() => {
     if (outdated && !blocked) catchUpOutdated();
-  }, [outdated, blocked]);
+  }, [outdated, blocked, preview]);
   const canAbandonPreview =
     abandonable &&
     loading &&
@@ -783,8 +809,10 @@ export function PluginImport({
       if (previous) await previous;
       if (!current.active) return null;
       if (keepPreview && current.token) {
-        await imports.discard(current.token);
+        const token = current.token;
         current.token = "";
+        await imports.discard(token);
+        if (!current.active) return null;
       }
       const result = await operation();
       if (!current.active && result) {
@@ -849,8 +877,11 @@ export function PluginImport({
           throw new Error(failure);
         }
       }
-      if (next?.candidates.length === 1 && next.candidates[0])
-        observe?.(next.candidates[0], null, next.candidates[0]);
+      setSuperseded(
+        next?.candidates.length === 1 &&
+          !!next.candidates[0] &&
+          observe?.(next.candidates[0], null, next.candidates[0]) === false,
+      );
       lastQueuedUpdateFailure.current = undefined;
       setError(null);
       setPreview(next);
@@ -1485,12 +1516,14 @@ export function PluginImport({
               disabled={busy || discarding}
               loading={loading}
               onClick={() => {
-                if (error.closeOnDismiss) void close();
-                else if (!preview && savedSource) prepareReview();
-                else setError(null);
+                if (error.closeOnDismiss || error.ends) void close();
+                else if (!preview && savedSource) {
+                  latestAttempts.current = 0;
+                  prepareReview();
+                } else setError(null);
               }}
             >
-              {error.closeOnDismiss
+              {error.closeOnDismiss || error.ends
                 ? "Done"
                 : !preview && savedSource
                   ? "Try again"
@@ -1536,8 +1569,12 @@ export function PluginImport({
               {reviewing &&
                 (batchAllExisting ||
                   !!pinError ||
-                  (duplicate ? !onOpenInstalled : upToDate)) && (
-                  <Button disabled={blocked} onClick={() => void close()}>
+                  (duplicate ? !onOpenInstalled : upToDate && !overtaken)) && (
+                  <Button
+                    ref={doneButton}
+                    disabled={blocked}
+                    onClick={() => void close()}
+                  >
                     Done
                   </Button>
                 )}

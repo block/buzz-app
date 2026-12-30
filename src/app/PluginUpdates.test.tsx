@@ -2102,7 +2102,7 @@ async function openReview() {
     return { resolve, reject };
   };
   const status = () => capability.getQueue(accepted.id)?.items[0]?.status;
-  return { f, review, update, preview, published, hold, status };
+  return { f, review, update, preview, published, hold, status, token };
 }
 
 it("gets a newer version before installing, and waits for another press", async () => {
@@ -2115,7 +2115,10 @@ it("gets a newer version before installing, and waits for another press", async 
   ).toBeVisible();
   expect(r.update()).toBeDisabled();
 
-  const next = r.preview("newer", "Example publisher");
+  const next = {
+    ...r.preview("newer", "Example publisher"),
+    token: "newer-preview",
+  };
   next.candidates = next.candidates.map((candidate) => ({
     ...candidate,
     manifest: {
@@ -2129,8 +2132,13 @@ it("gets a newer version before installing, and waits for another press", async 
   expect(r.review).toHaveTextContent("added.example.net");
   expect(r.review).toHaveTextContent("Publisher: Example publisher.");
   expect(r.f.installImport).not.toHaveBeenCalled();
+  expect(r.update()).toHaveFocus();
   fireEvent.click(r.update());
   await waitFor(() => expect(r.status()).toBe("installed"));
+  expect(r.f.installImport).toHaveBeenCalledWith(
+    "newer-preview",
+    next.candidates[0]?.path,
+  );
 });
 
 it("tries once more when a version lands while it gets the latest", async () => {
@@ -2165,9 +2173,16 @@ it("stops after a second try and offers Try again", async () => {
   expect(r.f.imports.git).toHaveBeenCalledTimes(3);
   expect(r.f.installImport).not.toHaveBeenCalled();
 
-  r.f.imports.git.mockResolvedValue(r.preview(`v${next}`));
+  // Try again gets its own second try.
+  r.f.imports.git.mockImplementationOnce(async () => {
+    const found = `v${next}`;
+    await r.published(`v${++next}`);
+    return r.preview(found);
+  });
+  r.f.imports.git.mockImplementation(async () => r.preview(`v${next}`));
   fireEvent.click(within(r.review).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(r.update()).toBeEnabled());
+  expect(r.update()).toHaveFocus();
 });
 
 it("offers Try again when it cannot get the latest version", async () => {
@@ -2179,7 +2194,14 @@ it("offers Try again when it cannot get the latest version", async () => {
     "Network unreachable",
   );
 
-  r.f.imports.git.mockResolvedValue(r.preview("newer"));
+  // The failed try doesn't count against the two Try again gets.
+  let next = 1;
+  r.f.imports.git.mockImplementation(async () => {
+    if (next === 3) return r.preview("v3");
+    const found = next === 1 ? "newer" : `v${next}`;
+    await r.published(`v${++next}`);
+    return r.preview(found);
+  });
   fireEvent.click(within(r.review).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(r.update()).toBeEnabled());
   expect(r.f.installImport).not.toHaveBeenCalled();
@@ -2194,6 +2216,7 @@ it("says so when the latest version is the installed one", async () => {
     await within(r.review).findByText("Notes is up to date."),
   ).toBeVisible();
   expect(r.f.installImport).not.toHaveBeenCalled();
+  expect(within(r.review).getByRole("button", { name: "Done" })).toHaveFocus();
   fireEvent.click(within(r.review).getByRole("button", { name: "Done" }));
   await waitFor(() => expect(r.status()).toBe("cancelled"));
 });
@@ -2215,6 +2238,100 @@ it("cancels the review when closed while getting the latest version", async () =
   await waitFor(() => expect(r.status()).toBe("cancelled"));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(r.f.installImport).not.toHaveBeenCalled();
+});
+
+it.each([["old"], ["newer"]])(
+  "gets the newest version when a check overtakes a preview of %s",
+  async (stale) => {
+    const r = await openReview();
+    await r.published("newer");
+    const held = r.hold();
+    const latest = r.hold();
+    fireEvent.click(r.update());
+    await within(r.review).findByText("Getting the latest version…");
+    await r.published("newest");
+    await act(async () => held.resolve(r.preview(stale)));
+
+    // The overtaken preview says nothing about what's current.
+    await waitFor(() => expect(r.f.imports.git).toHaveBeenCalledTimes(3));
+    expect(within(r.review).queryByText("Notes is up to date.")).toBeNull();
+    expect(within(r.review).queryByRole("button", { name: "Done" })).toBeNull();
+    await act(async () => latest.resolve(r.preview("newest")));
+    await waitFor(() => expect(r.update()).toBeEnabled());
+    fireEvent.click(r.update());
+    await waitFor(() => expect(r.status()).toBe("installed"));
+  },
+);
+
+it("installs an adopted version after its check fails and recovers", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  r.f.imports.git.mockResolvedValueOnce(r.preview("newer"));
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.f.imports.git).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(r.update()).toBeEnabled());
+  r.f.imports.checkGit.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => {
+    await r.f.installRequests.updates?.refresh();
+  });
+  await r.published("newer");
+  // The submitted token doesn't come to mean a different version.
+  expect(
+    r.f.installRequests.updates?.getSnapshot().candidates[0]?.token,
+  ).not.toBe(r.token);
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.status()).toBe("installed"));
+});
+
+it("installs a version that was published, replaced and published again", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  r.f.imports.git.mockResolvedValueOnce(r.preview("newer"));
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.f.imports.git).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(r.update()).toBeEnabled());
+  await r.published("other");
+  await r.published("newer");
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.status()).toBe("installed"));
+});
+
+it("ends the review when the plugin is turned off while getting the latest version", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  const held = r.hold();
+  fireEvent.click(r.update());
+  await within(r.review).findByText("Getting the latest version…");
+  act(() => {
+    r.f.plugin.enabled = !r.f.plugin.enabled;
+    r.f.emit({});
+  });
+  await act(async () => held.resolve(r.preview("newer")));
+
+  expect(await within(r.review).findByRole("alert")).toHaveTextContent(
+    "Notes or its update settings changed.",
+  );
+  expect(
+    within(r.review).queryByText("Getting the latest version…"),
+  ).toBeNull();
+  fireEvent.click(within(r.review).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(r.status()).toBe("failed"));
+});
+
+it("does not read another preview when closed while discarding the old one", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  let discarded!: () => void;
+  r.f.imports.discard.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (discarded = resolve)),
+  );
+  fireEvent.click(r.update());
+  await within(r.review).findByText("Getting the latest version…");
+  fireEvent.click(within(r.review).getByRole("button", { name: "Close" }));
+  await act(async () => discarded());
+  await waitFor(() => expect(r.status()).toBe("cancelled"));
+  expect(r.f.imports.git).toHaveBeenCalledOnce();
+  expect(r.f.imports.discard).toHaveBeenCalledTimes(1);
 });
 
 it("waits for another plugin review to release the shared review slot", async () => {

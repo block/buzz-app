@@ -576,7 +576,7 @@ export function createPluginUpdates(
         const discovered = {
           ...update,
           token:
-            (recovery ? activeReview?.token : undefined) ??
+            (recovery ? activeReview?.update.token : undefined) ??
             (crypto.randomUUID() as PluginUpdateToken),
           candidate: result.candidate,
         };
@@ -1106,7 +1106,8 @@ export function createPluginUpdates(
   };
   /**
    * Points the review under way at `release`, when a recent check found it.
-   * The queue keeps the token its caller submitted.
+   * The queue keeps the token its caller submitted. "moved" means the installed
+   * plugin or its update settings changed, so there's nothing left to adopt.
    */
   const adoptRelease = (
     queueId: string,
@@ -1117,8 +1118,7 @@ export function createPluginUpdates(
     const item = reviewItem(queueId, token);
     if (closed || !queue || !item || !activeReview || item.installing)
       return false;
-    // The installed plugin moved, not the source: confirming reports that.
-    if (!current(item.update)) return true;
+    if (!current(item.update)) return "moved";
     const update = updates.find((candidate) => candidate.id === item.id);
     if (
       !update?.candidate ||

@@ -51,6 +51,7 @@ type Overlay =
         | "hasComments"
         | "initialAttachments"
         | "branch"
+        | "replyBox"
       >;
       panel?: undefined;
     };
@@ -157,6 +158,7 @@ export function ConversationHost({
       hasComments = false,
       initialAttachments,
       branch,
+      replyBox,
     ) => {
       if (active()) {
         enter();
@@ -168,6 +170,7 @@ export function ConversationHost({
             hasComments,
             initialAttachments,
             branch,
+            replyBox,
           },
         });
       }

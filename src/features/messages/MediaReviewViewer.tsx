@@ -39,6 +39,7 @@ import type { ThreadView } from "../relay/threads";
 import { openingFrame } from "../relay/media";
 import { compareMessages } from "../relay/message-order";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
+import { useListedChannel } from "../relay/listed-channel";
 import { rowsProfileIds } from "../relay/membership";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useKnownAgentPubkeys } from "../agents/use-known";
@@ -49,7 +50,12 @@ import {
 import type { DetailsState } from "./DetailsMessage";
 import { MessageComposer } from "./MessageComposer";
 import { ImageReviewStage } from "./ImageReviewStage";
-import type { MediaBranch } from "./ThreadPanel";
+import type { MediaBranch, MediaReplyBox } from "./ThreadPanel";
+import { useThreadSeed } from "./thread-seed";
+import { useAgentIdentities } from "../agents/use-known";
+import { threadDraftKey, useReplyTarget } from "./reply-target";
+import { ComposerDefaultScope } from "./reply-hold";
+import type { ComposerSeed } from "./MessageComposer";
 import { replyTree } from "./reply-tree";
 import {
   useActivityHistorySnapshot,
@@ -84,6 +90,8 @@ type MediaReviewViewerProps = {
   channelName: string;
   messageId: string;
   branch?: MediaBranch | undefined;
+  /** Set when a thread opened this, whose reply box the comment box matches. */
+  replyBox?: MediaReplyBox | undefined;
   initialTime: number;
   hasComments?: boolean;
   restoreFocus?: RefObject<HTMLElement | null>;
@@ -119,6 +127,7 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
         {
           exact: true,
           ...(branch && { subthread: true }),
+          ...(props.replyBox && { latestOwn: props.replyBox.latestOwn }),
         },
       );
       setThreadError(undefined);
@@ -132,7 +141,7 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
     } catch (error) {
       setThreadError(String(error));
     }
-  }, [session, channelId, messageId, branch]);
+  }, [session, channelId, messageId, branch, props.replyBox]);
   const selectAttachment = useCallback(
     (attachment: Attachment, initialTime: number) =>
       setActive((current) => ({
@@ -195,11 +204,33 @@ function ResolvedReview({
   view: ThreadView | undefined;
   threadError: string | undefined;
 }) {
+  const { session, channelId, branch } = props;
   const snapshot = useSyncExternalStore(
     view?.subscribe ?? noThreadSubscription,
     view?.snapshot ?? noThreadSnapshot,
     view?.snapshot ?? noThreadSnapshot,
   );
+  const agentIdentities = useAgentIdentities(session);
+  const channelType = useListedChannel(
+    session.channels,
+    channelId,
+    (channel) => channel?.channelType,
+  );
+  const replyParent = useReplyTarget(
+    session,
+    props.scope,
+    snapshot?.root &&
+      threadDraftKey(
+        channelId,
+        snapshot.root.id,
+        branch ? snapshot.root.threadRootId : undefined,
+      ),
+  );
+  const seed = useThreadSeed(session, snapshot, replyParent, agentIdentities);
+  const threadSeed =
+    props.replyBox && channelType !== "dm" && channelType !== "solo"
+      ? seed
+      : undefined;
   // The first page may not prove a deep reply belongs to this branch.
   // Recheck the exact target once with the ancestry the gallery loads.
   const [checking, setChecking] = useState<ThreadView>();
@@ -315,6 +346,7 @@ function ResolvedReview({
       rootId={snapshot.root.id}
       sourceRootId={props.branch ? snapshot.root.threadRootId : undefined}
       editMessages={threadRows}
+      threadSeed={threadSeed}
       replies={replies}
       limited={snapshot.limited}
       timecodesSeekable={props.attachment.kind === "video"}
@@ -340,6 +372,8 @@ function ReviewShell({
   sourceRootId,
   replies = [],
   editMessages = [],
+  threadSeed,
+  replyBox,
   limited = false,
   timecodesSeekable = false,
   loading = false,
@@ -354,6 +388,7 @@ function ReviewShell({
   rootId?: string;
   sourceRootId?: string | undefined;
   editMessages?: readonly ChannelMessage[];
+  threadSeed?: ComposerSeed | undefined;
   replies?: ReturnType<ThreadView["snapshot"]>["replies"];
   limited?: boolean;
   timecodesSeekable?: boolean;
@@ -631,27 +666,30 @@ function ReviewShell({
                     if (attachment.kind === "video") video.current?.pause();
                   }}
                 >
-                  <MessageComposer
-                    evidenceOwner={hostComposerProvenance}
-                    shown={commentsOpen}
-                    extensions={extensions}
-                    session={session}
-                    scope={scope}
-                    channelId={channelId}
-                    channelName={channelName}
-                    threadRootId={rootId}
-                    editMessages={editMessages}
-                    sourceRootId={sourceRootId}
-                    replyParentId={sourceRootId ? rootId : undefined}
-                    onSend={onSend}
-                    {...(attachment.kind === "video" && includeTime
-                      ? {
-                          mediaTimeSeconds: currentTime,
-                          mediaTargetUrl: attachment.url,
-                        }
-                      : {})}
-                    hideMediaTimeIndicator
-                  />
+                  <ComposerDefaultScope value={replyBox?.composerDefault}>
+                    <MessageComposer
+                      evidenceOwner={hostComposerProvenance}
+                      shown={commentsOpen}
+                      extensions={extensions}
+                      session={session}
+                      scope={scope}
+                      channelId={channelId}
+                      channelName={channelName}
+                      threadRootId={rootId}
+                      editMessages={editMessages}
+                      threadSeed={threadSeed}
+                      sourceRootId={sourceRootId}
+                      replyParentId={sourceRootId ? rootId : undefined}
+                      onSend={onSend}
+                      {...(attachment.kind === "video" && includeTime
+                        ? {
+                            mediaTimeSeconds: currentTime,
+                            mediaTargetUrl: attachment.url,
+                          }
+                        : {})}
+                      hideMediaTimeIndicator
+                    />
+                  </ComposerDefaultScope>
                 </div>
               </MessageEditScope>
             ) : !error ? (

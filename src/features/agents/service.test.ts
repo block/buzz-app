@@ -40774,16 +40774,17 @@ describe("a self-hosted agent whose settings name no effort", () => {
     expect(onRevision).toHaveBeenCalledWith("instructions", expect.any(String));
   });
 
-  it("still saves and confirms Settings when Instructions is refused", async () => {
+  it("still saves and confirms Settings when saving Instructions fails", async () => {
     const saved = head({
       agentType: "example/echo",
       settings: { model: "m2" },
     });
+    // A thrown Instructions save would end a combined save before Settings.
     const save = vi.fn(
-      async (_agent: unknown, _config: unknown, sides: object) =>
-        "instructions" in sides
-          ? { instructions: { status: "conflict" } }
-          : { settings: { status: "saved", head: saved } },
+      async (_agent: unknown, _config: unknown, sides: object) => {
+        if ("instructions" in sides) throw new Error("Relay went away");
+        return { settings: { status: "saved", head: saved } };
+      },
     );
     const { service, agent, base } = await bound(save);
     const onRevision = vi.fn();
@@ -40800,8 +40801,7 @@ describe("a self-hosted agent whose settings name no effort", () => {
         },
         onRevision,
       ),
-    ).rejects.toThrow("changed elsewhere");
-    expect(save).toHaveBeenCalledTimes(2);
+    ).rejects.toThrow("Relay went away");
     expect(onRevision).toHaveBeenCalledExactlyOnceWith("settings", saved.id);
   });
 });

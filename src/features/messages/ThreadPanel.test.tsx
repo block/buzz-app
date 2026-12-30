@@ -4385,6 +4385,11 @@ it("Back to an inline thread waits for its first read to reach a place the remem
   h.render();
   expect(h.element).not.toHaveAttribute("data-positioning");
   expect(h.element.scrollTop).toBe(2100);
+  places.clear();
+  h.unmount();
+  expect(places.get("thread-visit:inline-thread")).toMatchObject({
+    anchor: { id, top: -100, createdAt },
+  });
 });
 
 it("Back to a place at a root still held reveals its linked reply", async () => {

@@ -98,7 +98,8 @@ describe("inline address", () => {
         layered,
         (closes) =>
           visits.map((target) => ({ target })).find((v) => !closes(v.target)),
-        () => tabbed,
+        (channelId, rootId) =>
+          tabbed && channelId === first.channelId && rootId === first.inline,
       )?.target;
     expect(under([inline, first, conversation])).toBe(first);
     expect(under([inline, first, conversation], true)).toBeUndefined();

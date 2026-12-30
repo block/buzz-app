@@ -414,20 +414,15 @@ export function createAgentMemories(
    * few at once, so bursts across agents stay bounded. Full listings page a
    * whole memory and can take seconds, so one-entry reads don't wait behind
    * them. */
-  function read(
+  async function read(
     agent: string,
     signal: AbortSignal,
     slug?: string,
     strong?: boolean,
   ) {
     const admitted = generation;
-    // Held from the start, so retirement also ends a read still waiting.
-    const controller = new AbortController();
-    reads.add(controller);
-    const lifetime = AbortSignal.any([signal, controller.signal]);
-    const lane = slug === undefined ? listingReads : entryReads;
-    return lane(lifetime, async () => {
-      lifetime.throwIfAborted();
+    /** The host's reader, while this read can still be served. */
+    const serving = () => {
       if (
         admitted !== generation ||
         closed ||
@@ -437,12 +432,24 @@ export function createAgentMemories(
         !available()
       )
         throw new Error("Memory read unavailable");
+      return source;
+    };
+    // Refused at once, and again when its turn comes.
+    serving();
+    // Held from the start, so retirement also ends a read still waiting.
+    const controller = new AbortController();
+    reads.add(controller);
+    const lifetime = AbortSignal.any([signal, controller.signal]);
+    const lane = slug === undefined ? listingReads : entryReads;
+    return lane(lifetime, async () => {
+      lifetime.throwIfAborted();
+      const host = serving();
       const combined = AbortSignal.any([
         lifetime,
         AbortSignal.timeout(MEMORY_READ_MS),
       ]);
       const listing = memoryListing(
-        await source(agent, combined, slug, undefined, strong),
+        await host(agent, combined, slug, undefined, strong),
       );
       combined.throwIfAborted();
       if (admitted !== generation || !available())

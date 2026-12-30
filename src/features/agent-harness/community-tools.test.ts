@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
+import { memoryVersion } from "../../buzz-mcp/memory-write";
 import { callTool } from "../../buzz-mcp/tools";
 import {
   createAgentMemories,
@@ -17,7 +18,7 @@ import { CommunityTools } from "./community-tools";
 const self = "c".repeat(64);
 const owner = "a".repeat(64);
 
-/** A harness's client over the session's real serialized memory reads. */
+/** A harness's client over the session's real memory reads. */
 function setup(host: Parameters<typeof createAgentMemories>[0]) {
   const agentMemories = createAgentMemories(host, owner, () => true).capability;
   const relay = {
@@ -103,6 +104,43 @@ it("reads a memory entry from the relay's writer before and after saving it", as
       ["mem/new", true],
     ],
   );
+});
+
+it("reads a failed save afresh, not from a read begun before it", async () => {
+  const entry = (body: string): MemoryListing => ({
+    entries: [{ slug: "mem/n", body, eventId: "e".repeat(64), createdAt: 1 }],
+    partial: false,
+  });
+  let stored = entry("old");
+  let release = () => {};
+  const { client, remember } = setup(
+    async (_agent, _signal, _slug, _, strong) => {
+      if (strong) return stored;
+      const seen = stored;
+      // The first plain read is still out when the save fails.
+      if (seen.entries[0]?.body === "old")
+        await new Promise<void>((done) => (release = done));
+      return seen;
+    },
+  );
+  const get = () => callTool(client, {}, "mem_get", { slug: "n" });
+  const before = get();
+  // It was stored, but the reply was lost.
+  remember.mockImplementationOnce(async () => {
+    stored = entry("new");
+    throw new Error("unconfirmed");
+  });
+  await expect(
+    callTool(client, {}, "mem_set", {
+      slug: "n",
+      text: "new",
+      expected: await memoryVersion("old"),
+    }),
+  ).rejects.toThrow("mem/n may or may not have been saved");
+  const after = get();
+  release();
+  await expect(after).resolves.toMatch(/new$/);
+  await expect(before).resolves.toMatch(/old$/);
 });
 
 it("shares the session's conditional archive cache across harness tool calls", async () => {

@@ -269,6 +269,54 @@ it("starts a read's time limit when it starts, and limits its wait apart", async
   }
 });
 
+it("refuses a read it cannot serve at once, without a turn", async () => {
+  // Both listing places stay busy.
+  const h = harness(() => new Promise<MemoryListing>(() => {}));
+  const signal = new AbortController().signal;
+  const busy = [1, 2].map(() =>
+    h.session.agentMemories.read(agent.pubkey, signal).catch(() => {}),
+  );
+  for (const key of [viewer.pubkey, "bad"])
+    await expect(h.session.agentMemories.read(key, signal)).rejects.toThrow(
+      "Memory read unavailable",
+    );
+  h.dispose();
+  await Promise.all(busy);
+});
+
+it("keeps every place when a read stops waiting just as its turn comes", async () => {
+  // Ignores its signal, so a place frees only when the test says.
+  const open: ((value: MemoryListing) => void)[] = [];
+  const h = harness(
+    () => new Promise<MemoryListing>((resolve) => open.push(resolve)),
+  );
+  const flush = () => new Promise((done) => setTimeout(done));
+  const ask = (signal = new AbortController().signal) =>
+    h.session.agentMemories.read(agent.pubkey, signal).catch(() => {});
+  const drain = async () => {
+    while (open.length) {
+      open.shift()?.(listing);
+      await flush();
+    }
+  };
+  // The place is handed over between two of these turns; stop at each.
+  for (let turns = 0; turns < 20; turns++) {
+    const stop = new AbortController();
+    const reads = [ask(), ask(), ask(stop.signal)];
+    open.shift()?.(listing);
+    for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+    stop.abort();
+    await flush();
+    await drain();
+    await Promise.all(reads);
+    const next = [ask(), ask()];
+    await flush();
+    expect(open).toHaveLength(2);
+    await drain();
+    await Promise.all(next);
+  }
+});
+
 it.each(["disconnect", "cache", "dispose"])(
   "%s ends runtime reads, running or waiting",
   async (mode) => {

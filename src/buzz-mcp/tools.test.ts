@@ -3304,6 +3304,42 @@ it("never reports memory cut short by a limit as missing", async () => {
   await expect(save()).rejects.toThrow(
     "mem/notes may or may not have been saved: Agent event unconfirmed. Read it before you try again.",
   );
+  // One the host says was not stored is not called doubtful.
+  vi.mocked(client.remember).mockRejectedValueOnce(
+    "Not stored: restricted: not a member.",
+  );
+  await expect(save()).rejects.toThrow(
+    /^mem\/notes was not saved: restricted: not a member\.$/,
+  );
+});
+
+it("reports a save when the read that follows it does not answer", async () => {
+  vi.useFakeTimers();
+  // AbortSignal.timeout runs on real time; put it on the fake clock.
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException("", "TimeoutError")),
+      ms,
+    );
+    return controller.signal;
+  });
+  try {
+    const client = fake();
+    vi.mocked(client.memories)
+      .mockResolvedValueOnce({ entries: [], partial: false })
+      .mockReturnValueOnce(new Promise(() => {}));
+    const reply = callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "new",
+    });
+    await vi.waitFor(() => expect(client.memories).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(reply).resolves.toMatch(/^saved; version /);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
 
 it("answers MCP requests, reporting a failed call as a tool error", async () => {

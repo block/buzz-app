@@ -2489,7 +2489,12 @@ export class AgentsService extends Service implements Agents {
         );
       },
       remember: async (slug, body, after) => {
-        await native.remember({ pubkey, relay }, slug, body, after);
+        try {
+          await native.remember({ pubkey, relay }, slug, body, after);
+        } catch (error) {
+          this.coreMemory.wrote(key, slug, undefined);
+          throw error;
+        }
         // Runs started from now see the owner's `core`, as after the
         // agent's own write.
         this.coreMemory.wrote(key, slug, body);

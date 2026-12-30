@@ -10253,6 +10253,47 @@ it("keeps core memory an agent writes through its handle, and refreshes it when 
   await expect(service.core(bot)).resolves.toBe("after");
 });
 
+it("reads core again after a write that may or may not have been stored", async () => {
+  const { service, native, memories, run, emit, ctx } = await setup();
+  const pages = bundledAgents(ctx);
+  await service.create({ type: "example/echo", name: "Echo" });
+  const agent = service.snapshot().agents.find((item) => item.pubkey === bot);
+  if (!agent) throw new Error("No agent");
+  // Stored, but the reply is lost.
+  native.remember.mockImplementation(async (member, _slug, body) => {
+    if (body !== null) memories.set(member.pubkey, body);
+    throw new Error("unconfirmed");
+  });
+  memories.set(bot, "before");
+  await expect(service.core(bot)).resolves.toBe("before");
+  await expect(
+    pages.writeMemory(agent, "core", "owner's", await memoryVersion("before")),
+  ).rejects.toThrow("may or may not have been saved");
+  await expect(service.core(bot)).resolves.toBe("owner's");
+  // The same for the agent's own write.
+  let wrote: Promise<unknown> = Promise.resolve();
+  run.mockImplementationOnce(async ({ agent }) => {
+    wrote = agent.remember("core", "agent's", 0);
+    await wrote.catch(() => {});
+    await new Promise<void>(() => {});
+  });
+  emit({
+    events: [
+      event("m1", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  await expect(wrote).rejects.toThrow("unconfirmed");
+  await expect(service.core(bot)).resolves.toBe("agent's");
+});
+
 /** The Agents service as a bundled plugin, such as the Agents page, sees it. */
 const bundledAgents = (ctx: Context) =>
   ctx.extend({

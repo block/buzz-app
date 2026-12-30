@@ -2,6 +2,7 @@
 // so each keeps the same promise: nothing another session wrote since the
 // writer read an entry is lost without the writer hearing of it. Callers word
 // the outcome for their own reader.
+import { abortable } from "../shared/abortable";
 import type { Memories } from "./client";
 
 export type MemoryStore = Readonly<{
@@ -58,8 +59,14 @@ async function readBefore(store: MemoryStore, key: string, done: string) {
   }
 }
 
-/** The write itself. A failure may follow the community taking it, so the
- * error does not claim it was lost. */
+/** The host starts the error of a write that certainly was not stored with
+ * this (`app_agent_remember`). */
+const NOT_STORED = "Not stored: ";
+/** How long a saved write waits on the read that looks for a conflict. */
+const READ_BACK_MS = 10_000;
+
+/** The write itself. A failure may follow the community taking it, so only
+ * one the host marks says it was lost. */
 async function send(
   store: MemoryStore,
   key: string,
@@ -70,8 +77,11 @@ async function send(
     await store.remember(key, body, after);
   } catch (reason) {
     const done = body === null ? "deleted" : "saved";
+    const message = why(reason);
     throw new Error(
-      `${key} may or may not have been ${done}: ${why(reason)}. Read it before you try again.`,
+      message.startsWith(NOT_STORED)
+        ? `${key} was not ${done}: ${message.slice(NOT_STORED.length)}.`
+        : `${key} may or may not have been ${done}: ${message}. Read it before you try again.`,
       { cause: reason },
     );
   }
@@ -117,7 +127,10 @@ export async function writeMemory(
   // read is from the writer, so any head other than this text, even one
   // that restores the text this write replaced, is newer. A read that fails
   // cannot tell.
-  const readBack = await store.memories(key, true).catch(() => undefined);
+  const readBack = await abortable(
+    store.memories(key, true),
+    AbortSignal.timeout(READ_BACK_MS),
+  ).catch(() => undefined);
   const now = readBack?.entries.find((entry) => entry.slug === key);
   if (now && now.body !== body)
     return { saved: true, version, conflict: "replaced" };

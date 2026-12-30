@@ -94,16 +94,23 @@ export class CoreMemoryCache {
     );
   }
 
-  /** Keeps what the agent just wrote, ahead of any read still under way. */
-  wrote(pubkey: string, slug: string, body: string | null) {
+  /** Keeps what the agent just wrote, ahead of any read still under way. An
+   * undefined `body` is a write that failed, and may or may not be stored:
+   * nothing read before it is kept, so the next start reads again. */
+  wrote(pubkey: string, slug: string, body: string | null | undefined) {
     const reads = this.reads(pubkey);
-    if (!reads) return;
-    this.memoryReads.forget(reads.connection, pubkey);
+    if (reads) this.memoryReads.forget(reads.connection, pubkey);
     if (slug !== "core" || body === null) return;
-    this.scopes.set(pubkey, reads.scope);
-    const key = this.key(reads.scope, pubkey);
+    // A failed write may have lost the connection too.
+    const scope =
+      reads?.scope ??
+      (body === undefined ? this.scopes.get(pubkey) : undefined);
+    if (scope === undefined) return;
+    this.scopes.set(pubkey, scope);
+    const key = this.key(scope, pubkey);
     this.claim(key);
-    this.latest.set(key, body);
+    if (body === undefined) this.latest.delete(key);
+    else this.latest.set(key, body);
   }
 
   /** Reads and keeps the `core` memory, unless a partial listing missed it or

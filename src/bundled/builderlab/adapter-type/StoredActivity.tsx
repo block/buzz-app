@@ -57,6 +57,7 @@ export function StoredActivity({
   listed,
   activity,
   channelLabel,
+  readable,
   name,
 }: {
   agent: AgentViewProps["agent"];
@@ -69,6 +70,8 @@ export function StoredActivity({
   listed: ListedSessions;
   activity: AgentActivity | undefined;
   channelLabel: (channelId: string) => ChannelLabel | undefined;
+  /** Whether the owner can read the channel; its sessions show only then. */
+  readable: (channelId: string) => boolean;
   name: (pubkey: string) => string | undefined;
 }) {
   const settled = useSettled(listed);
@@ -79,10 +82,14 @@ export function StoredActivity({
     ...(session.threadRootId ? { root: session.threadRootId } : {}),
     at: session.updatedAt,
   });
-  const rows = settled?.value?.sessions.map(row) ?? [];
+  const rows =
+    settled?.value?.sessions
+      .filter((session) => readable(session.channelId))
+      .map(row) ?? [];
   // The opened conversation's session may be older than the listed page.
   // Builderlab answers with its thread's session, else its channel's.
   const find = async (place: Place, signal: AbortSignal) => {
+    if (!readable(place.channelId)) return undefined;
     const { agentId, sessions: page } = await listed;
     const listedHere = page.find(
       (session) =>

@@ -16,6 +16,7 @@ import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
 import {
   OpenTranscriptTab,
   TranscriptTab,
+  tabRow,
 } from "../../features/agents/transcript-tab";
 import {
   COMMON_SETTINGS,
@@ -999,10 +1000,7 @@ export function createTabs({
     );
     const openTab = useContext(OpenTranscriptTab);
     const tab = useContext(TranscriptTab);
-    const shown =
-      tab?.key === undefined
-        ? transcript.open
-        : rows.find((row) => row.key === tab.key);
+    const shown = tab?.key === undefined ? transcript.open : tabRow(rows, tab);
     const open = shown?.key;
     // Read again once the open conversation's session changes, and as its
     // work starts and ends: never on a timer, since each read starts a

@@ -80,12 +80,14 @@ const openerView = (visit: OpenTarget | undefined) =>
  * A thread opened from a page was read over a conversation the reader never
  * chose: when that page is what the closing leaves, `beneath` the visits it
  * retires, it returns there instead, as Back would, unless a layer stays
- * over the conversation. */
+ * over the conversation. `detailShown`: the side pane shows the tab the visit
+ * names, so the conversation's address keeps it. */
 export function inlineDismissal(
   current: OpenTarget | undefined,
   rootId: string,
   besideTab = false,
   beneath?: (visits: Dismissal["visits"]) => OpenTarget | undefined,
+  detailShown = false,
 ): Dismissal | undefined {
   const target = conversation(current);
   if (target?.inline !== rootId) return;
@@ -103,11 +105,13 @@ export function inlineDismissal(
     revealReply: _reveal,
     threadRootId: _root,
     context: _context,
-    detail: _detail,
+    detail,
     ...alone
   } = named;
-  const beside = besideTab || !!target.detail;
-  const rest = beside ? alone : named;
+  const beside = besideTab || !!detail;
+  const rest = beside
+    ? { ...alone, ...(detailShown && detail && { detail }) }
+    : named;
   const kept = layer && layer.rootId !== rootId ? layer : undefined;
   const visits = sheetVisits(target, rootId);
   const opener = kept || beside ? undefined : beneath?.(visits);

@@ -125,9 +125,13 @@ describe("inline address", () => {
       ...conversation,
       detail: { target: "app:one" },
     });
-    // Closing the thread leaves the conversation, and a layer opened over the
-    // thread shows there rather than the tab.
+    // Closing the thread leaves the conversation, with the tab only while the
+    // side pane shows it, and a layer opened over the thread shows there
+    // rather than the tab.
     expect(inlineDismissal(visit, root)?.fallback).toEqual(conversation);
+    expect(
+      inlineDismissal(visit, root, false, undefined, true)?.fallback,
+    ).toEqual({ ...conversation, detail: { target: "buzz:transcript" } });
     expect(
       layerVisit(visit, {
         channelId: "alpha",

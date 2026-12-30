@@ -1764,6 +1764,20 @@ export function useChannelTabState(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
   );
+  /** Whether the side pane is showing `target`'s panel. */
+  const showsBeside = useCallback(
+    (target: string) => {
+      const state = snapshot()[key] ?? empty;
+      const { paneShown, sideShown } = selectionOf(state);
+      return (
+        paneShown &&
+        sideEntries(state).some(
+          (entry) => entry.target === target && panelTabId(entry) === sideShown,
+        )
+      );
+    },
+    [key, snapshot],
+  );
   // Workspace callbacks list this object as a dependency; a fresh object per
   // render would recreate them and re-render every memoized message row.
   return useMemo(
@@ -1777,6 +1791,7 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
+      showsBeside,
       lastViewed,
       threadVisits,
       detailVisits,
@@ -1809,6 +1824,7 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
+      showsBeside,
       lastViewed,
       threadVisits,
       detailVisits,

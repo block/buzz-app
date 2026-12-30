@@ -96,7 +96,8 @@ export function openProfileTranscript(
   if (focus?.length) transcriptFocus.set(opening, focus);
   const opened = open(target);
   if (!opened) {
-    transcriptRequests.delete(base);
+    for (const [asked, request] of transcriptRequests)
+      if (request.opening === opening) transcriptRequests.delete(asked);
     transcriptFocus.delete(opening);
   }
   changed();
@@ -155,12 +156,13 @@ export function transcriptTarget({
   const query = new URLSearchParams({
     agent: agent.toLowerCase(),
     ...(channelId && { channel: channelId }),
-    ...(rootId && { root: rootId }),
-    ...(rootId && exact && { exact: "1" }),
-    ...(key !== undefined && { key }),
+    ...(channelId && rootId && { root: rootId }),
+    ...(channelId && rootId && exact && { exact: "1" }),
+    ...(key && { key }),
   });
   return `buzz:transcript?${query}`;
 }
+const hexId = /^[a-f0-9]{64}$/;
 export function transcriptAddress(
   target: string,
 ): TranscriptAddress | undefined {
@@ -173,7 +175,8 @@ export function transcriptAddress(
     exact: query.has("exact"),
     key: query.get("key") ?? undefined,
   };
-  return /^[a-f0-9]{64}$/.test(address.agent) &&
+  return hexId.test(address.agent) &&
+    (!address.rootId || hexId.test(address.rootId)) &&
     transcriptTarget(address) === target
     ? address
     : undefined;

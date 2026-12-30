@@ -18,7 +18,7 @@ import {
   useOpenTranscript,
 } from "./OpenedConversation";
 import type { AgentViewProps } from "./service";
-import { OpenTranscriptTab, TranscriptTab } from "./transcript-tab";
+import { OpenTranscriptTab, TranscriptTab, tabRow } from "./transcript-tab";
 
 export type ConversationRow = Readonly<
   Partial<ChannelLabel> & {
@@ -97,20 +97,18 @@ export function AgentConversations<T extends ConversationRow>({
     if (!openTab(row)) show(row);
   };
   const tab = useContext(TranscriptTab);
-  const openKey = tab?.key ?? open?.key;
+  const listed = [...rows, ...standalone, ...(here ? [here] : [])];
   // The open transcript follows its conversation's current row.
   const shown =
-    openKey === undefined
-      ? undefined
-      : ([...rows, ...standalone, ...(here ? [here] : [])].find(
-          (row) => row.key === openKey,
-        ) ?? (tab?.key === undefined ? open : undefined));
+    tab?.key !== undefined
+      ? tabRow(listed, tab)
+      : open && (listed.find((row) => row.key === open.key) ?? open);
   // Newest first, the opened conversation's channel above the rest.
   const order = (a: T, b: T) =>
     Number(b.channelId === conversation?.channelId) -
       Number(a.channelId === conversation?.channelId) ||
     (b.at ?? 0) - (a.at ?? 0);
-  const recent = [rows, standalone]
+  const recent = (tab ? [] : [rows, standalone])
     .flatMap((kind) =>
       kind
         .filter((row) => row.key !== here?.key)

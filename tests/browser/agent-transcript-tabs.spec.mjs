@@ -24,6 +24,25 @@ const reply = (scope) =>
 const transcript = (scope, key) =>
   scope.getByText(`Transcript of ${key}`, { exact: true });
 
+/** The agent's sessions, which this page's fixture keeps. */
+async function saveSessions(page, root) {
+  await page.waitForFunction(() => !!window.localAgentFixture);
+  await page.evaluate(
+    (root) =>
+      window.localAgentFixture.transcripts.sessions([
+        { key: "threaded", channelId: "alpha", root, at: 2 },
+        { key: "channel", channelId: "alpha", at: 1 },
+      ]),
+    root.id,
+  );
+}
+async function openThread(page, root) {
+  await page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ })
+    .click();
+  await expect(reply(thread(page))).toBeFocused();
+}
 /** Opens `root`'s thread inline with the agent at work in it. */
 async function workingThread(page, app) {
   await open(page, app);
@@ -35,19 +54,8 @@ async function workingThread(page, app) {
   const root = app.histories
     .get("primary/alpha")
     .findLast((row) => row.content.startsWith("Thread root"));
-  await page.evaluate(
-    (root) =>
-      window.localAgentFixture.transcripts.sessions([
-        { key: "threaded", channelId: "alpha", root, at: 2 },
-        { key: "channel", channelId: "alpha", at: 1 },
-      ]),
-    root.id,
-  );
-  await page
-    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
-    .getByRole("button", { name: /^View thread:/ })
-    .click();
-  await expect(reply(thread(page))).toBeVisible();
+  await saveSessions(page, root);
+  await openThread(page, root);
   app.relay.publish(
     "primary",
     app.sign({
@@ -89,6 +97,12 @@ async function backToThread(page) {
   }).toPass();
   await expect(reply(thread(page))).toHaveText("half a thought");
 }
+const closeThread = async (page) => {
+  await thread(page)
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await expect(thread(page)).toHaveCount(0);
+};
 const toSide = (page) =>
   main(page).getByRole("button", { name: "Move to side panel", exact: true });
 
@@ -158,18 +172,41 @@ test.describe("Inline", () => {
     await expect(transcriptTab(side(page))).toBeFocused();
 
     // Closing the thread leaves the transcript beside its channel.
-    await thread(page)
-      .getByRole("button", { name: "Close", exact: true })
-      .click();
-    await expect(thread(page)).toHaveCount(0);
+    await closeThread(page);
     await expect(transcript(side(page), "threaded")).toBeVisible();
+  });
+
+  test("a reload keeps the transcript on screen", async ({ page, app }) => {
+    const root = await workingThread(page, app);
+    const reload = async () => {
+      await page.reload();
+      await saveSessions(page, root);
+      await expect(transcript(main(page), "threaded")).toBeVisible();
+      await expect(thread(page)).toHaveCount(0);
+    };
+    // Its tab chosen again, after its thread closed.
+    await openTranscript(page);
+    await expect(transcript(main(page), "threaded")).toBeVisible();
+    await tabs(main(page)).first().click();
+    await closeThread(page);
+    await transcriptTab(main(page)).click();
+    await expect(transcript(main(page), "threaded")).toBeVisible();
+    await reload();
+    // Left beside the channel by a thread that closed.
+    await tabs(main(page)).first().click();
+    await openThread(page, root);
+    await transcriptTab(main(page)).click();
+    await toSide(page).click();
+    await closeThread(page);
+    await expect(transcript(side(page), "threaded")).toBeVisible();
+    await reload();
   });
 
   test("a tab left in a hidden side pane does not move a transcript there", async ({
     page,
     app,
   }) => {
-    await workingThread(page, app);
+    const root = await workingThread(page, app);
     await reply(thread(page)).fill("half a thought");
 
     // The agent's own profile, kept as a side tab that Back hides.
@@ -200,7 +237,19 @@ test.describe("Inline", () => {
     await expect(transcriptTab(page)).toHaveCount(1);
     await expect(reply(thread(page))).toHaveText("half a thought");
 
+    // Hidden, it stays so as another thread opens.
     await backToThread(page);
+    await closeThread(page);
+    const other = app.histories
+      .get("primary/alpha")
+      .findLast(
+        (row) => row.content.startsWith("Thread root") && row.id !== root.id,
+      );
+    await openThread(page, other);
+    await expect(side(page)).toBeHidden();
+    await closeThread(page);
+    await openThread(page, root);
+
     await openTranscript(page);
     await expect(transcript(main(page), "threaded")).toBeVisible();
     await expect(side(page)).toBeHidden();

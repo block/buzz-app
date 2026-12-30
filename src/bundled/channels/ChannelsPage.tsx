@@ -2462,6 +2462,9 @@ function ChannelWorkspace({
           : routedThread;
       const behind = !!placed && supersededThread.current === navigation;
       const fromSide = placed && behind ? { ...placed, behind } : placed;
+      // Read before the visit brings back its own selection: a tab the side
+      // pane shows stays there.
+      const beside = !!detail && tabState.showsBeside(detail.target);
       tabState.enterVisit(
         `${navigation.entryId}:${detail ? "detail" : routedThread ? "thread" : "channel"}`,
         detail && !detailReply ? undefined : fromSide,
@@ -2530,7 +2533,7 @@ function ChannelWorkspace({
                 item.target === entry.target &&
                 panelTabId(item) === panelTabId(entry),
             );
-          open(entry, alreadyOpen, detailSource ? "side" : undefined);
+          open(entry, alreadyOpen, detailSource || beside ? "side" : undefined);
           if (detailSource && !detailReply) tabState.selectMain(undefined);
           // The panel's tab is open again; the layer's view stays in front.
           if (over) tabState.selectThread(over.channelId, over.rootId);
@@ -2612,6 +2615,7 @@ function ChannelWorkspace({
     tabState.getSelected,
     tabState.getMainSelected,
     tabState.getSelection,
+    tabState.showsBeside,
     handoff?.activityAgent,
     currentId,
     panels,
@@ -2848,8 +2852,9 @@ function ChannelWorkspace({
   const closeInline = (rootId: string) => {
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
+    const { target } = navigator?.snapshot().entry ?? {};
     const dismissal = inlineDismissal(
-      navigator?.snapshot().entry.target,
+      target,
       rootId,
       !!routedThread,
       (visits) =>
@@ -2857,6 +2862,9 @@ function ChannelWorkspace({
           navigator,
           inlineLinkNavigation ? [inlineLinkNavigation.entryId] : visits,
         )?.target,
+      target?.kind === "conversation" &&
+        !!target.detail &&
+        tabState.showsBeside(target.detail.target),
     );
     if (dismissal) dismissInline(dismissal);
   };
@@ -4391,11 +4399,7 @@ function ChannelWorkspace({
                       focusOnMount={false}
                       adoptSelection={preservedVisit}
                       value={secondary.selectedMain}
-                      select={(id) =>
-                        tabState.selectMain(
-                          id === "conversation" ? undefined : id,
-                        )
-                      }
+                      select={secondary.selectMainTab}
                       actions={
                         <>
                           {drawer.launchers}

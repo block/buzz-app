@@ -111,6 +111,7 @@ export function createRemoteActivityTab(
                 : undefined
             }
             channelLabel={(id) => reads?.channelLabel(id)}
+            readable={(id) => reads?.ownerReadable(id) === true}
             name={(pubkey) => reads?.name(pubkey)}
           />
         )}

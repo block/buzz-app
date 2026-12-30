@@ -1000,11 +1000,7 @@ export function PageTabs({
                     focusOnMount={false}
                     adoptSelection={closes}
                     value={secondary.selectedMain}
-                    select={(tab) =>
-                      tabState.selectMain(
-                        tab === "conversation" ? undefined : tab,
-                      )
-                    }
+                    select={secondary.selectMainTab}
                     actions={
                       hasTabs &&
                       !showingPanel && (

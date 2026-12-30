@@ -479,3 +479,69 @@ it("keeps layer panel callbacks live across host renders with fresh opening obje
   expect(navigate).toHaveBeenCalledTimes(2);
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+it("retires details without choosing a kept tab or showing a hidden pane", () => {
+  const panel = {
+    key: "app",
+    title: "App",
+    keepOpen: true,
+    component: ({ target }: PanelProps) => <p>{target}</p>,
+  } as unknown as RegisteredPanel;
+  const channels = [{ id: "alpha", name: "Alpha" }];
+  const passing = { ...panel, key: "passing", keepOpen: false };
+  const available = [panel, passing];
+  const panels = {
+    snapshot: () => available,
+    subscribe: () => () => {},
+  } as unknown as Panels;
+  const session = {
+    viewer: "viewer",
+    channels: { list: () => ({ channels }), window: () => ({ rows: [] }) },
+  } as unknown as RelaySession;
+  const relay = {
+    snapshot: () => ({ status: "ready", session }),
+  } as unknown as RelayData;
+  let state!: ReturnType<typeof useChannelTabState>;
+  let workspace!: ReturnType<typeof useConversationTabs>;
+  function Harness() {
+    state = useChannelTabState(session, "alpha");
+    workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "scope:viewer",
+      conversationIcon: () => null,
+      leadingIds: [],
+      continuingVisit: true,
+      mainPane: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return null;
+  }
+  render(<Harness />);
+  const open = (panel: RegisteredPanel, target: string) =>
+    act(() => workspace.open({ panel, channelId: "alpha", target }));
+  open(panel, "first");
+  open(panel, "second");
+  act(() => workspace.open(undefined));
+  expect(state.getSelection()).toMatchObject({
+    sideShown: "app:second",
+    paneShown: true,
+  });
+  act(() => state.setPaneOpen(false));
+  act(() => workspace.open(undefined));
+  expect(state.getSelection().paneShown).toBe(false);
+  // A detail that goes leaves the pane to the tabs that stay.
+  open(passing, "third");
+  act(() => workspace.open(undefined));
+  expect(state.entries.map(({ target }) => target)).toEqual([
+    "first",
+    "second",
+  ]);
+  expect(state.getSelection().paneShown).toBe(true);
+});

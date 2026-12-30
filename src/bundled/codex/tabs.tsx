@@ -1,4 +1,5 @@
 import activityStyles from "../../features/agents/ActivityLayout.module.css";
+import { useShownValue } from "../../features/panels/pane-shown";
 import { sessionScope } from "../../features/agent-harness/session-scope";
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 import {
@@ -1401,13 +1402,15 @@ export function createTabs(
    * transcripts. */
   function ActivityTab(props: Parameters<typeof ActivityContent>[0]) {
     const agent = props.agent.key;
-    const revision = useSyncExternalStore(
-      runtime.subscribe,
-      () =>
-        `${runtime.conversationVersion(agent)}:${runtime
-          .sessions(agent)
-          .map(({ key, status }) => `${key}:${status}`)
-          .join("\0")}`,
+    const revision = useShownValue(
+      useSyncExternalStore(
+        runtime.subscribe,
+        () =>
+          `${runtime.conversationVersion(agent)}:${runtime
+            .sessions(agent)
+            .map(({ key, status }) => `${key}:${status}`)
+            .join("\0")}`,
+      ),
     );
     const [attempt, retry] = useState(0);
     const [read, setRead] = useState<

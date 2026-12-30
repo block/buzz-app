@@ -194,6 +194,10 @@ it("names each conversation's transcript apart, however exactly it was asked for
     "buzz:transcript?agent=nobody",
     `${target}&other=1`,
     `buzz:agent-profile:${agent}`,
+    // A thread is a root event in a channel, and a named session has a name.
+    `buzz:transcript?agent=${agent}&root=${thread.rootId}`,
+    `buzz:transcript?agent=${agent}&channel=alpha&root=reply`,
+    `buzz:transcript?agent=${agent}&key=`,
   ])
     expect(transcriptAddress(invalid)).toBeUndefined();
 });

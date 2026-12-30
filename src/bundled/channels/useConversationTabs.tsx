@@ -486,7 +486,11 @@ export function useConversationTabs({
           ? (from ?? threadPane ?? "main")
           : undefined);
       if (selected && placed) tabState.moveEntry(panelTabId(selected), placed);
-      selectOpening(selected, placed);
+      if (selected) selectOpening(selected, placed);
+      // Retiring details chooses nothing: tabs that stay keep the selection,
+      // and a hidden pane stays hidden.
+      else if (opening.current && !updated.includes(opening.current))
+        opening.current = undefined;
     },
     [
       selectOpening,
@@ -764,6 +768,15 @@ export function useConversationTabs({
     if (visit && opening.current && historyPanel(opening.current))
       panelHistory.current.onVisitPanel?.(opening.current);
     tabState.select(id);
+  };
+  /** The main strip's choice. A transcript's tab takes its visit, so its
+   * address restores it. Another panel's visit would close the inline thread
+   * its tab leaves in place. */
+  const selectMainTab = (id: string) => {
+    const entry = panelTabs.find((entry) => tabId(entry) === id);
+    if (entry && transcriptPanel(entry.panel))
+      panelHistory.current.onVisitPanel?.(entry);
+    tabState.selectMain(id === CONVERSATION_TAB ? undefined : id);
   };
   /** The tab a pane shows once `id`, its active one, closes: the last one
    * viewed there, or its neighbour when none was. */
@@ -1426,6 +1439,7 @@ export function useConversationTabs({
     panelTabs,
     selectOpening,
     selectPanelTab,
+    selectMainTab,
     afterClose,
     closePane,
     /** The pane's close button: closes its tabs, or hides a pane without any. */

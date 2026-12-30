@@ -1246,7 +1246,8 @@ it("claims, settles and posts a hosted tool call through the owner's session", a
   });
   const slept = await h.client.claimToolCall(agent, "claim-7", h.signal);
   if (!slept.claim) throw new Error("Missing claim");
-  expect(toolCallTimeLeft(slept.claim)).toBeLessThanOrEqual(-60_000);
+  // The request itself can take a millisecond of the real clock.
+  expect(toolCallTimeLeft(slept.claim)).toBeLessThan(-59_000);
   vi.mocked(Date.now).mockRestore();
   // An older provider gives only the absolute time.
   const end = Date.now() + 60_000;

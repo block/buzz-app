@@ -93,7 +93,12 @@ function useSubscriptions(session: Session, channelId: string) {
     () => snapshot.events.flatMap((event) => parseSubscription(event) ?? []),
     [snapshot.events],
   );
-  return { status: snapshot.status, error: snapshot.error, subscriptions };
+  // The relay restarts the sync whenever the channel's members change, which
+  // adding or removing an integration does. The view recovers by itself.
+  const error = snapshot.error?.startsWith("resync:")
+    ? undefined
+    : snapshot.error;
+  return { status: snapshot.status, error, subscriptions };
 }
 
 type Subscription = NonNullable<ReturnType<typeof parseSubscription>>;

@@ -38,14 +38,34 @@ export function createVerifiedProfileDirectory(
   kept?: (subject: string) => boolean,
 ) {
   let limit = PROFILE_CACHE_BASE;
+  // Subjects whose head, checked status, or projection changed since last fold.
+  const dirtySubjects = new Set<string>();
+  let dirtyAll = true;
+  let checkedDirty = true;
+  let checkedSnapshot: ReadonlySet<string> = new Set();
   const heads = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
     (subject) => !!observed?.(subject) || !!kept?.(subject),
+    undefined,
+    (subject) => {
+      dirtySubjects.add(subject);
+    },
   );
   // Least recently ensured first.
   const wanted = new Set<string>();
   const checked = new Set<string>();
+  const markChecked = (subject: string) => {
+    if (checked.has(subject)) return;
+    checked.add(subject);
+    checkedDirty = true;
+    dirtySubjects.add(subject);
+  };
+  const unmarkChecked = (subject: string) => {
+    if (!checked.delete(subject)) return;
+    checkedDirty = true;
+    dirtySubjects.add(subject);
+  };
   // Subjects a sync answered under this authority. Unlike checked status, a
   // disconnect keeps them: a restored disk head never overrides an answer.
   const answered = new Set<string>();
@@ -84,7 +104,11 @@ export function createVerifiedProfileDirectory(
   function stopBatches() {
     for (const batch of batches) batch.stop();
     batches.clear();
-    checked.clear();
+    if (checked.size) {
+      checked.clear();
+      checkedDirty = true;
+      dirtyAll = true;
+    }
   }
   function armRefresh() {
     clearTimeout(refreshTimer);
@@ -100,15 +124,24 @@ export function createVerifiedProfileDirectory(
       const next = await readDiscovery(request.signal);
       if (request.signal.aborted || discovery !== request || closed || !online)
         return;
-      discoveryFresh = true;
+      if (!discoveryFresh) {
+        discoveryFresh = true;
+        checkedDirty = true;
+        dirtyAll = true;
+      }
       if (!next) {
-        enabled = false;
+        if (enabled) {
+          enabled = false;
+          checkedDirty = true;
+          dirtyAll = true;
+        }
         stopBatches();
       } else {
         if (authority?.pubkey !== next.pubkey) {
           stopBatches();
           heads.clear();
           answered.clear();
+          dirtyAll = true;
         }
         // An equal refresh keeps the current object, so unchanged heads keep
         // their projections. Re-enabling starts a new one: whatever was checked
@@ -118,19 +151,33 @@ export function createVerifiedProfileDirectory(
           authority?.pubkey !== next.pubkey ||
           authority.multipleIssuers !== next.multipleIssuers ||
           authority.searchable !== next.searchable
-        )
+        ) {
           authority = { ...next };
-        enabled = true;
+          dirtyAll = true;
+        }
+        if (!enabled) {
+          enabled = true;
+          checkedDirty = true;
+          dirtyAll = true;
+        }
         schedule();
       }
     } catch {
       // Failed discovery is not an operator disable. Keep historical evidence,
       // but never present cached discovery as freshly checked.
-      if (discovery === request) discoveryFresh = false;
+      if (discovery === request && discoveryFresh) {
+        discoveryFresh = false;
+        checkedDirty = true;
+        dirtyAll = true;
+      }
     } finally {
       clearTimeout(timeout);
       if (discovery === request) {
-        if (request.signal.aborted) discoveryFresh = false;
+        if (request.signal.aborted && discoveryFresh) {
+          discoveryFresh = false;
+          checkedDirty = true;
+          dirtyAll = true;
+        }
         discovery = undefined;
         armRefresh();
         changed();
@@ -173,6 +220,7 @@ export function createVerifiedProfileDirectory(
       heads.set(subject, event, size);
     } else heads.set(subject, event);
     accepted.add(subject);
+    dirtySubjects.add(subject);
     return true;
   }
   function start(
@@ -225,7 +273,7 @@ export function createVerifiedProfileDirectory(
       batch.stop();
       batches.delete(batch);
       // A subject evicted since may be live on another batch now.
-      for (const subject of batch.subjects) checked.delete(subject);
+      for (const subject of batch.subjects) unmarkChecked(subject);
       changed(wasPending);
       // No hot retry loop. A later ensure or connection recovery restarts it.
     };
@@ -255,8 +303,8 @@ export function createVerifiedProfileDirectory(
             // A key evicted since may have moved to a newer batch, which
             // owns its head now; it still counts toward truncation.
             const current = batch.subjects.includes(subject);
-            // Each notification refolds the whole profile directory, so a
-            // replay notifies once at EOSE (or failure), not per event.
+            // Each notification wakes profile subscribers, so a replay
+            // notifies once at EOSE (or failure), not per event.
             if (!ready) {
               if (!known.has(subject)) count++;
               seen.add(subject);
@@ -277,7 +325,7 @@ export function createVerifiedProfileDirectory(
                 checked.has(subject)
               )
                 continue;
-              checked.add(subject);
+              markChecked(subject);
               answered.add(subject);
               dirty = true;
             }
@@ -290,15 +338,16 @@ export function createVerifiedProfileDirectory(
               if (known.has(subject)) continue;
               const had = checked.has(subject);
               if (wanted.has(subject) && (seen.has(subject) || complete)) {
-                checked.add(subject);
+                markChecked(subject);
                 answered.add(subject);
               }
               // An incomplete replacement cannot confirm inherited status.
-              else checked.delete(subject);
+              else unmarkChecked(subject);
               if (had !== checked.has(subject)) dirty = true;
               if (complete && !seen.has(subject) && heads.peek(subject)) {
                 heads.delete(subject);
                 accepted.add(subject);
+                dirtySubjects.add(subject);
                 dirty = true;
               }
             }
@@ -413,8 +462,9 @@ export function createVerifiedProfileDirectory(
     for (const subject of gone) {
       wanted.delete(subject);
       heads.delete(subject);
-      checked.delete(subject);
+      unmarkChecked(subject);
       answered.delete(subject);
+      dirtySubjects.add(subject);
     }
     evicted = true;
     // A later ensure must issue a fresh REQ; the old one is past EOSE.
@@ -459,11 +509,49 @@ export function createVerifiedProfileDirectory(
     hasUnpublishedHeads: () =>
       accepted.size > 0 || [...batches].some((batch) => batch.pending()),
     /** Completed current reads, including identities with no verified head. */
-    checked: (): ReadonlySet<string> =>
-      enabled && discoveryFresh ? new Set(checked) : new Set(),
+    checked(): ReadonlySet<string> {
+      if (checkedDirty) {
+        checkedSnapshot =
+          enabled && discoveryFresh ? new Set(checked) : new Set();
+        checkedDirty = false;
+      }
+      return checkedSnapshot;
+    },
     /** Whether a head is held for `subject`: its snapshot entry, or its absence
      * for an inactive or malformed head, is then the answer. */
-    holds: (subject: string) => enabled && !!heads.peek(subject),
+    holds: (subject: string) =>
+      enabled && !!authority && wanted.has(subject) && !!heads.peek(subject),
+    /** Subjects currently holding a verified head under the active authority. */
+    heldSubjects(): string[] {
+      if (!enabled || !authority) return [];
+      const subjects: string[] = [];
+      for (const subject of wanted)
+        if (heads.peek(subject)) subjects.push(subject);
+      return subjects;
+    },
+    /** Projected verified profile for one subject under the current authority. */
+    profile(subject: string): VerifiedProfile | undefined {
+      const currentAuthority = authority;
+      if (!enabled || !currentAuthority || !wanted.has(subject))
+        return undefined;
+      const event = heads.peek(subject);
+      return (
+        event &&
+        project(event, currentAuthority, discoveryFresh && checked.has(subject))
+      );
+    },
+    /** Subjects whose head, checked status, or projection changed since the
+     * last call. Returns `null` when callers must rebuild from scratch. */
+    takeDirty(): Set<string> | null {
+      if (dirtyAll) {
+        dirtyAll = false;
+        dirtySubjects.clear();
+        return null;
+      }
+      const taken = new Set(dirtySubjects);
+      dirtySubjects.clear();
+      return taken;
+    },
     /** Up to `count` held heads, least valued first, for the device mirror:
      * protected identities last, the rest by least recent ensure. */
     heads(count: number) {
@@ -530,7 +618,11 @@ export function createVerifiedProfileDirectory(
       online = value;
       if (!value) {
         stopBatches();
-        if (readDiscovery) discoveryFresh = false;
+        if (readDiscovery && discoveryFresh) {
+          discoveryFresh = false;
+          checkedDirty = true;
+          dirtyAll = true;
+        }
         discovery?.abort();
         discovery = undefined;
         clearTimeout(refreshTimer);
@@ -550,6 +642,8 @@ export function createVerifiedProfileDirectory(
       wanted.clear();
       heads.clear();
       answered.clear();
+      checkedDirty = true;
+      dirtyAll = true;
       changed();
     },
     dispose() {

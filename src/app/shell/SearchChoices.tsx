@@ -1237,6 +1237,12 @@ export function SearchChoices({
                 }
                 aria-pressed={scoped?.label === group?.label}
                 aria-controls={peekPanelId(undefined)}
+                // A click leaves the arrows and Enter working in the field.
+                // Chosen from the keyboard, the group keeps focus.
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  input.current?.focus();
+                }}
                 onClick={() => {
                   if (scoped?.label !== group?.label)
                     showScope(group?.label, false);

@@ -1840,15 +1840,14 @@ it("keeps an empty search's place only while unread does not lead it", async () 
   }
 });
 
-it("goes back to Top results on Escape from a clicked group filter, and closes on the next", async () => {
+it("goes back to Top results on Escape from a group filter chosen by key, and closes on the next", async () => {
   const t = memorySearch();
   try {
     await t.open();
     await userEvent.type(t.field(), "design");
     const shown = () => screen.getByRole("button", { pressed: true });
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Channels/ }),
-    );
+    (await screen.findByRole("button", { name: /^Channels/ })).focus();
+    await userEvent.keyboard("{Enter}");
     expect(shown()).toHaveAccessibleName(/^Channels/);
     expect(shown()).toHaveFocus();
     await userEvent.keyboard("{Escape}");

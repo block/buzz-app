@@ -1252,6 +1252,7 @@ export function ChannelInventory({
   const pendingChatClick = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  useEffect(() => () => clearTimeout(pendingChatClick.current), []);
   const renamingSection = sections.find(({ rows }) =>
     rows.some(
       (channel) =>

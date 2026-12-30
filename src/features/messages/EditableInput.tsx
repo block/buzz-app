@@ -1067,21 +1067,17 @@ export function EditableInput({
           const spaced = state.tr;
           for (const token of [...joined].reverse())
             spaced.insert(token.to, composerSchema.text(" ", token.node.marks));
-          if (serializedLength(spaced.doc) <= current.current.maxLength)
-            safe.recipients = [
-              ...safe.recipients,
-              ...joined.flatMap(({ node, start, end }) => {
-                const team: ComposerTeam | null = node.attrs.team;
-                return team
-                  ? team.members.map((member) => ({
-                      ...member,
-                      team: team.name,
-                      start,
-                      end,
-                    }))
-                  : [{ ...node.attrs.recipient, start, end }];
-              }),
-            ];
+          const kept = next.draft.recipients.filter((item) =>
+            joined.some(
+              (token) => token.start === item.start && token.end === item.end,
+            ),
+          );
+          // A message names at most 32 recipients, a team's members included.
+          if (
+            safe.recipients.length + kept.length <= 32 &&
+            serializedLength(spaced.doc) <= current.current.maxLength
+          )
+            safe.recipients = [...safe.recipients, ...kept];
           else joined.length = 0;
         }
         // If the whole text is deferred, every possible decoration is inside
@@ -1286,14 +1282,13 @@ export function EditableInput({
             tr.mapping.map(token.to),
             composerSchema.text(" ", token.node.marks),
           );
-        // Links kept as source after a chip move along with its new space.
+        // Links kept as source move along with a new space before them, and
+        // grow with one inside them.
         if (joined.length)
-          plain.current = plain.current.map((range) => {
-            const shift = joined.filter(
-              (token) => token.end <= range.start,
-            ).length;
-            return { start: range.start + shift, end: range.end + shift };
-          });
+          plain.current = plain.current.map(({ start, end }) => ({
+            start: start + joined.filter((token) => token.end <= start).length,
+            end: end + joined.filter((token) => token.end < end).length,
+          }));
         // Backspace over the space leaves the caret at the chip's edge. It
         // stays before the restored space, so the next Backspace reaches the
         // chip; a forward Delete there moves on past the space instead.

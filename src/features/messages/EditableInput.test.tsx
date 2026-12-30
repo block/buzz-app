@@ -4409,6 +4409,19 @@ it("keeps a recipient when a word is typed or inserted right after its chip, sep
   act(() => k.input.setSelectionRange(12, 12 + link.length));
   await k.user.keyboard("https://example.org/ ");
   expect(k.input.querySelector("[data-link]")).not.toBeNull();
+  // The same holds for a mention inside the link's own text.
+  const n = mount("", { links: true });
+  act(() => n.input.insertText(link));
+  await n.user.keyboard("{ArrowLeft}");
+  act(() => n.input.setSelectionRange(1, 1));
+  act(() => n.input.insertText("", honey));
+  act(() => n.input.setSelectionRange(8, 8));
+  await n.user.keyboard("{Backspace}");
+  expect(n.input).toHaveValue("[@Honey docs](https://example.com/docs)");
+  act(() => n.input.setSelectionRange(0, n.input.value.length - 1));
+  await n.user.keyboard("https://example.org/");
+  expect(n.input).toHaveValue("https://example.org/)");
+  expect(n.input.querySelector("[data-link]")).toBeNull();
   // With no room left for the space, the word joins the name as before.
   const l = mount("", { maxLength: 7 });
   act(() => l.input.insertText("", honey));
@@ -6962,6 +6975,31 @@ describe("team chips", () => {
     await full.user.keyboard("{Backspace}h");
     expect(full.input).toHaveValue("@Crewh");
     expect(full.draft().recipients).toEqual([]);
+  });
+
+  it("never takes a draft past the recipient limit when it is pasted right before a word", () => {
+    const copied = copiedCrew();
+    const people = Array.from({ length: 32 }, (_, index) => ({
+      pubkey: (index + 256).toString(16).padStart(64, "0"),
+      name: `P${index}`,
+    }));
+    const h = receiver([mic, ada, ...people]);
+    act(() => {
+      h.input.insertText("hello ");
+      for (const person of people) h.input.insertText("", person);
+      h.input.setSelectionRange(0, 0);
+    });
+    expect(h.draft().recipients).toHaveLength(32);
+    paste(
+      h.input,
+      copied.text.replace(/ hi$/, ""),
+      copied.html.replace(/ hi/, ""),
+    );
+    expect(h.input.value).toMatch(/^@Crew ?hello/);
+    expect(
+      h.draft().recipients.filter(({ team }) => team === undefined),
+    ).toHaveLength(32);
+    expect(h.draft().recipients).toHaveLength(32);
   });
 
   it("turns back into text when typing extends its name, so no chip stays that tags no one", async () => {

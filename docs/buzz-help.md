@@ -210,8 +210,10 @@ if that desktop app is up and running.
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
 - **A window that stops responding (Mac).** If Buzz's window stops answering
-  for five minutes, Buzz restarts it on its own, so there is no need to quit.
-  It waits while a dialog is open or Web Inspector is turned on.
+  for about five minutes, Buzz reloads it, or restarts itself if the window is
+  hidden. This ends a huddle you are in, and a restart also restarts running
+  agents. Buzz waits while the window is loading, a dialog is open or Web
+  Inspector is turned on; if it stays stuck then, quit and reopen Buzz.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,

@@ -13,9 +13,8 @@
 use crate::webkit_reaper::Process;
 use std::time::Duration;
 
-/// Seconds between checks.
-#[cfg(target_os = "macos")]
-const INTERVAL: f64 = 10.0;
+/// The time between checks.
+const INTERVAL: Duration = Duration::from_secs(10);
 /// Checks a page may go without answering: five minutes.
 const SILENT_LIMIT: u32 = 30;
 /// A longer wait between checks means the Mac slept or Buzz could not run.
@@ -43,7 +42,8 @@ impl Watch {
     /// page may be silent for a good reason, and `gap` is the time since the
     /// previous check.
     fn check(&mut self, page: Option<Process>, excused: bool, gap: Duration) -> Step {
-        if page != self.page {
+        // An unreadable sample says nothing, so only another process starts over.
+        if page.is_some() && page != self.page {
             self.forget(page);
         }
         if page.is_none() || excused || gap > MAX_GAP {
@@ -53,8 +53,10 @@ impl Watch {
         if self.heard {
             self.silent += 1;
         }
-        if let Some(page) = page.filter(|_| self.silent >= SILENT_LIMIT) {
-            self.forget(None);
+        // The check that asked is counted too, hence `>`.
+        if let Some(page) = page.filter(|_| self.silent > SILENT_LIMIT) {
+            // A process that survives this is ended again after the same wait.
+            self.silent = 0;
             return Step::End(page);
         }
         if self.asked.is_some() {
@@ -157,9 +159,12 @@ mod macos {
         // SAFETY: `_inspector` returns an object or nil.
         let inspector: Option<Retained<AnyObject>> = unsafe { msg_send![webview, _inspector] };
         inspector.is_some_and(|inspector| {
-            // SAFETY: `_WKInspector` declares `isConnected` as a BOOL.
-            let connected: Bool = unsafe { msg_send![&*inspector, isConnected] };
-            connected.as_bool()
+            // SAFETY: `respondsToSelector:` takes a selector and returns a BOOL.
+            let known: Bool =
+                unsafe { msg_send![&*inspector, respondsToSelector: sel!(isConnected)] };
+            // An inspector that cannot be asked counts as connected.
+            // SAFETY: `_WKInspector` declares `isConnected` as a BOOL, checked above.
+            !known.as_bool() || unsafe { msg_send![&*inspector, isConnected] }
         })
     }
 
@@ -224,7 +229,8 @@ mod macos {
                 let excused = unsafe { webview.isLoading() }
                     || dialog_open(&webview)
                     || may_be_debugged(&webview);
-                let step = watch.borrow_mut().check(content(&webview), excused, gap);
+                let page = content(&webview);
+                let step = watch.borrow_mut().check(page, excused, gap);
                 match step {
                     Step::Wait => {}
                     Step::Ask(question) => ask(&webview, &watch, question),
@@ -234,7 +240,11 @@ mod macos {
             // SAFETY: the block only runs on this thread, the main thread,
             // whose run loop keeps the timer for the whole app.
             unsafe {
-                NSTimer::scheduledTimerWithTimeInterval_repeats_block(INTERVAL, true, &check)
+                NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                    INTERVAL.as_secs_f64(),
+                    true,
+                    &check,
+                )
             };
         });
         if let Err(error) = installed {
@@ -255,7 +265,7 @@ mod tests {
         pid: 42,
         started: (200, 0),
     };
-    const TICK: Duration = Duration::from_secs(10);
+    const TICK: Duration = INTERVAL;
 
     fn check(watch: &mut Watch) -> Step {
         watch.check(Some(PAGE), false, TICK)
@@ -276,15 +286,37 @@ mod tests {
 
     /// Checks until one short of the limit, expecting no second question.
     fn wait_almost_to_the_limit(watch: &mut Watch) {
-        for _ in 0..SILENT_LIMIT - 2 {
+        for _ in 0..SILENT_LIMIT - 1 {
             assert_eq!(check(watch), Step::Wait);
         }
     }
 
     #[test]
-    fn ends_a_page_that_stops_answering_after_one_unanswered_question() {
+    fn ends_a_page_five_minutes_after_its_unanswered_question() {
+        let (mut watch, _) = silent_page();
+        for _ in 1..5 * 60 / TICK.as_secs() {
+            assert_eq!(check(&mut watch), Step::Wait);
+        }
+        assert_eq!(check(&mut watch), Step::End(PAGE));
+    }
+
+    #[test]
+    fn a_process_that_survives_is_ended_again_without_a_second_question() {
         let (mut watch, _) = silent_page();
         wait_almost_to_the_limit(&mut watch);
+        assert_eq!(check(&mut watch), Step::End(PAGE));
+        wait_almost_to_the_limit(&mut watch);
+        assert_eq!(check(&mut watch), Step::Wait);
+        assert_eq!(check(&mut watch), Step::End(PAGE));
+    }
+
+    #[test]
+    fn an_unreadable_process_restarts_the_wait_and_keeps_the_question() {
+        let (mut watch, _) = silent_page();
+        wait_almost_to_the_limit(&mut watch);
+        assert_eq!(watch.check(None, false, TICK), Step::Wait);
+        wait_almost_to_the_limit(&mut watch);
+        assert_eq!(check(&mut watch), Step::Wait);
         assert_eq!(check(&mut watch), Step::End(PAGE));
     }
 
@@ -331,11 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn time_asleep_restarts_the_wait() {
+    fn a_gap_over_a_minute_restarts_the_wait() {
         let (mut watch, _) = silent_page();
         wait_almost_to_the_limit(&mut watch);
-        let night = Duration::from_secs(8 * 60 * 60);
-        assert_eq!(watch.check(Some(PAGE), false, night), Step::Wait);
+        let asleep = Duration::from_secs(61);
+        assert_eq!(watch.check(Some(PAGE), false, asleep), Step::Wait);
         wait_almost_to_the_limit(&mut watch);
         assert_eq!(check(&mut watch), Step::Wait);
         assert_eq!(check(&mut watch), Step::End(PAGE));
@@ -366,7 +398,7 @@ mod tests {
     #[test]
     fn a_failed_question_is_asked_again_but_does_not_count_as_an_answer() {
         let (mut watch, mut question) = silent_page();
-        for _ in 0..SILENT_LIMIT - 2 {
+        for _ in 0..SILENT_LIMIT - 1 {
             watch.answered(question, false);
             let Step::Ask(next) = check(&mut watch) else {
                 panic!("expected a question");

@@ -104,6 +104,7 @@ import type { CSSProperties, RefObject } from "react";
 import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
+import { onScreen } from "./message-highlight";
 import { useMessageReveal } from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
@@ -1209,7 +1210,7 @@ function ThreadMessages({
     !!returned?.traversal &&
     lostPlace !== returned.signal &&
     returned.position(placeKey) !== undefined;
-  const revealSelected = revealsSelected && !returning;
+  const revealSelected = revealsSelected && (!!navigation || !returning);
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     reading?.expandedActivity ?? new Set(),
   );
@@ -2889,6 +2890,29 @@ function ThreadMessages({
         controller.followLatest();
       }
       if (!routePending || continuing) controller.markLanded();
+      // An inline thread opened at a message hands it focus again, unless the
+      // place it returned to is away from it.
+      if (
+        returned &&
+        revealsSelected &&
+        !revealSelected &&
+        revealFocus !== false
+      )
+        requestAnimationFrame(() => {
+          const row = messageElement(element, messageId);
+          if (
+            !row ||
+            returned.interrupted ||
+            returned.signal.aborted ||
+            !onScreen(
+              row.getBoundingClientRect(),
+              element.getBoundingClientRect(),
+            )
+          )
+            return;
+          row.tabIndex = -1;
+          row.focus({ preventScroll: true });
+        });
       return;
     }
     // Initial positioning waits for the first page; subsequent live changes
@@ -2968,6 +2992,8 @@ function ThreadMessages({
     returned,
     returning,
     continuing,
+    revealsSelected,
+    revealFocus,
     revealed,
     tree,
     foldedGroupOf,

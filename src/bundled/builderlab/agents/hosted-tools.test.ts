@@ -406,6 +406,30 @@ it("ends a running call when its agent loses the tool, and runs a new one when t
   stop();
 });
 
+it("does not start a call that comes with a list without its tool", async () => {
+  const h = await fixture();
+  h.grants.set(agent.pubkey, []);
+  h.claimToolCall.mockResolvedValueOnce(claimed("lease-1"));
+  const stop = h.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.callHostedTool).not.toHaveBeenCalled();
+  expect(h.settleToolCall).not.toHaveBeenCalled();
+  expect(h.tools.remote.names).toEqual([]);
+  // The tool is in a later answer: that claim of the call runs it.
+  h.grants.set(agent.pubkey, ["example_tool"]);
+  h.claimToolCall.mockResolvedValueOnce(claimed("lease-2"));
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(h.callHostedTool).toHaveBeenCalledTimes(1);
+  expect(h.settleToolCall).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ lease: "lease-2" }),
+    { text: "done", isError: false },
+    expect.any(AbortSignal),
+    expect.any(Function),
+  );
+  stop();
+});
+
 it("starts a call only after plugins have finished starting", async () => {
   const h = await fixture();
   h.settle(false);

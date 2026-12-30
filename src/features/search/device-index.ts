@@ -26,8 +26,9 @@ const DROP_RETAIN_CAP = 2_000;
  * message: opening a long thread brings hundreds at once. */
 const PARSE_SLICE_MS = 4;
 
-/** Most messages left unparsed; past it, all are parsed at once. A hidden
- * window is rarely idle enough to keep up, and ⌘K waits for what is left. */
+/** Most messages left unparsed; past it, the oldest are parsed at once. A
+ * hidden window is rarely idle enough to keep up, and ⌘K waits for what is
+ * left. */
 const UNPARSED_CAP = 2_000;
 
 /** Most ⌘K rows kept built between keys; consecutive keys mostly find the
@@ -117,8 +118,9 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   const indexed = new Map<string, IndexedMessage>();
   /** Messages new or edited since the corpus last read them, by ID. */
   const unparsed = new Set<string>();
-  /** Adds unparsed messages to the corpus, all of them or for `forMs`. */
-  let parse: ((forMs?: number) => void) | undefined;
+  /** Adds unparsed messages to the corpus for `forMs`, or until `keep` are
+   * left. */
+  let parse: ((forMs?: number, keep?: number) => void) | undefined;
   /** ⌘K rows built for recent hits, least recently found first. Emptied on
    * every change, so a row is never older than the index. */
   const recentRows = new Map<string, SearchMessage>();
@@ -175,11 +177,12 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         if (unparsed.size) parseWhenIdle();
       });
     };
-    parse = (forMs = Infinity) => {
+    parse = (forMs = Infinity, keep = 0) => {
       const started = performance.now();
       const added: FinderDoc[] = [];
       for (const id of unparsed) {
-        if (performance.now() - started >= forMs) break;
+        if (unparsed.size <= keep || performance.now() - started >= forMs)
+          break;
         unparsed.delete(id);
         const held = indexed.get(id);
         const message = held && rowOf(session, held.event);
@@ -267,8 +270,8 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         }
         corpus.remove((doc) => oldest.has(doc.id));
       }
-      if (unparsed.size > UNPARSED_CAP) parse?.();
-      else if (unparsed.size) parseWhenIdle();
+      if (unparsed.size > UNPARSED_CAP) parse?.(Infinity, UNPARSED_CAP);
+      if (unparsed.size) parseWhenIdle();
       if (gone.size || added) changed();
     };
     // Lost access drops the channel's messages at once, so nothing from it

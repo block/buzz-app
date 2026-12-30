@@ -140,6 +140,7 @@ async function fixture(events: RelayEvent[], cap?: number) {
   return {
     all,
     owner,
+    index,
     found,
     open,
     publish(next: Partial<RelaySnapshot>) {
@@ -172,7 +173,7 @@ test("a deletion removes its message and keeps it out when it arrives again; one
   const moderated = message(author, "crew", "Moderated quartz", now - 10);
   const kept = message(author, "lab", "Kept quartz", now - 10);
   const stranger = keypair();
-  const { owner, found } = await fixture([
+  const { owner, index, found } = await fixture([
     live,
     moderated,
     kept,
@@ -213,6 +214,7 @@ test("a deletion removes its message and keeps it out when it arrives again; one
   await owner.session.read([{ kinds: [5, 9005], limit: 10 }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(found()).toEqual(["Kept quartz"]);
+  expect(index.has(live.id)).toBe(false);
   await owner.session.read([{ ids: [live.id], limit: 1 }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(found()).toEqual(["Kept quartz"]);
@@ -281,6 +283,9 @@ test("matches and shows a message's latest edit, whichever arrives first", async
   expect(found("token")).toEqual(["Token quartz"]);
   all.push(profile);
   await receive(profile);
+  await vi.waitFor(() =>
+    expect(owner.session.profiles.owner?.(bot.pubkey)).toBe(viewer.pubkey),
+  );
   // A later message by the agent, indexed first, doesn't hide the change.
   await receive(next);
   expect(found("next")).toEqual(["Next quartz"]);
@@ -511,6 +516,7 @@ test("holds messages only in channels you're in: once the list loads, once you j
 
   live.receive([roster(relay, "away", [author.pubkey], now + 1)]);
   expect(look(index)).toEqual(["Early one quartz", "Early two quartz"]);
+  expect(index.has(preview.id)).toBe(false);
 });
 
 test("a dropped connection leaves the newest 2,000 messages", async () => {
@@ -548,4 +554,5 @@ test("a dropped connection leaves the newest 2,000 messages", async () => {
   live.receive(said, { phase: "live", channelId: "crew" });
   live.state({ status: "connecting", routes: [] });
   expect(said.filter(({ id }) => index.has(id))).toEqual(said.slice(1));
+  expect(look(index, "2000")).toEqual(["Entry 2000 quartz"]);
 });

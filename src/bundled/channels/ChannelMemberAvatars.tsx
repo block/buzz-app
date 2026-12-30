@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import type { RelaySession } from "../../features/relay/session";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -34,11 +35,7 @@ export function ChannelMemberAvatars({
     session.profiles.snapshot,
     session.profiles.snapshot,
   );
-  const choices = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session);
   const resolveName = useIdentityNames(session.names);
   const roster = useHeaderChannel(
     session.channels,
@@ -95,8 +92,8 @@ export function ChannelMemberAvatars({
         .catch(() => {});
   }, [session, channelId, memberKey, profileGeneration]);
   const agents = useMemo(
-    () => new Map(choices.identities.map((agent) => [agent.pubkey, agent])),
-    [choices],
+    () => new Map(identities.map((agent) => [agent.pubkey, agent])),
+    [identities],
   );
   // What the preview shows: relay artwork, else a library agent's avatar.
   const picture = useCallback(

@@ -5,9 +5,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import { animateAvatarsPreference } from "../profiles/animate-avatars-preference";
 import { avatarPlayMs } from "../profiles/avatar-animation";
 import {
@@ -17,26 +17,6 @@ import {
 } from "../profiles/avatar-play";
 import { avatarAnimation, type agentAvatars } from "./avatar-packs";
 import styles from "./PackedAgentAvatar.module.css";
-
-// Follow the system setting while mounted, not only at first render.
-const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
-function subscribeReducedMotion(change: () => void) {
-  const media = window.matchMedia?.(reducedMotionQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-}
-const prefersReducedMotion = () =>
-  !!window.matchMedia?.(reducedMotionQuery).matches;
-
-/** The system's reduced-motion setting, followed live while mounted. */
-export function usePrefersReducedMotion() {
-  // Markup rendered without a window (static export) stays still.
-  return useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-    () => true,
-  );
-}
 
 /** Whether every avatar stays still: under Reduce Motion, or with Animate
  * avatars off. Followed live while mounted. */
@@ -74,14 +54,14 @@ function watchCovering(check: () => void) {
 /** Whether an element has been on screen outside any covered pane, so an
  * animation below the fold or under another pane isn't fetched yet. It stays
  * true once seen. Without IntersectionObserver it counts as seen. */
-export function useSeenOnScreen<T extends Element>() {
+export function useSeenOnScreen<T extends Element>(enabled = true) {
   const ref = useRef<T>(null);
   const [seen, setSeen] = useState(
     () => typeof IntersectionObserver === "undefined",
   );
   useLayoutEffect(() => {
     const element = ref.current;
-    if (seen || !element) return;
+    if (!enabled || seen || !element) return;
     let intersecting = false;
     const update = () => {
       if (intersecting && !element.closest("[data-covered]")) setSeen(true);
@@ -96,8 +76,8 @@ export function useSeenOnScreen<T extends Element>() {
       observer.disconnect();
       unwatch();
     };
-  }, [seen]);
-  return [ref, seen] as const;
+  }, [enabled, seen]);
+  return [ref, enabled && seen] as const;
 }
 
 type PackAvatar = (typeof agentAvatars)[number];

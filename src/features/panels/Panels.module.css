@@ -243,6 +243,11 @@ html[data-keyboard-input] :is(.subviewBase, .subview) {
 .workspace > header [class="panel-header-actions"] {
   flex-shrink: 0;
 }
+/* A sheet's scrim dims the whole pane, from the composer dock (z-index 2).
+   The tabs stay in reach above it: choosing one leaves the sheet as it is. */
+.workspace > header [role="tablist"] {
+  z-index: 3;
+}
 .workspaceBody {
   display: grid;
   flex: 1;

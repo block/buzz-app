@@ -437,6 +437,10 @@ export type WebhookGatewayError = Error &
 export interface WebhookGatewayHost {
   /** Gateway management origin from `relay`'s NIP-11 `webhook_gateway_api`, or null. */
   discover(relay: string): Promise<string | null>;
+  /** Signed GET /v1/providers. The gateway returns a providers array of
+   * { id, secret_required_on_create } entries. Older hosts lack this method
+   * and older gateways reject the request with status 404. */
+  listProviders?(relay: string): Promise<Record<string, unknown>>;
   /** Create a webhook and return its gateway-assigned ID and delivery URL. */
   createIntegration(
     relay: string,
@@ -517,7 +521,7 @@ export interface Host {
   /** Bytes `start` to `end` of a file, at most 32 MiB, with its size measured
    * after the read. With `verifiedPrefix`, checks the SHA-256 of `0..start`
    * and returns a new prefix hash through the last complete line in the page.
-   * Verified reads are limited to files up to 50 MiB. `host.files`. */
+   * Verified reads are limited to files up to 256 MiB. `host.files`. */
   readFilePage?: (
     path: string,
     start: number,
@@ -821,6 +825,10 @@ export class HostService extends Service implements Host, HostFileWrites {
     return {
       discover: (relay) =>
         call<string | null>("webhook_gateway_discover", { relay }),
+      listProviders: (relay) =>
+        call<Record<string, unknown>>("webhook_gateway_list_providers", {
+          relay,
+        }),
       createIntegration: (relay, body) =>
         call<Record<string, unknown>>("webhook_gateway_create_integration", {
           relay,
@@ -873,12 +881,16 @@ export class HostService extends Service implements Host, HostFileWrites {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
       throw new Error("Processes require an installed desktop plugin");
+    let done = false;
     let exit!: (code: number | null) => void;
     const exited = new Promise<number | null>((resolve) => {
       exit = resolve;
     });
     const onProcessEvent = (event: ProcessEvent) => {
-      if (event.type === "exit") return exit(event.code);
+      if (event.type === "exit") {
+        done = true;
+        return exit(event.code);
+      }
       // A throw here would stall the channel, so no later output or exit
       // would arrive.
       try {
@@ -986,10 +998,15 @@ export class HostService extends Service implements Host, HostFileWrites {
         }
       });
     const kill = () =>
-      invoke<void>("plugin_host_process_kill", { id: owner.id, handle }).catch(
-        // Already gone.
-        () => undefined,
-      );
+      done
+        ? Promise.resolve()
+        : invoke<void>("plugin_host_process_kill", {
+            id: owner.id,
+            handle,
+          }).catch(
+            // Already gone.
+            () => undefined,
+          );
     // The plugin's processes end with it, including one that started as it
     // was unloading.
     let release: () => void;

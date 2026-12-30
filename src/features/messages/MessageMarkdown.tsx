@@ -1,6 +1,7 @@
 import { useChannelIdentityNames } from "../identity-names/react";
 import {
   createContext,
+  Fragment,
   isValidElement,
   memo,
   useContext,
@@ -26,7 +27,9 @@ import {
   channelLinkLabel,
   emptyReferenceDirectory,
   ProfileMention,
+  profileLinkChipReady,
   TeamMentionChip,
+  useUnnamedProfiles,
 } from "./ReferenceText";
 import { profileKey } from "../profiles/target";
 import { TeamPeek } from "../profiles/TeamPeek";
@@ -75,6 +78,7 @@ import {
 import styles from "./Messages.module.css";
 import {
   checkedHandle,
+  mayHaveIdentityLink,
   namedWithoutNotifying,
   profileMentionNames,
   renderedProfileMentionParts,
@@ -536,6 +540,7 @@ const MESSAGE_CODE_CLASSES = {
   frame: styles.codeBlock,
   actions: styles.codeActions,
 };
+const emptyMentions: readonly string[] = Object.freeze([]);
 const MessageComponentsContext = createContext<MessageComponents | null>(null);
 function useMessageComponents() {
   const components = useContext(MessageComponentsContext);
@@ -569,6 +574,7 @@ export function MessageMarkdown({
   communityOrigin,
   extensions,
   media,
+  mentionMedia,
   onOpenLink,
   canOpenLink,
   participantProfiles,
@@ -584,6 +590,10 @@ export function MessageMarkdown({
   communityOrigin?: string | undefined;
   extensions?: ConversationExtensions | undefined;
   media(url: string, size?: MediaSize): string | undefined;
+  /** A preview may resolve profile pictures while disabling message media. */
+  mentionMedia?:
+    | ((url: string, size: "small") => string | undefined)
+    | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
@@ -620,6 +630,7 @@ export function MessageMarkdown({
         communityOrigin={communityOrigin}
         extensions={extensions}
         media={media}
+        mentionMedia={mentionMedia}
         onOpenLink={onOpenLink}
         canOpenLink={canOpenLink}
         participantProfiles={participantProfiles}
@@ -647,6 +658,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   communityOrigin,
   extensions,
   media,
+  mentionMedia = media,
   onOpenLink,
   canOpenLink,
   participantProfiles,
@@ -668,6 +680,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [prepared.content, sourceRow],
   );
   const profiles = participantProfiles ?? directory.profiles;
+  const unnamed = useUnnamedProfiles(session, mayHaveIdentityLink(row.content));
   const protectionKey = inlineProtectionKey(
     sourceRow,
     profiles,
@@ -765,12 +778,12 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           offset += part.text.length;
           return part.url ? (
             <span key={key}>{renderLink(part.url, part.label)}</span>
-          ) : (
+          ) : part.text.includes("#") ? (
             <ReferenceText
               channelId={row.channelId}
               key={key}
               text={part.text}
-              mentions={[]}
+              mentions={emptyMentions}
               directory={directory}
               renderText={renderInline}
               onOpenLink={onOpenLink}
@@ -780,6 +793,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
               interactive={interactive}
               previewLink={previewLink}
             />
+          ) : (
+            <Fragment key={key}>{renderInline(part.text)}</Fragment>
           );
         });
     };
@@ -802,8 +817,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
-          hideAvatar={!!previewLink}
-          media={media}
+          media={mentionMedia}
         />
       );
     };
@@ -835,7 +849,18 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             canOpenLink?.(target))
             ? target
             : safeLinkUrl(target));
-        if (href && profileKey(href)) {
+        const targetKey = href ? profileKey(href) : undefined;
+        if (href && targetKey) {
+          if (
+            !profileLinkChipReady(
+              targetKey,
+              profiles,
+              directory.agents,
+              resolveName,
+              unnamed,
+            )
+          )
+            return <span>{children}</span>;
           const label = labelText(children);
           return renderProfile(
             label.startsWith("@") ? label : `@${label}`,
@@ -961,9 +986,11 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     communityOrigin,
     extensions,
     media,
+    mentionMedia,
     onOpenLink,
     canOpenLink,
     profiles,
+    unnamed,
     resolveName,
     frozenHandles,
     verbatim,

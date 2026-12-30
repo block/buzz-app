@@ -1,9 +1,11 @@
 import type { PluginModule } from "../../plugins/api";
-import type { PanelProps } from "../../features/panels/service";
+import type { BundledPanel, PanelProps } from "../../features/panels/service";
 import {
   profilePanelKey,
   profileActivityViewKey,
+  transcriptAddress,
 } from "../../features/profiles/target";
+import { AgentTranscriptPanel, askedTranscript } from "./AgentTranscriptPanel";
 import { ProfilePanel, type PersonProfileInfoContent } from "./ProfilePanel";
 
 export const inject = [
@@ -15,7 +17,7 @@ export const inject = [
   "conversation",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
-  ctx.panels.register({
+  const profile: BundledPanel = {
     id: "profile",
     title: "Profile",
     matches: (target) =>
@@ -32,6 +34,24 @@ export const apply: PluginModule["apply"] = (ctx) => {
         />
       ),
       { supportsPersonInfoContent: true },
+    ),
+    redirect: (opening) => askedTranscript(ctx.agents, ctx.relay, opening),
+  };
+  ctx.panels.register(profile);
+  ctx.panels.register({
+    id: "transcript",
+    title: "Transcript",
+    keepOpen: true,
+    addressable: true,
+    inline: false,
+    matches: (target) => !!transcriptAddress(target),
+    component: (props: PanelProps) => (
+      <AgentTranscriptPanel
+        {...props}
+        relay={ctx.relay}
+        navigation={ctx.navigation}
+        agents={ctx.agents}
+      />
     ),
   });
 };

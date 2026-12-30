@@ -717,7 +717,7 @@ test("opens an active message's empty thread without losing its activity preview
   ).toHaveAttribute("aria-busy", "false");
   await activity.press("Enter");
   await expect(
-    page.getByRole("tab", { name: "Activity", selected: true }),
+    page.getByRole("tab", { name: "Local tester", selected: true }),
   ).toBeVisible();
   await expect(preview).toHaveCount(0);
   await page.evaluate(
@@ -917,7 +917,7 @@ test("the published-activity tab shows turns its agent published", async ({
     page.getByRole("tab", { name: "Activity", selected: true }),
   ).toBeVisible();
   await expect(
-    page.locator("summary").getByText("Published reply", { exact: true }),
+    page.getByText("Published reply", { exact: true }),
   ).toBeVisible();
   // Real browser layout is required: jsdom cannot catch flex min-content collapse.
   const path = "src/features/agents/ActivityTranscript.tsx";
@@ -939,7 +939,9 @@ test("the published-activity tab shows turns its agent published", async ({
     }),
     key,
   );
-  const toolSummary = page.locator("summary").filter({ hasText: path });
+  const toolSummary = page
+    .locator("summary")
+    .filter({ hasText: "ActivityTranscript.tsx" });
   await toolSummary.click();
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 950 });
@@ -950,7 +952,7 @@ test("the published-activity tab shows turns its agent published", async ({
       await expect
         .poll(async () => {
           const label = await toolSummary
-            .getByText(path, { exact: true })
+            .getByText("ActivityTranscript.tsx", { exact: true })
             .boundingBox();
           return label?.width ?? 0;
         })
@@ -1163,12 +1165,12 @@ test.describe("A Solo chat turn's inline Stop", () => {
     expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(
       grown.x + grown.width,
     );
-    // Closing the Activity a click opened returns focus to the bubble, but
+    // Closing the transcript a click opened returns focus to the bubble, but
     // that focus came from the pointer, so Stop stays hidden.
     await bubble.click({ position: { x: 8, y: 8 } });
     const side = page.locator("[data-panel-workspace]");
     await expect(
-      side.getByRole("tab", { name: "Activity", selected: true }),
+      side.getByRole("tab", { name: "Local tester", selected: true }),
     ).toBeVisible();
     await side
       .getByRole("button", { name: "Close Local tester tab", exact: true })

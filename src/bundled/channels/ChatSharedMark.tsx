@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { ownSolo } from "../../features/solo/labels";
@@ -16,10 +17,7 @@ export function useSharedWithPeople(
     session.profiles.subscribe,
     session.profiles.snapshot,
   );
-  const agents = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session);
   const roles = useSyncExternalStore(
     session.memberAdministration.subscribe,
     () =>
@@ -35,7 +33,7 @@ export function useSharedWithPeople(
         profile &&
         !profile.isAgent &&
         !profile.nameIsFallback &&
-        !agents.identities.some((agent) => agent.pubkey === key)
+        !identities.some((agent) => agent.pubkey === key)
       );
     });
   return !!human;

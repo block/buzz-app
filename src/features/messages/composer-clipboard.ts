@@ -30,9 +30,9 @@ import {
   spoilerDelimiter,
 } from "./selection-copy";
 
-/** A profile URL needs `nostr`, possibly written with character references. */
-export const mayHaveIdentityLink = (text: string) =>
-  /nostr|&#?[a-zA-Z0-9]+;/.test(text);
+import { mayHaveIdentityLink } from "./profile-mentions";
+
+export { mayHaveIdentityLink };
 
 /** The identity locator a whole source is: `[@Name](nostr:npub…)`, or
  * `[@.Name](…)` for a name given without notifying them. */
@@ -161,9 +161,14 @@ function humanised(node: EditorNode): EditorNode {
   if (node.type.name === "token") {
     if (node.attrs.semantic)
       return composerSchema.text(node.attrs.source, node.marks);
-    // A quiet name pastes back as one, as a typed `@.Name` does.
+    // A quiet name pastes back as one, as a typed `@.Name` does. Every `@` in
+    // it is dotted, so a name such as `Sam @Bob` can't paste into a plain-text
+    // reader as a typed `@Bob` that notifies him.
     if (node.attrs.reference)
-      return composerSchema.text(`@.${node.attrs.reference.name}`, node.marks);
+      return composerSchema.text(
+        `@.${node.attrs.reference.name.replaceAll("@", "@.")}`,
+        node.marks,
+      );
     const link = node.attrs.recipient ? undefined : tokenLink(node);
     const buzz = link && parseBuzzLink(link.href);
     return link &&

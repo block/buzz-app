@@ -107,6 +107,19 @@ if that desktop app is up and running.
   elsewhere and keep working while that computer is off, but can't open its
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
+- **Groups**: named lists of people in a community, on the **Groups** page in
+  the sidebar's **Plugins** card. The Groups plugin is on by default; turn it
+  off in **Settings → Plugins → Manage plugins** to hide the page.
+  Anyone can make one and becomes its owner. Owners and admins add and remove
+  people and rename the group; owners can make others owners too. Anyone in a
+  group can leave it, except its only owner. Everyone in the community can see
+  who's in it, and the group page names whom to ask to join. Groups hold people
+  only, not agents, and never appear in the channel list. The relay must
+  support them. Where the relay supports mentioning groups, owners and admins
+  can open **Mention settings** from the group's ⋯ menu to let anyone mention the
+  group and to set the handle people use, such as `@design-team`. When
+  another service decides who's in a group, its page says so and shows no
+  members or member changes.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
   that runs on this device, you can edit, add or delete entries there
@@ -132,9 +145,10 @@ if that desktop app is up and running.
   plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
-  **Main pane**. A thread opened from the side pane, as from a link in a thread
-  or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. A link in a
+  **Main pane**. A thread opened from the side pane, as from a link in a thread,
+  canvas or pinned message there, opens as a tab in its channel's side pane, not
+  as a sheet, and a sheet already open stays; **Go to message** in the **Pinned**
+  tab follows **Open threads in**. A link in a
   conversation to a thread in another channel opens that thread over the
   conversation you are in. A page with a conversation of its own, such as one a
   plugin adds, shows its threads, and messages it opens, in a sheet over its own
@@ -146,8 +160,14 @@ if that desktop app is up and running.
   pane and order on this device after a restart, once their conversations are
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
-  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
-  always open as tabs on the right.
+  link. Closing a tab returns to the last one you viewed in its pane.
+  Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  always open as tabs on the right. The **X** at the top right of the side pane
+  closes all of its tabs; tabs in the main pane stay open, and unsent drafts
+  are kept.
+  A thread tab you rename keeps that name on this device after you close
+  it, and takes it again when the thread reopens. A tab opened from a link
+  to a reply takes its name, and can be renamed, once its thread has loaded.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -165,8 +185,9 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
+  plugin pages, such as **Agents** and **Workflows**. Open **All plugins** to
+  find other pages, pin or unpin a plugin, or reorder your pins. Then come
+  **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Cards that plugins add, including extra Solo sections, start at the
@@ -188,13 +209,26 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **A window that stops responding (Mac).** If Buzz's window stops answering
+  for about five minutes, Buzz reloads it, or restarts itself if the window is
+  hidden. This ends a huddle you are in, and a restart also restarts running
+  agents. Buzz waits while the window is loading, a dialog is open or Web
+  Inspector is turned on; if it stays stuck then, quit and reopen Buzz.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
+  - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
+    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    show only when the relay says you're staff and its admin host answers. If
+    they're missing, check that you can reach the admin host (it may need a
+    VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
+    everyone who can reach the admin host sees **Reports**, **Feedback** and
+    **Communities**, read-only.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -302,6 +336,15 @@ if that desktop app is up and running.
   them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  A reply box can start with agents already mentioned. Choosing **Reply** on
+  a message from one of your agents mentions that agent. Otherwise a thread
+  starts with the agents your last message there mentioned or, before you've
+  written in it, your agent that started the thread. Replying to someone
+  else's message mentions no one. Remove the mention to drop it, or turn
+  this off with **Remember mentioned agents** in Settings.
+  In a channel with a membership manager, adding someone can come back as
+  **Requested**: the request was sent and the channel's membership manager
+  decides. Your message is still sent.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste
@@ -326,22 +369,25 @@ if that desktop app is up and running.
   removes one link's preview for everyone on your own message or your agent's;
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
-  Previews that support drafts appear above the message box once you pause
-  typing, in one row with the draft's attachments, links first; their × sends
-  the link as `<…>`.
+  Previews that support drafts appear small below the text once you pause
+  typing, in one row after the draft's attachments; their × sends the link as
+  `<…>`.
 - **Reading long threads.** By default, ↑ in an empty reply box selects the
   newest message. If it's collapsed or too far away to be shown, ↑ selects
   the last visible message that isn't covered by a card.
   Use ↓ to return to the latest reply and follow new replies as they arrive.
   To find text across a long thread, use conversation search (⌘F or Ctrl+F).
   **Find on screen** and text selection cover only the part currently rendered.
-- **Thread replies.** Select **Also send to channel** beside Send when writing a
-  direct reply to show it in the channel as well as in the thread.
-- **Minimized messages.** In a channel or conversation **…**
-  menu, choose **Gutter marks** (the default) or **Compact rows** for
-  thread titles, verified agent relays and supported plugin cards, including
-  relays and cards in first-level thread replies. This choice is local to your
-  device and channel.
+- **Thread replies.** Select **Also send to channel** above the toolbar when
+  writing a direct reply to show it in the channel as well as in the thread.
+- **Minimize a message.** On your own top-level channel message, choose
+  **… → Minimize** to show it as a thread title for everyone. Choose
+  **… → Show in full** on the title to restore the message.
+- **Minimized messages.** In the **…** menu for a chat or channel, choose
+  how thread titles, verified agent relays and supported plugin cards appear,
+  including relays and cards in first-level thread replies. Solo chats default
+  to **Compact rows**. Other conversations default to **Gutter marks**.
+  Buzz remembers your choice for each conversation on this device.
   Click a thread title in a row or preview to open its thread. In Solo, a
   title without replies expands in place so you can see attachments and
   respond. Titles with replies still open their threads. Click a relay or
@@ -353,10 +399,11 @@ if that desktop app is up and running.
   in order with any membership notices. Press Escape to dismiss the preview
   or close the rows. Click the mark again to close the rows. Command- or
   Control-click a single-message mark to open that message directly.
-  Newly arriving messages briefly pop out beside their
-  mark (in full when short, or as a two-line preview when longer or with
-  attachments) before tucking back into the mark. Hover or focus the card or
-  mark to pause dismissal silently, click an item to open it, click the mark to
+  New messages briefly pop out beside their mark. This includes verified
+  agent relays that arrive while you're at the bottom of an open thread.
+  Short messages appear in full. Longer messages and those with attachments
+  show a two-line preview. Hover or focus the card or mark to pause dismissal
+  silently, click an item to open it, click the mark to
   show its rows inline, or press Escape to dismiss it. Previews appear while
   Buzz is visible, even when another window has focus. Arrivals settle straight
   into their mark when you scroll up, hide the conversation, or load history.
@@ -383,7 +430,8 @@ if that desktop app is up and running.
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
   channel has pins or the tab is open. The pin beside a message's timestamp
-  opens the same tab. Solo chats have no pins.
+  opens the same tab. Each pin shows its message with its photos, videos and
+  files; **Show full message** opens a long one. Solo chats have no pins.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
@@ -410,9 +458,17 @@ if that desktop app is up and running.
   a selected contact or the agents you tagged in your latest message. It may
   also leave recipients empty. Typing, clearing or choosing recipients keeps
   your choice; an agent-only chat still needs an agent before it can send.
-- **Schedule send.** Where the community supports it, the clock button beside
-  the formatting button posts the message later, even if your devices are off
-  then. It suggests in an hour, this time tomorrow or this time next week, or
+  The toolbar stays on one row where it can. When the message box is too
+  narrow for all of it, buttons move into **More tools** (**⋯**) one at a time from the right:
+  today's agent spend, the workspace, the model control, **Schedule send**,
+  issues and pull requests, voice notes, formatting, attaching files and, last,
+  emoji. They come back in reverse as it widens. Installed plugins' buttons
+  move there too, listed by name; picking one brings its button back while
+  you use it. If the toolbar still doesn't fit, it wraps, with Send at the end.
+  **Also send to channel** sits on its own line above the toolbar in threads.
+- **Schedule send.** Where the community supports it, the clock button after
+  the issues and pull requests button posts the message later, even if your
+  devices are off then. It suggests in an hour, this time tomorrow or this time next week, or
   **Pick date & time…** for any other. When a conversation has scheduled
   messages, a line above the message box shows how many and when the next
   sends; click it to see them over the message box, and click one to edit it.
@@ -470,6 +526,13 @@ if that desktop app is up and running.
   only). To have **New channel** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
+- **Managed membership.** Some channels have a membership manager, shown as
+  **Membership** in the channel's details. It decides who joins, leaves,
+  changes role or is removed. There, **Join**, **Leave** or a member change can
+  come back as **Requested**: **Requested** means the request was sent. The
+  manager decides whether to apply the change. Membership stays as it was until
+  then. The receipt lasts while the channel stays open; reopening it offers
+  **Join** again.
 - **Workspaces.** Drag conversations in, or use **Move to**: it lists
   Favorites, then your workspaces in sidebar order, with the current place
   filled, and **Remove from** sends a conversation back. A workspace can
@@ -491,7 +554,19 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
-  **Mute** on a conversation silences everything but mentions.
+  Opening a channel or DM clears its sidebar dot and its part of the Dock
+  badge on this device, and seeing its latest message marks it read
+  everywhere. Thread replies still unread after that stay unread here.
+  **Mute** on a channel silences ordinary posts, reactions, and non-mention
+  message alerts while keeping direct mentions and replies in threads you follow
+  visible in Activity, the sidebar, and the Dock badge (**Unfollow thread**
+  silences a specific thread). Muting a DM quiets its sidebar cue and silences
+  its alerts except for explicit mentions while keeping its messages in
+  Activity.
+- **Mark as unread** on a message keeps it unread while you stay in the
+  conversation. When read state comes from the relay, its channel or thread
+  also shows unread on your other devices, until you read it again on any of
+  them.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply. Alerts come from every community Buzz is connected
@@ -507,8 +582,14 @@ if that desktop app is up and running.
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
-  results arrive. Sorting a conversation's results by **Most recent** shows
-  only the community's results, newest first.
+  results arrive. While you search for words, **Sort messages** (the arrows in
+  the search field) switches between **Most relevant** and **Most recent**.
+  **Most recent** puts messages above other results and shows only the
+  community's messages, newest first, until you close search. The arrows are
+  missing where the community's relay doesn't support sorting.
+  Within five minutes of opening a result, search reopens as you left it: the
+  same text, group, results and highlighted result. New messages show once you
+  change the search. Press Escape, or type over the text, to start fresh.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
@@ -521,6 +602,8 @@ if that desktop app is up and running.
   conversation; failed sends keep **Retry**. Sent previews let you reply in
   place. A thread preview’s **In #channel** link opens it beside its original
   message in that conversation.
+  **Sent** lists your latest 100 messages; **Load older** at the end shows
+  your latest 500.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
@@ -532,7 +615,9 @@ if that desktop app is up and running.
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
 
-- **Video speed.** The speed control opens a menu of playback speeds.
+- **Video playback.** You can play a video while other previews are still loading.
+  A spinner appears if playback has to wait for data, both in a message and in
+  the fullscreen viewer. The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
   menu: 2x from normal speed, or back to 1x from any other speed. An Option-click
   closes the menu if it was showing, and resting the pointer on the control
@@ -549,13 +634,20 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
-- **A Pi agent's provider** is set in **Provider and model**. A provider that
-  signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
-  there: Buzz asks its questions and opens your browser. Keys and sign-ins are
-  saved in Pi's own settings, shared with the `pi` command. After Databricks
-  sign-in, Pi lists supported Claude and GPT endpoints you can query in that
-  workspace. If the workspace list is unavailable, Pi shows its built-in
-  choices. Use **Test connection** to check a model.
+- **Pi providers.** Open a Pi agent's **Provider and model** picker and choose
+  **Manage providers**, or open **Settings → Agent setup → Harness defaults →
+  Pi**. Add a key or sign in once for each provider you want. Changing or
+  removing a saved credential affects all Pi agents and the `pi` command on
+  this computer. Credentials from your environment still apply.
+- **Pi models and thinking.** Pick the agent's provider, model and **Thinking**
+  level when you create it or edit its settings. The choices depend on the
+  model. After Databricks sign-in, Pi lists supported Claude and GPT endpoints
+  you can query in that workspace, or built-in choices if the list is
+  unavailable. Use **Test connection** to check a model. To try a different
+  connected provider, model or effort without changing the agent, use the
+  model control beside **Send**. It applies to the next message, or in a Solo
+  chat until you reset it. Providers marked **(gateway)** use your community's
+  model gateway while the agent is connected to it.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
@@ -579,7 +671,29 @@ if that desktop app is up and running.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
-  **Load earlier activity** to see more history.
+  **Load earlier activity** to see more history. People's prompts and
+  replies posted to Buzz read in full in the three newest turns that have one, and
+  in turns that arrive while you watch; everything else starts collapsed, with
+  edited-file summaries, origin badges (**Timer**, **Watch**, **Handoff**,
+  **Wake**, **Compaction**) and inline failure excerpts. Open any row to inspect
+  its full details, or fold a prompt or reply you've read. A turn that stopped
+  partway, such as when Buzz restarted, reads **Interrupted**, and the turn that
+  carries it on reads **Resumed**. In a
+  transcript's header, **Show all replies** opens every loaded prompt and reply,
+  and **Fold replies** closes them.
+  A local agent's transcript opens in its own tab, from its working status or
+  the **Activity** tab, and stays open until you close it. **Move to side panel**
+  shows it beside the thread or channel you opened it from.
+- In a local agent's **Settings → Shared channels**, turn on **Minimize my
+  mentions** to send top-level messages tagging that agent as thread titles
+  when Buzz has loaded another person's profile in that channel. Otherwise,
+  Buzz sends the full message without waiting for profiles to load.
+  Open the thread for the full text.
+  **Keep expanded for me** shows those messages in full in your timeline.
+  Older clients may show multiline messages in full. Both switches start
+  off and apply only on this device. Disabling the Agents
+  plugin pauses both settings until you enable it again. DMs, Solo chats,
+  Huddles and replies stay unchanged.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -632,11 +746,19 @@ if that desktop app is up and running.
   list, while switching to, from, or between external harness plugins keeps the
   list saved for its previous harness without sharing it until you explicitly
   share or clear it here.
+- **Delete** on a local agent takes it out of its channels before deleting it.
+  Where it's a channel's only owner and you're a member or admin there, you
+  become the owner first. If someone else owns the channel too, it just leaves.
+  If you're a guest or not in a channel only it owns, or the change is refused,
+  Delete names the channel and keeps the agent, stopped, so you can try again,
+  or choose Remove from this device anyway to delete its key here and leave it
+  in those channels.
+  Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
-  it. If the provider can't (for example, it's signed in elsewhere) or an
-  unfinished setup's provider isn't installed, Delete shows the provider's
-  error and offers **Remove from Buzz anyway**. That takes the agent out of
-  Buzz only, so its provider may still hold it.
+  it. If the provider can't (for example, you're signed out of it or it's
+  signed in elsewhere) or an unfinished setup's provider isn't installed,
+  Delete shows the provider's error and offers **Remove from Buzz anyway**.
+  That takes the agent out of Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts
@@ -718,7 +840,8 @@ if that desktop app is up and running.
   interrupted agents automatically** (off by default, this device) resumes them
   without asking and shows which did. It still asks about a request older than
   a day, one from someone who can no longer direct the agent, and one it
-  already resumed this way that was interrupted again. Turning it on does not
+  already resumed this way that was interrupted again; the agent's other
+  requests still resume. Turning it on does not
   answer a question Buzz is already asking.
 - When a Claude Code agent's request fails because Claude is signed out,
   Buzz keeps it and asks whether to resume it, the same way, once Claude
@@ -727,6 +850,12 @@ if that desktop app is up and running.
   itself. If you quit Buzz first, it is treated like any request the app
   stopped when you open Buzz again, so with that setting on Buzz tries it
   once, even if you are still signed out.
+- When an agent's request fails within two minutes of Buzz losing its
+  connection or getting it back, or while it is down, Buzz keeps it and asks
+  whether to resume it once the connection has held for a while. With that
+  setting on it resumes it by itself, once. If it fails again, or a newer
+  request in the same conversation has started since, Buzz asks. A request you
+  stopped never comes back.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -737,7 +866,9 @@ if that desktop app is up and running.
   gave its own folder works there, and a change to a conversation's
   instructions starts a new session on its next turn. The agent's **History**
   tab replays a session only when the harness supports it. A custom ACP agent
-  starts with only its own environment list, never the device list.
+  starts with only its own environment list, never the device list. If **Check** says the harness needs you to sign in, its **Sign in** buttons
+  start the harness's own sign-in, usually in your browser; **Cancel** stops it. A harness Buzz can't sign
+  in needs its own sign-in command, run in a terminal.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity
@@ -809,7 +940,9 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own.
+you or your agents own. Plugins can add other views of the Workflows page. Pick
+one with **Change view** in the page header; Buzz remembers your pick on this
+device. Until you pick, a plugin's view may show first.
 
 ### Webhook workflows
 
@@ -833,8 +966,10 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
-you approve or decline.
+several (or choose **Select all**) to review and install them together.
+When an agent asks for a plugin change, choose **Review** or **Decline** in
+its message on the device that received the request. If a plugin replaces
+the channel or thread history, waiting requests appear above the composer.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
@@ -851,6 +986,10 @@ the overview over your current view. To share a listing, select the **Copy link*
 icon beside the close button. For Core plugins, the link opens the details
 sheet even when the plugin is off. Opening a link never enables a plugin.
 Choose **Install** to review permissions. Nothing installs until you confirm.
+A Git install link's review shows the repository and commit, and leaves
+**Enable plugin** off, so the plugin doesn't run until you turn it on.
+For `https://github.com` repositories, select the commit to view its files on
+GitHub.
 The confirmation shows setup steps when available. Choose **Close** or
 **View plugin details**. To revisit setup, choose **Review setup steps**
 from the plugin’s actions menu.
@@ -872,6 +1011,8 @@ confirm the update to save the new source; no reinstall is needed. An agent's
 review says whether it pins the plugin to the commit or follows the branch. A
 request that follows the branch installs only while the branch is still at the
 reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
+A Git install link contacts its repository only after you choose
+**Review plugin**.
 
 On desktop, the **Installed** tab shows the update count. Plugins with updates
 come first under **Added by you**. **Core** lists
@@ -976,8 +1117,11 @@ Restore saves a new revision.
 Conflicting edits preserve the draft until you reconcile the newer revision.
 
 Doc references open beside the conversation, with normal Back/Forward and tab
-close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
-actions to see the same doc in the main Docs view. Tables display as grids in
+close behavior. A link with `route.edit=false` opens in Viewing mode by default
+(editors can switch back to **Editing** from the **Doc mode** menu, and agents
+can request a reading-mode link with `doc_set` `mode: "view"`). Choose **Open in
+Docs** from the tab’s context menu or Doc actions to see the same doc in the
+main Docs view in its current mode. Tables display as grids in
 Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Markdown task lists show their checkbox state in both modes. Click a checkbox
 in formatted Editing to update the task.
@@ -1004,9 +1148,12 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish. Plugins can name checks that wait on a person, such as an
-approval gate. When only those are left, the agent hears whether CI passed and
-what it still waits on, and the pull request isn't called ready to merge yet.
+the others to finish, and once more when they have. Checks can finish before the
+rest are listed, so when they finished only moments ago the agent hears that CI
+is done a minute or two later. Plugins can name checks that
+wait on a person, such as an approval gate. When only those are left, the agent
+hears whether CI passed and what it still waits on, and the pull request isn't
+called ready to merge yet.
 Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent
 Attention activity on this device. The tools keep up to seven days of metadata
 about fires, turn handoffs, completions and removals, including who removed an
@@ -1039,9 +1186,11 @@ Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins 
 Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
 this computer cost, at published API prices unless a harness records its own
 cost. It is an estimate, not your bill. While Usage is on, today's total shows
-beside Send and updates every 10 seconds while an agent works; select it
+beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
+The page opens with the results it last showed while it reads again; totals
+marked **so far** are still being read.
 
 ## Saved
 
@@ -1095,23 +1244,84 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 ## Connecting other tools
 
 - **The `buzz` CLI** comes with the desktop app. `buzz auth desktop pair` asks
-  you to **Allow** it, and then it can read and post as you.
+  you to **Allow** it, and then it can read as you, sign you in for actions such
+  as git pushes and invites, and send your agents control messages, such as
+  stopping a turn. It can post as you, set your status, archive conversations or
+  start workflows and jobs only if you check **Can post as you** in that
+  approval, which starts unchecked; to post otherwise, use an agent identity.
+  **Settings → Security** shows which tools can post. Tools paired before this
+  option existed can still post.
 - **External apps** connect from the app's side: you approve them in Buzz, for
   one community and agent, and they get that agent's full access. Approve only
   setups you started.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
-- **Webhooks** post another service's events, such as PagerDuty incidents,
-  into channels as cards. A card can carry action buttons, such as
+- **Integrations** post another service's events, such as PagerDuty incidents,
+  into channels as cards. Choose a title marked ↗ to open the event at its
+  source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
-  through the community's sign-in server. Where a community runs a webhook
-  gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
-  preview a **Message data expression** with a sample payload before creating
-  the webhook. Open a webhook you own to edit its expressions, reset its
-  signing secret or delete it. The **Webhooks** button in a channel's header
-  chooses which integrations post there and filters them. Both need Buzz
-  desktop, and creating a webhook needs the community to have a sign-in server.
+  through the community’s sign-in server. Setup needs Buzz desktop and a
+  community with a webhook gateway.
+
+### Get updates in a channel
+
+Open **Integrations** in the channel header to see what each integration posts.
+Channel managers can choose **Add integration** and search by name or owner.
+Check the owner and sender key. Buzz opens the matching filters when it knows
+the service. If it guessed from the name, use **Change service** to correct it.
+
+For Buildkite, enter pipeline names or links. Press Enter after each or paste
+several separated by commas or new lines. **Branch** and **When** apply to all
+of them. The default is failed builds on any branch. **All events** skips the
+filters. **Advanced** lets you write a custom rule.
+
+Check the summary, then choose **Add to channel**. This adds the sender as a
+member. Choose **Edit** on its row to adjust the filters and **Save changes**.
+**Remove** stops new posts and removes the sender. Existing messages stay. If
+an integration was deleted, its row says so and only offers **Remove**.
+
+### Connect a service
+
+Check **Integrations** for an existing connection. **New integration** or
+the **Create an integration** shortcut starts setup. You need access to the
+service’s webhook settings. You own the integration and manage its settings,
+secret and deletion.
+
+Channels subscribe and filter events by default. Limit sensitive events at
+the service because channel managers can choose all events. If each request
+specifies the destination, enable caller routing under **Advanced** before
+creation. Routing is permanent. For Custom webhooks, send `channel_id` or,
+where the gateway supports name lookup, `channel_name`.
+
+For Buildkite, paste the webhook URL into your organization’s settings,
+enable HMAC signatures and select only `build.finished`. Save its token in Buzz.
+To resume setup on this device, select the integration in **Mine**. Buzz
+remembers the step until delivery is verified, you choose **View integration**
+or you delete the integration. Reenter any unsaved token after a reload.
+
+Reopen an integration to edit expressions, choose
+**Reset secret** or delete it.
+
+### Verify delivery
+
+With channel subscriptions, choose **Create test channel** in **Verify** or
+later on the integration’s page, such as after changing its secret. A temporary private channel receives
+all events from this sender. Trigger an event at the service and watch for
+its post there. For Buildkite, finish a build. If the button is unavailable,
+add the integration to a private channel yourself. If the provider chooses
+the destination, send the event to a private channel the sender has joined.
+
+Keep Buzz open. If Buzz restarts, it checks for unfinished tests on this
+device when you reconnect to the same account and community. Events can still
+arrive in the test channel while Buzz is closed. If the channel has expired,
+create another one.
+
+After the first post, Buzz shows it, removes the
+sender and subscription, and deletes the test channel. You can also choose
+**End test and delete channel** while waiting. Use **Retry cleanup** if a
+step fails. The integration stays active. To stop deliveries to every channel,
+disable the webhook at the service and confirm **Delete integration** in
+Buzz.
 
 ## Troubleshooting
 
@@ -1240,9 +1450,11 @@ Keyring.
 ### Notifications aren't appearing (macOS)
 
 For the selected community, the Dock badge counts unread conversations in
-Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. Muted conversations count only explicit
-mentions of you. When the count is zero, unread messages in unmuted
+Activity: mentions, direct messages and replies in threads you follow. Opening
+a channel or DM takes its conversations out of the count on this device until
+something new arrives. It hides the number while Buzz is offline. Muted channels
+still count explicit mentions and replies in threads you follow; muted DMs count
+only explicit mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
 plugin can replace the badge with its own number, and its description explains
@@ -1272,7 +1484,9 @@ and a member of the huddle.
 
 Each Claude agent runs a separate process for each active conversation, and
 each process starts its own copies of the MCP servers you switched on for
-the agent. A conversation's process stops after 15 minutes idle. To lower the
+the agent. A conversation's process stops after 15 minutes idle, or sooner when many
+are running: starting another then stops the longest-idle one, if it has been
+idle for 5 minutes. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

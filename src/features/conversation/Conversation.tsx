@@ -64,6 +64,8 @@ export type MediaReview = Pick<
   | "messageId"
   | "attachment"
   | "initialAttachments"
+  | "branch"
+  | "replyBox"
   | "initialTime"
   | "hasComments"
   | "restoreFocus"
@@ -84,6 +86,8 @@ export function useMediaReview() {
       initialTime,
       hasComments = false,
       initialAttachments,
+      branch,
+      replyBox,
     ) => {
       trigger.current =
         document.activeElement instanceof HTMLElement
@@ -95,6 +99,8 @@ export function useMediaReview() {
         initialTime,
         hasComments,
         initialAttachments,
+        branch,
+        replyBox,
       });
     },
     [],

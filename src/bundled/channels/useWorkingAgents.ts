@@ -1,8 +1,8 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import { breathing, localActivity } from "../../features/agents/local-activity";
-import { useMemo, useSyncExternalStore } from "react";
-import type { Profile } from "../../features/relay/contracts";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useSyncExternalStore } from "react";
+import { useProfiles } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { workingAgents } from "./working-agents";
 import {
@@ -12,8 +12,6 @@ import {
 
 const noSubscribe = () => () => {};
 const noAgents: readonly string[] = [];
-const none: ReadonlyMap<string, Profile> = new Map();
-const noProfiles = () => none;
 
 /** Shared observer/owned-typing signal for Messages and Solo sidebar rows. */
 export function useWorkingAgents(
@@ -67,35 +65,25 @@ export function useWorkingAgents(
     ]),
   ];
   const typers = typingKeys ? typingKeys.split(",") : noAgents;
-  const library = useSyncExternalStore(
-    typers.length || localStates.size
-      ? session.agentChoices.subscribe
-      : noSubscribe,
-    typers.length || localStates.size
-      ? session.agentChoices.snapshot
-      : () => undefined,
+  const identities = useAgentIdentities(
+    session,
+    typers.length > 0 || localStates.size > 0,
   );
   const typingAgents = typers.filter(
     (key) =>
       !localStates.has(key) &&
-      library?.identities.some((identity) => identity.pubkey === key),
+      identities.some((identity) => identity.pubkey === key),
   );
   const agents = typingAgents.length
     ? [...new Set([...observed, ...typingAgents])].sort()
     : observed;
   // Only these agents' profiles: another profile arriving leaves the row alone.
-  const ids = agents.join(",");
-  const selection = useMemo(
-    () => (ids ? selectProfiles(session.profiles, ids.split(",")) : undefined),
-    [session, ids],
-  );
   const names = new Map(
-    useSyncExternalStore(
-      selection?.subscribe ?? noSubscribe,
-      selection?.snapshot ?? noProfiles,
-    ),
+    useProfiles(agents.length ? session.profiles : undefined, agents, {
+      ensure: false,
+    }),
   );
-  for (const agent of library?.identities ?? [])
+  for (const agent of identities)
     if (agents.includes(agent.pubkey) && !names.get(agent.pubkey)?.name)
       names.set(agent.pubkey, { ...names.get(agent.pubkey), name: agent.name });
   const waiting =

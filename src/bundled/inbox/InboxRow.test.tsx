@@ -2,11 +2,11 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { profileTarget } from "../../features/profiles/target";
 import * as content from "../../features/notifications/content";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import { foldMessages } from "../../features/relay/fold";
 import type { InboxItem } from "../../features/relay/inbox";
-import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { keypair, message, signed } from "../../features/relay/testing";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
@@ -36,7 +36,6 @@ it("parses a row preview's Markdown once across renders", () => {
       item={item}
       identity={{ sender: "Sender", context: "Channel", profile: undefined }}
       session={{} as unknown as RelaySession}
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time={time}
     />
   );
@@ -75,7 +74,6 @@ it("shows a preview's resolved mentions as chips", () => {
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview"
     />,
@@ -167,7 +165,12 @@ it.each([
 ])(
   "places a reaction from a member of $place $context",
   async ({ channel, context }) => {
-    const target = message(viewer, "dm", "My message", 1);
+    const target = signed(viewer, {
+      kind: 40008,
+      content: `+see [@Old](${profileTarget(bob.pubkey)})`,
+      tags: [["h", "dm"]],
+      created_at: 1,
+    });
     const folded = foldMessages("dm", viewer.pubkey, [target])[0];
     if (!folded) throw new Error("Missing fixture message");
     const view = render(
@@ -194,8 +197,9 @@ it.each([
     );
     // The emoji's name loads after first render; the row is settled once it shows.
     await view.findByRole("button", {
-      name: "Alice reacted with heart to your message: My message",
+      name: "Alice reacted with heart to your message: +see @Old",
     });
+    expect(view.container.querySelector("[data-profile-target]")).toBeNull();
     expect(view.getByText(context)).toBeInTheDocument();
   },
 );
@@ -284,7 +288,6 @@ it("shows a row's other unread senders on its avatar, naming the same ones, unti
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview"
     />
@@ -352,7 +355,6 @@ it("resolves a UUID channel HTTPS /open/message thread link to a channel chip wi
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview-https-thread"
     />,

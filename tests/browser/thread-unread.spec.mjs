@@ -243,9 +243,9 @@ test.describe("mentioned reply priority", () => {
       .click();
     await expect(panel).toBeVisible();
     await page.clock.runFor(1000);
-    // Collapse Alpha's pane around its selected thread, then leave the channel.
+    // Close Alpha's pane and its selected thread, then leave the channel.
     await page
-      .getByRole("button", { name: "Toggle tab pane", exact: true })
+      .getByRole("button", { name: "Close all tabs in side pane", exact: true })
       .click();
     await page.locator("button[data-channel-id=beta]").click();
     await expect(
@@ -495,6 +495,67 @@ test.describe("mentioned reply priority", () => {
     await dialog.getByRole("combobox", { name: "Search Buzz" }).fill("");
     await expect(row).toContainText(`Alice Fixture: ${other.preview}`);
   });
+});
+
+test.describe("deleted original", () => {
+  test.use({ threadUnreadMentions: true });
+
+  for (const loaded of [true, false])
+    test(`a thread whose original was deleted ${loaded ? "after" : "before"} it loaded opens its unread reply and reads it`, async ({
+      page,
+      app,
+    }) => {
+      await holdReadingFocus(page);
+      const root = app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Thread root 1");
+      const row = page.locator(
+        `[data-channel-timeline] [data-message-id="${root.id}"]`,
+      );
+      if (loaded) {
+        await open(page, app, { cold: true });
+        await expect(row).toBeAttached();
+        app.deleteTarget(root);
+      } else {
+        app.deleteTarget(root, { live: false });
+        await open(page, app, { cold: true });
+      }
+      await expect(row).toHaveCount(0);
+      await page.evaluate((target) => window.fixtureNavigation.open(target), {
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+        channelId: "alpha",
+        messageId: root.id,
+        threadRootId: root.id,
+      });
+      const panel = page.getByRole("complementary", {
+        name: "Thread",
+        exact: true,
+      });
+      await expect(
+        panel.getByText("Original message unavailable."),
+      ).toBeVisible();
+      const reply = panel
+        .locator("[data-message-id]")
+        .filter({ hasText: "Unread reply 1" });
+      await expect(reply).toBeInViewport();
+      const id = await reply.getAttribute("data-message-id");
+      const unread = () =>
+        page.evaluate(
+          (id) =>
+            window.fixtureRelay.snapshot().session.unread.attention("alpha", id)
+              .unread,
+          id,
+        );
+      expect(await unread()).toBe(true);
+      await releaseReadingFocus(page);
+      await panel.getByRole("region", { name: "Thread messages" }).focus();
+      await expect.poll(unread).toBe(false);
+    });
 });
 
 test("thread buttons show observed unread independently, clear only after reading, and expose hover/focus affordance", async ({
@@ -1091,6 +1152,52 @@ test("channel bottom quiets ordinary replies newer than the latest top-level mes
   await expect(button).toHaveAccessibleName(/Observed unread replies/);
 });
 
+test("opening a channel clears its sidebar dot while its thread stays unread in the timeline and Activity", async ({
+  page,
+  app,
+}) => {
+  await open(page, app, { cold: true });
+  const alpha = page.locator('button[data-channel-id="alpha"]');
+  const row = alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]");
+  const dot = row.locator("[data-channel-needs-you]");
+  const root = app.histories
+    .get("primary/alpha")
+    .find((event) => event.content === "Thread root 1");
+  await page.locator('button[data-channel-id="beta"]').click();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+  ).toBeVisible();
+  await expect(dot).toHaveCount(0);
+  app.append(
+    "primary",
+    "alpha",
+    "Reply while away",
+    true,
+    false,
+    root.id,
+    undefined,
+    undefined,
+    root.created_at + 60,
+  );
+  await expect(dot).toBeVisible();
+
+  await alpha.click();
+  await expect(dot).toHaveCount(0);
+  await expect(
+    page
+      .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+      .getByRole("button", { name: /^View thread:/ }),
+  ).toHaveAccessibleName(/Observed unread replies/);
+  await openPage(page, "Activity");
+  await expect(
+    page
+      .getByRole("list", { name: "Activity", exact: true })
+      .getByRole("listitem")
+      .filter({ hasText: "Reply while away" })
+      .getByRole("img", { name: "Unread" }),
+  ).toBeVisible();
+});
+
 // Real tab restoration and browser focus must hand an explicit channel visit
 // to its already-visible thread; a mounted panel alone is not reading evidence.
 for (const { paneOpen, width } of [
@@ -1098,7 +1205,7 @@ for (const { paneOpen, width } of [
   { paneOpen: true, width: 1280 },
   { paneOpen: false, width: 1440 },
 ])
-  test(`returning to a channel ${paneOpen ? "reads it and its already-open thread" : "leaves its hidden thread unread"} at ${width}px`, async ({
+  test(`returning to a channel ${paneOpen ? "reads it and its already-open thread" : "leaves its closed thread unread"} at ${width}px`, async ({
     page,
     app,
   }) => {
@@ -1143,7 +1250,10 @@ for (const { paneOpen, width } of [
     await page.clock.runFor(1000);
     if (!paneOpen)
       await page
-        .getByRole("button", { name: "Toggle tab pane", exact: true })
+        .getByRole("button", {
+          name: "Close all tabs in side pane",
+          exact: true,
+        })
         .click();
     await beta.click();
     await expect(

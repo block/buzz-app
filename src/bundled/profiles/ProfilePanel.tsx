@@ -1,16 +1,18 @@
 import { useAvatarsStill } from "../../features/agents/PackedAgentAvatar";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { StillFrame } from "../../shared/design-system/ui/StillFrame";
-import {
-  otherVerifiedName,
-  verifiedLabel,
-} from "../../features/profiles/name-preference";
-import { CheckCircleIcon } from "../../shared/design-system/icons";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { ProfileCopyField } from "./ProfilePublicMetadata";
 import { ProfileHeaderTime } from "../../features/profiles/ProfileHeaderTime";
 import { createPortal } from "react-dom";
-import { ProfileTimeRows, ProfileInfoBento } from "./ProfileInfoBento";
+import {
+  openedFrom,
+  panelCommunity,
+  useConversationOpener,
+  useTranscriptFocus,
+} from "./transcript-opening";
+import { showsTranscripts } from "./AgentTranscriptPanel";
+import { ProfileInfoBento } from "./ProfileInfoBento";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { historyPresentation } from "../../features/agents/history-presentation";
 import {
@@ -21,9 +23,9 @@ import {
 import { useProfileMessage } from "../../features/profiles/useProfileMessage";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
 } from "../../features/agents/AgentSaveButton";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { AgentDetails } from "../agents/AgentDetails";
 import { AgentMessageButton } from "../agents/AgentMessageButton";
 import { useAgents } from "../../features/agents/react";
@@ -37,7 +39,6 @@ import { StatusEditor } from "../../features/user-status/StatusEditor";
 import { useStatusEditor } from "../../features/user-status/useStatusEditor";
 import { useUserStatus } from "../../features/user-status/useUserStatus";
 import { ProfilePublicMetadata } from "./ProfilePublicMetadata";
-import { relayOrigin } from "../../features/communities/destination";
 import type { Navigation } from "../../features/navigation/controller";
 import { ProfileChannels } from "./ProfileChannels";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
@@ -58,27 +59,31 @@ import { RobotIcon, XIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentAvatar } from "../../features/agents/AgentAvatar";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
+import type { ConversationRow } from "../../features/agents/AgentConversations";
+import {
+  OpenTranscriptTab,
+  rowAddress,
+} from "../../features/agents/transcript-tab";
 import { useKnownAgentPubkeys } from "../../features/agents/use-known";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import type { PanelProps } from "../../features/panels/service";
 import {
   claimProfileTranscript,
-  claimTranscriptFocus,
   profileActivityViewKey,
   profileTranscriptInvocation,
   profileTranscriptRequest,
-  readerInputs,
   subscribeProfileTranscripts,
   profileAgentHint,
   profilePanelKey,
   profileTarget,
   type TranscriptInvocation,
+  transcriptTarget,
 } from "../../features/profiles/target";
 import { formatPublicKey } from "../../shared/identity/public-key";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import {
   useProfileGeneration,
+  useProfiles,
   useRelayConnection,
 } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -88,8 +93,6 @@ import { ProfileArchiveNotice } from "./ProfileArchiveNotice";
 import styles from "./Profiles.module.css";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import hero from "../../features/profiles/ProfileHero.module.css";
-import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
-import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { AgentDelete } from "../../features/agents/AgentManage";
 import { useAgent, useChannelChoices } from "../../features/agents/react";
 import type {
@@ -101,7 +104,6 @@ import type { CommunityReader } from "../../features/communities/service";
 import { agentSections } from "../../features/agents/tabs";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { useAgentSettingsHost } from "../agents/AgentSettingsHost";
-import { conversationOpener } from "../agents/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
@@ -109,40 +111,6 @@ import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 const PhotoButton = motion.create(SurfaceButton);
 const noSubscribe = () => () => {};
 const emptyAgentTypes = Object.freeze([]);
-/** This session's community, which targets opened from the panel stay in. */
-function panelCommunity(scope: string | undefined, viewer: string | undefined) {
-  if (!scope || !viewer || !scope.endsWith(`:${viewer}`)) return undefined;
-  try {
-    return {
-      viewer,
-      communityOrigin: relayOrigin(scope.slice(0, -(viewer.length + 1))),
-    };
-  } catch {
-    // This session has no usable navigation scope.
-    return undefined;
-  }
-}
-
-/** The conversation the profile was opened from. Agents keep a Solo chat or
- * a DM as one conversation, so a message's thread there is not its own. */
-function openedFrom(
-  session: RelaySession,
-  context: PanelProps["context"],
-  invocation?: TranscriptInvocation,
-): AgentViewProps["conversation"] {
-  if (!context) return undefined;
-  if (invocation?.channelId === context.channelId)
-    return { ...invocation, invocation: true };
-  const kind = session.channels
-    .list()
-    .channels.find((item) => item.id === context.channelId)?.channelType;
-  const whole = kind === "solo" || kind === "dm";
-  return {
-    channelId: context.channelId,
-    ...(context.rootId && !whole && { rootId: context.rootId }),
-  };
-}
-
 /** Optional Info composition for a panel specializing canonical person profiles. */
 export type PersonProfileInfoContent = {
   renderPersonInfo?: ((content: ReactNode) => ReactNode) | undefined;
@@ -188,34 +156,15 @@ export function ProfilePanel({
     invocation: TranscriptInvocation | undefined;
   }>();
   const [offered, setOffered] = useState(0);
-  // The latest opening's message, until its transcript has shown it.
-  const [focus, setFocus] = useState<{
-    opening: number;
-    events: readonly string[];
-    inputs: number;
-  }>();
+  const [shown, claimFocus] = useTranscriptFocus();
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new opening is claimed.
   useEffect(() => {
     const invocation = profileTranscriptInvocation(target);
     const claimed = claimProfileTranscript(target);
     if (claimed === undefined) return;
     setHeld({ opening: claimed, activityKey, contextPlace, invocation });
-    const events = claimTranscriptFocus(claimed);
-    // Claimed as it opens: presses and keys from here on are the reader's own.
-    setFocus(events && { opening: claimed, events, inputs: readerInputs() });
+    claimFocus(claimed);
   }, [asked, target]);
-  const shown = useMemo(
-    () =>
-      focus && {
-        events: focus.events,
-        inputs: focus.inputs,
-        done: () =>
-          setFocus((current) =>
-            current?.opening === focus.opening ? undefined : current,
-          ),
-      },
-    [focus],
-  );
   const pending = asked ?? held?.opening;
   const request =
     pending !== undefined && pending > offered ? pending : undefined;
@@ -231,7 +180,7 @@ export function ProfilePanel({
   );
   const pubkey = profilePanelKey(target) ?? activityKey;
   const owned = useAgent(agents, pubkey ?? "");
-  const pane = useContext(PanelPane);
+  const openConversation = useConversationOpener(connection, navigation);
   if (!pubkey) return <p>Unsupported profile.</p>;
   if (connection.status !== "ready")
     return <p>Connect to a community to view this profile.</p>;
@@ -242,13 +191,6 @@ export function ProfilePanel({
         ? held?.invocation
         : undefined;
   const conversation = openedFrom(connection.session, context, invocation);
-  // An agent's activity opens a turn's conversation in this community, as a
-  // link in this panel does: beside it when it sits in a pane.
-  const openConversation = conversationOpener(
-    navigation,
-    panelCommunity(connection.scope, connection.viewer),
-    (navigator, opening) => openFromPanel(navigator, opening, pane),
-  );
   const owner =
     agents &&
     owned &&
@@ -340,10 +282,15 @@ function OwnedAgentProfile({
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<string>();
   const pane = useContext(PanelPane);
-  // Follow the entry: the panel renders for its own changes, not its host's.
-  useSyncExternalStore(navigation?.subscribe ?? noSubscribe, () =>
-    JSON.stringify(navigation?.snapshot().entry),
-  );
+  // Follow the entry only while this panel is the addressed detail tab; inline
+  // sheets and closing navigations need no pre-unmount rerender.
+  useSyncExternalStore(navigation?.subscribe ?? noSubscribe, () => {
+    const entry = navigation?.snapshot().entry;
+    return entry?.target.kind === "conversation" &&
+      entry.target.detail?.target === target
+      ? `${entry.id}\0${JSON.stringify(entry.target)}`
+      : "";
+  });
   if (leaving && !unsaved.dirty) setLeaving(undefined);
   // A host that opens the link as a new tab keeps this one, so discarded
   // edits are reset here rather than by leaving.
@@ -369,80 +316,94 @@ function OwnedAgentProfile({
     if (!unsaved.saving) setLeaving(link);
     return false;
   };
+  // A listed session's transcript opens in its own tab, where there are any.
+  // It opens over an unsaved edit instead, which leaving could lose.
+  const openTranscriptTab = (row: ConversationRow) => {
+    const transcript = transcriptTarget(rowAddress(owned.agent.pubkey, row));
+    return (
+      showsTranscripts(agents, owned.agent, session.viewer) &&
+      !unsaved.dirty &&
+      !unsaved.saving &&
+      !!context?.canOpen(transcript) &&
+      !!go(transcript)
+    );
+  };
   return (
-    <AgentSaveState value={reportUnsaved}>
-      <AgentDetails
-        key={discards}
-        historyPresentation={
-          navigation &&
-          address?.kind === "conversation" &&
-          address.detail?.target === target
-            ? historyPresentation(
-                navigation,
-                profileHistoryRoute(target),
-                (selected) => ({
-                  ...address,
-                  detail: {
-                    ...address.detail,
-                    target: profileHistoryTarget(target, selected),
-                  },
-                }),
-                profileHistoryActive(target),
-              )
-            : undefined
-        }
-        agents={agents}
-        communities={communities}
-        agent={owned.agent}
-        type={owned.type}
-        types={types}
-        channels={channels}
-        memories={session.agentMemories}
-        memoryLinks={{ session, registry: linkRenderers, open: openLink }}
-        onRemoved={close}
-        initialActivity={initialActivity}
-        initialTranscript={initialTranscript}
-        close={close}
-        openConversation={openConversation}
-        openLink={context && openLink}
-        canOpenLink={context && ((link) => context.canOpen(link))}
-        conversation={conversation}
-        notice={(hidden) => (
-          <ProfileArchiveNotice
-            session={session}
-            pubkey={pubkey}
-            canOpen={context && ((link) => context.canOpen(link))}
-            open={openLink}
-            hidden={hidden}
-          />
-        )}
-        messageAction={(variant) => (
-          <AgentMessageButton
-            variant={variant}
-            pubkey={pubkey}
-            relay={relay}
-            navigator={navigation}
-            navigation={undefined}
-          />
-        )}
-        openSettings={
-          navigation &&
-          ((section) =>
-            void navigation.open({ version: 1, kind: "settings", section }))
-        }
-      />
-      {leaving && (
-        <DiscardChanges
-          description={`Your unsaved changes to ${owned.agent.name} will be lost.`}
-          onKeep={() => setLeaving(undefined)}
-          onDiscard={() => {
-            setLeaving(undefined);
-            setDiscards((count) => count + 1);
-            go(leaving);
-          }}
+    <OpenTranscriptTab value={openTranscriptTab}>
+      <AgentSaveState value={reportUnsaved}>
+        <AgentDetails
+          key={discards}
+          historyPresentation={
+            navigation &&
+            address?.kind === "conversation" &&
+            address.detail?.target === target
+              ? historyPresentation(
+                  navigation,
+                  profileHistoryRoute(target),
+                  (selected) => ({
+                    ...address,
+                    detail: {
+                      ...address.detail,
+                      target: profileHistoryTarget(target, selected),
+                    },
+                  }),
+                  profileHistoryActive(target),
+                )
+              : undefined
+          }
+          agents={agents}
+          communities={communities}
+          agent={owned.agent}
+          type={owned.type}
+          types={types}
+          channels={channels}
+          memories={session.agentMemories}
+          memoryLinks={{ session, registry: linkRenderers, open: openLink }}
+          onRemoved={close}
+          initialActivity={initialActivity}
+          initialTranscript={initialTranscript}
+          close={close}
+          openConversation={openConversation}
+          openLink={context && openLink}
+          canOpenLink={context && ((link) => context.canOpen(link))}
+          conversation={conversation}
+          notice={(hidden) => (
+            <ProfileArchiveNotice
+              session={session}
+              pubkey={pubkey}
+              canOpen={context && ((link) => context.canOpen(link))}
+              open={openLink}
+              hidden={hidden}
+            />
+          )}
+          messageAction={(variant) => (
+            <AgentMessageButton
+              variant={variant}
+              pubkey={pubkey}
+              relay={relay}
+              navigator={navigation}
+              navigation={undefined}
+            />
+          )}
+          openSettings={
+            navigation &&
+            ((section) =>
+              void navigation.open({ version: 1, kind: "settings", section }))
+          }
         />
-      )}
-    </AgentSaveState>
+        {leaving && (
+          <DiscardChanges
+            description={`Your unsaved changes to ${owned.agent.name} will be lost.`}
+            onKeep={() => setLeaving(undefined)}
+            onDiscard={() => {
+              setLeaving(undefined);
+              setDiscards((count) => count + 1);
+              go(leaving);
+            }}
+          />
+        )}
+      </AgentSaveState>
+    </OpenTranscriptTab>
   );
 }
 
@@ -480,24 +441,8 @@ function ProfileDetails({
   openConversation: AgentViewProps["openConversation"];
   close(): void;
 }) {
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, [pubkey]),
-    [session.profiles, pubkey],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, [pubkey], { ensure: false });
   const profile = profiles.get(pubkey);
-  const verificationDate = profile?.verified
-    ? new Date(profile.verified.verifiedAt * 1000)
-    : undefined;
-  const verificationIso =
-    verificationDate && Number.isFinite(verificationDate.getTime())
-      ? verificationDate.toISOString()
-      : undefined;
-
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -659,16 +604,27 @@ function ProfileDetails({
   const community = panelCommunity(scope, viewer);
   const communityOrigin = community?.communityOrigin;
   const npub = profileTarget(pubkey)?.slice(6) ?? pubkey;
-  const identityName = useChannelIdentityNames(session, context?.channelId);
-  const name = identityName(
-    pubkey,
-    profile?.name ??
-      (displayAgent ? "Unknown agent" : (formatPublicKey(pubkey) ?? pubkey)),
+  const keyRow = (
+    <ProfileCopyField
+      publicKey
+      label="Public key"
+      value={npub}
+      copyLabel="Copy npub"
+    >
+      <code className={`text-body-sm ${styles.keyValue}`} title={npub}>
+        {abbreviatedPublicKey(pubkey) ?? npub}
+      </code>
+    </ProfileCopyField>
   );
-  const otherName =
-    profile?.verified &&
-    (otherVerifiedName(verifiedLabel(profile.verified), profile.verified) ??
-      `@${profile.verified.username}`);
+  const identityName = useChannelIdentityNames(session, context?.channelId);
+  const name =
+    profile?.verified?.fullName ??
+    profile?.verified?.displayName ??
+    identityName(
+      pubkey,
+      profile?.name ??
+        (displayAgent ? "Unknown agent" : (formatPublicKey(pubkey) ?? pubkey)),
+    );
   // The portrait is 5rem (at most 240 device px), so the relay's 320 px
   // thumbnail already covers it and reuses the URL message rows have loaded.
   const picture = avatarMedia(profile?.picture, session.media) ?? null;
@@ -759,20 +715,15 @@ function ProfileDetails({
         : viewport;
     const host =
       scroller === dialog ? scroller : (scroller.parentElement ?? scroller);
-    // The viewer covers the sticky dialog header. Preserve its space so
-    // opening the photo does not resize the dialog or shift the scroll position.
-    const header =
-      scroller === dialog
-        ? dialog.querySelector<HTMLElement>(":scope > header")
-        : null;
-    const previousHeader = header && {
-      inert: header.inert,
-      visibility: header.style.visibility,
-    };
-    if (header) {
-      header.inert = true;
-      header.style.visibility = "hidden";
-    }
+    // The sheet owns both Move and Close outside the scrolling reader.
+    // Leave the header in layout but take it out of keyboard navigation.
+    const header = dialog?.querySelector<HTMLElement>(
+      dialog.hasAttribute("data-details-sheet-surface")
+        ? ":scope > div > header"
+        : ":scope > header",
+    );
+    const wasInert = header?.inert;
+    if (header) header.inert = true;
     setPhotoHost(host);
     const position = host.style.position;
     if (getComputedStyle(host).position === "static")
@@ -804,10 +755,7 @@ function ProfileDetails({
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", update);
-      if (header && previousHeader) {
-        header.inert = previousHeader.inert;
-        header.style.visibility = previousHeader.visibility;
-      }
+      if (header) header.inert = !!wasInert;
       host.style.position = position;
       scroller.style.overflowY = overflow;
       scroller.scrollTop = scrollTop;
@@ -947,39 +895,12 @@ function ProfileDetails({
               {displayAgent && <RobotIcon className={styles.agentIcon} />}
               {name}
             </h2>
-            {profile?.verified && (
-              <p
-                className={`${styles.verifiedName} text-body-sm text-secondary`}
-              >
-                <span>{otherName}</span>
-                {profile.verified.status === "checked" && (
-                  <CheckCircleIcon
-                    aria-hidden="true"
-                    className={styles.verificationIcon}
-                  />
-                )}
-              </p>
-            )}
-            {profile?.verified && (
-              <p className="text-body-sm text-secondary">
-                {profile.verified.status === "checked"
-                  ? `Name verified by ${profile.verified.issuerLabel}`
-                  : `Cached verification from ${profile.verified.issuerLabel}`}{" "}
-                {otherName !== `@${profile.verified.username}` &&
-                  `· @${profile.verified.username}`}
-              </p>
-            )}
             <ProfileArchiveNotice
               session={session}
               pubkey={pubkey}
               canOpen={context && ((link) => context.canOpen(link))}
               open={context && (context.push ?? context.open)}
             />
-            {presenceLabel && (
-              <span className="text-body-sm text-secondary">
-                {presenceLabel}
-              </span>
-            )}
             <ProfileHeaderTime session={session} pubkey={pubkey} />
           </div>
           {(canSetStatus || canMessage || canEdit) && (
@@ -1044,42 +965,30 @@ function ProfileDetails({
               ) : selected === "info" ? (
                 (displayAgent ? plainInfo : renderPersonInfo)(
                   <>
-                    {!displayAgent && (
-                      <ProfileInfoBento
-                        username={profile?.verified?.username}
-                        about={profile?.about}
-                        timeZone={profile?.tz}
-                      />
-                    )}
-                    {displayAgent && <ProfileTimeRows timeZone={profile?.tz} />}
-                    {profile?.verified && (
-                      <SettingsGroup>
-                        <PreferenceRow
-                          title={`Name verified by ${profile.verified.issuerLabel}`}
-                          subtitle={
-                            <>
-                              Last verified{" "}
-                              <time dateTime={verificationIso}>
-                                {verificationIso
-                                  ? verificationDate?.toLocaleString()
-                                  : `Unix time ${profile.verified.verifiedAt}`}
-                              </time>
-                              .{" "}
-                              {profile.verified.status === "cached"
-                                ? "Cached evidence; reconnect to check for updates. "
-                                : ""}
-                              This verifies the name and public key at that
-                              time, and does not confirm current account access
-                              or current issuer endorsement.
-                            </>
-                          }
-                        />
-                      </SettingsGroup>
-                    )}
-                    {displayAgent && profile?.about && (
-                      <SettingsGroup layout="form">
-                        <p className={styles.about}>{profile.about}</p>
-                      </SettingsGroup>
+                    <ProfileInfoBento
+                      ownerRow={
+                        knownAgent &&
+                        verifiedOwner && (
+                          <ProfileAgentIdentity
+                            key={verifiedOwner}
+                            session={session}
+                            owner={verifiedOwner}
+                            viewer={viewer}
+                            context={context}
+                          />
+                        )
+                      }
+                      publicKeyRow={keyRow}
+                      username={
+                        displayAgent ? undefined : profile?.verified?.username
+                      }
+                      about={profile?.about}
+                      timeZone={profile?.tz}
+                    />
+                    {!profile?.verified && !displayAgent && presenceLabel && (
+                      <p className="text-body-sm text-secondary">
+                        {presenceLabel}
+                      </p>
                     )}
                     {plugin && agents && plugin.agent.place !== "elsewhere" && (
                       <div>
@@ -1089,24 +998,6 @@ function ProfileDetails({
                           onRemoved={close}
                         />
                       </div>
-                    )}
-                    <ProfileCopyField
-                      label="Public key"
-                      value={npub}
-                      copyLabel="Copy npub"
-                    >
-                      <code className={styles.keyValue} title={npub}>
-                        {abbreviatedPublicKey(pubkey) ?? npub}
-                      </code>
-                    </ProfileCopyField>
-                    {knownAgent && verifiedOwner && (
-                      <ProfileAgentIdentity
-                        key={verifiedOwner}
-                        session={session}
-                        owner={verifiedOwner}
-                        viewer={viewer}
-                        context={context}
-                      />
                     )}
                     <ProfilePublicMetadata nip05={profile?.nip05} />
                     {status === "loading"

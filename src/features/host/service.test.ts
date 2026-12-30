@@ -558,6 +558,36 @@ it("kills a plugin's processes when the plugin unloads", async () => {
   });
 });
 
+it("does not invoke process kill after a process exits normally", async () => {
+  const root = new Context();
+  new HostService(root);
+  let host!: Host;
+  const fiber = root
+    .extend({ pluginOwner: { id: "example.plugin", revision: "abc" } })
+    .plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+  await fiber;
+  vi.mocked(invoke).mockResolvedValue(5);
+  const process = await host.spawn?.("agent");
+  const [, spawn] = vi.mocked(invoke).mock.calls[0] as [
+    string,
+    { onEvent: { onmessage(event: unknown): void } },
+  ];
+  vi.mocked(invoke).mockClear();
+  spawn.onEvent.onmessage({ type: "exit", code: 0 });
+  await expect(process?.exited).resolves.toBe(0);
+  await process?.kill();
+  await fiber.dispose();
+  expect(invoke).not.toHaveBeenCalledWith(
+    "plugin_host_process_kill",
+    expect.anything(),
+  );
+});
+
 it("kills a process that started as its plugin unloaded", async () => {
   const root = new Context();
   new HostService(root);
@@ -2799,6 +2829,33 @@ it("rejects a webhook gateway failure with its status and error code", async () 
   });
 });
 
+it("requests the joined community's providers and preserves an older gateway's 404", async () => {
+  const gateway = grantedGateway();
+  const result = {
+    providers: [
+      { id: "one", secret_required_on_create: true },
+      { id: "two", secret_required_on_create: false },
+    ],
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(result)
+    .mockRejectedValueOnce({ status: 404, code: null });
+  expect(await gateway.listProviders?.("wss://relay.example.com")).toEqual(
+    result,
+  );
+  expect(invoke).toHaveBeenCalledWith("webhook_gateway_list_providers", {
+    id: "example.plugin",
+    revision: "abc",
+    relay: "https://relay.example.com",
+  });
+  await expect(
+    gateway.listProviders?.("https://relay.example.com"),
+  ).rejects.toMatchObject({
+    status: 404,
+    code: null,
+  });
+});
+
 it("refuses a relay that isn't one of the user's communities before any native call", async () => {
   const gateway = gatewayContext(true, [
     "wss://relay.example.com",
@@ -2817,6 +2874,10 @@ it("refuses a relay that isn't one of the user's communities before any native c
       status: null,
       code: null,
       current: null,
+    });
+    await expect(gateway.listProviders?.(relay)).rejects.toMatchObject({
+      status: null,
+      code: null,
     });
     await expect(
       gateway.putIntegration(relay, "an-id", {}),

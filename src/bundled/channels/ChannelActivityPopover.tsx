@@ -29,7 +29,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import type { Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type {
@@ -45,11 +45,8 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { isSteppingConversation } from "./conversation-rows";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview, rowPreview } from "../inbox/InboxRow";
-import {
-  PreviewText,
-  withMentionedIds,
-} from "../../features/messages/PreviewText";
+import { RowPreviewText } from "../inbox/InboxRow";
+import { withMentionedIds } from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -65,7 +62,6 @@ const noMentions = { content: "", mentions: [] };
 function ActivityRow({
   item,
   noun,
-  previewId,
   session,
   agents,
   onOpen,
@@ -73,25 +69,15 @@ function ActivityRow({
 }: {
   item: ThreadActivityItem | MentionActivityItem;
   noun: "thread" | "mention";
-  /** A message whose body Activity must not show until its edits and
-   * deletions are checked. */
-  previewId?: string;
   session: RelaySession;
   agents: readonly string[];
   onOpen(): void;
   read(): Promise<unknown>;
 }) {
-  const selection = useMemo(
-    () =>
-      selectProfiles(session.profiles, [item.workflowOwnerId ?? item.authorId]),
-    [session.profiles, item.authorId, item.workflowOwnerId],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
   const displayId = item.workflowOwnerId ?? item.authorId;
+  const profiles = useProfiles(session.profiles, [displayId], {
+    ensure: false,
+  });
   const profile = profiles.get(displayId);
   const resolveName = useChannelIdentityNames(session, item.channelId);
   const resolved = resolveName(
@@ -99,12 +85,6 @@ function ActivityRow({
     profile?.name ?? displayId.slice(0, 10),
   );
   const name = item.workflowOwnerId ? workflowLabel(resolved) : resolved;
-  const feed = useSyncExternalStore(
-    session.inboxFeed.subscribe,
-    session.inboxFeed.snapshot,
-    session.inboxFeed.snapshot,
-  );
-  const incomplete = incompletePreview(feed, [previewId]);
   const descriptionId = useId();
   const isAgent =
     agents.includes(item.authorId) ||
@@ -164,14 +144,19 @@ function ActivityRow({
                 </span>
               </span>
               <span id={descriptionId} className={styles.activityItemPreview}>
-                {incomplete ?? (
-                  <PreviewText
-                    text={rowPreview(item.preview)}
-                    mentions={item.previewMentions ?? noMentions}
-                    session={session}
-                    channelId={item.channelId}
-                  />
-                )}
+                <RowPreviewText
+                  message={{
+                    messageId:
+                      "messageId" in item
+                        ? item.messageId
+                        : item.latestMessageId,
+                    channelId: item.channelId,
+                    authorId: item.authorId,
+                    content: item.preview,
+                  }}
+                  mentions={item.previewMentions ?? noMentions}
+                  session={session}
+                />
               </span>
             </span>
           }
@@ -795,7 +780,6 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
               key={mention.messageId}
               item={mention}
               noun="mention"
-              previewId={mention.messageId}
               session={session}
               agents={activeAgents}
               onOpen={() => {
@@ -835,14 +819,17 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
                 onOpenThread(item);
               }}
               read={() =>
-                session.unread.markThrough(
+                session.unread.markReadThrough([
                   {
-                    kind: "thread",
-                    channelId: item.channelId,
-                    rootId: item.rootId,
+                    target: {
+                      kind: "thread",
+                      channelId: item.channelId,
+                      rootId: item.rootId,
+                    },
+                    messageId: item.latestMessageId,
+                    wholeItem: true,
                   },
-                  item.latestMessageId,
-                )
+                ])
               }
             />
           ))}

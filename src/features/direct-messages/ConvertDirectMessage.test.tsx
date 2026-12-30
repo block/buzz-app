@@ -44,6 +44,8 @@ const key = new Uint8Array(32).fill(2);
 const relayKey = new Uint8Array(32).fill(3);
 const viewer = getPublicKey(key);
 const relayAuthor = getPublicKey(relayKey);
+const authorityKey = new Uint8Array(32).fill(4);
+const authority = getPublicKey(authorityKey);
 const others = ["a".repeat(64), "b".repeat(64)];
 const dispose: (() => void)[] = [];
 afterEach(() => {
@@ -58,7 +60,14 @@ function setup(
   {
     refuse = false,
     messages = true,
-  }: { refuse?: boolean | string; messages?: boolean } = {},
+    signedBy,
+  }: {
+    refuse?: boolean | string;
+    messages?: boolean;
+    /** The roster is signed by a membership authority, which the relay
+     * advertises ("held") or the session only names ("named"). */
+    signedBy?: "held" | "named";
+  } = {},
 ) {
   let type = "dm";
   let name = "Group DM (3)";
@@ -73,8 +82,12 @@ function setup(
   const record = (kind: number, tags: string[][]) =>
     finalizeEvent(
       { kind, tags: [["d", id], ...tags], content: "", created_at: 100 },
-      relayKey,
+      kind === 39002 && signedBy ? authorityKey : relayKey,
     );
+  // What discovery was handed, one entry per call, and whether it can still
+  // say which roster counts.
+  const discovery: RelayEvent[][] = [];
+  let settled = true;
   const read = vi.fn(
     async (
       filters: readonly { kinds?: readonly number[]; "#e"?: string[] }[],
@@ -94,7 +107,12 @@ function setup(
         record(39001, type === "dm" ? [] : [["p", viewer, "owner"]]),
         record(
           39002,
-          [viewer, ...others].map((member) => ["p", member]),
+          // An authority's roster carries each member's role.
+          [viewer, ...others].map((member) =>
+            signedBy && type !== "dm" && member === viewer
+              ? ["p", member, "", "owner"]
+              : ["p", member],
+          ),
         ),
       ];
     },
@@ -131,7 +149,22 @@ function setup(
     relayAuthor,
     directMessageConversion: supported,
     canAccess: () => true,
-    acceptDiscovery: () => {},
+    acceptDiscovery: (events) => discovery.push([...events]),
+    ...(signedBy ? { rosterAuthors: async () => [authority] } : {}),
+    ...(signedBy === "held"
+      ? {
+          held: () => ({
+            status: settled ? ("settled" as const) : ("transition" as const),
+            authors: [authority],
+            roster: settled
+              ? discovery
+                  .flat()
+                  .filter((event) => event.kind === 39002)
+                  .at(-1)
+              : undefined,
+          }),
+        }
+      : {}),
   });
   const owner = createRelaySession(null);
   dispose.push(details.dispose, owner.dispose);
@@ -159,6 +192,14 @@ function setup(
     stored,
     details: details.capability,
     list: changed,
+    discovery,
+    unsettle: () => {
+      settled = false;
+    },
+    convertedElsewhere: () => {
+      type = "stream";
+      name = "theirs";
+    },
   };
 }
 
@@ -445,6 +486,51 @@ it("checks, without converting twice, when the answer to a conversion was lost",
   expect(stored).toHaveLength(1);
   // Reported as the viewer's own conversion, not somebody else's.
   expect(converted).toHaveBeenCalledOnce();
+});
+
+it.each(["held", "named"] as const)(
+  "converts and recognises a conversion under a membership authority's roster (%s)",
+  async (signedBy) => {
+    const { details, discovery, convertedElsewhere } = setup(true, false, {
+      signedBy,
+    });
+    // A channel is never listed without its roles: every call that lists it
+    // carries its details, its admin list and the authority's roster.
+    const listings = () =>
+      discovery
+        .filter((events) =>
+          events.some(
+            (event) =>
+              event.kind === 39000 &&
+              event.tags.some(([tag, value]) => tag === "t" && value !== "dm"),
+          ),
+        )
+        .map((events) => events.map((event) => [event.kind, event.pubkey]));
+    const whole = [
+      [39000, relayAuthor],
+      [39002, authority],
+      [39001, relayAuthor],
+    ];
+    await details.convertDirectMessage?.(id, "launch");
+    expect(listings()).toEqual([expect.arrayContaining(whole)]);
+    discovery.length = 0;
+    convertedElsewhere();
+    await details.listConverted?.(id);
+    expect(listings()).toEqual([expect.arrayContaining(whole)]);
+    await expect(
+      details.convertDirectMessage?.(id, "launch"),
+    ).rejects.toBeInstanceOf(AlreadyConverted);
+  },
+);
+
+it("reports a conversion as unconfirmed, not done or refused, while membership is changing", async () => {
+  const { details, publish, unsettle } = setup(true, false, {
+    signedBy: "held",
+  });
+  publish.mockImplementationOnce(async () => unsettle());
+  const attempt = details.convertDirectMessage?.(id, "launch");
+  await expect(attempt).rejects.toThrow("may have gone through");
+  await expect(attempt).rejects.not.toBeInstanceOf(PublishRejected);
 });
 
 it("says it is already converted when a retry uses another name", async () => {

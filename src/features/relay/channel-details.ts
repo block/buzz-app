@@ -12,6 +12,7 @@ import {
 } from "./held-answer";
 import { PublishRejected } from "./outbox";
 import {
+  channelTypeTag,
   lifecycleChannelId,
   lifecycleRecord,
   lifecycleSettings,
@@ -303,10 +304,19 @@ export function createChannelDetails({
       controllers.delete(controller);
     }
   }
-  async function read(id: string, signal: AbortSignal) {
+  /** One fresh read of a channel's metadata, admin list and roster, with the
+   * roster decided as its membership authority has it. `apply` is handed what
+   * discovery must take to say which roster counts, and the whole response. */
+  async function decided(
+    id: string,
+    signal: AbortSignal,
+    apply: (
+      decisive: readonly RelayEvent[],
+      response: readonly RelayEvent[],
+    ) => void,
+  ) {
     if (!reader)
       throw new Error("Channel editing is unavailable on this connection.");
-    assertAccess(id);
     // One lookup: the read and its validation must name the same keys.
     const authors = rosterAuthors
       ? await rosterAuthors(id, signal)
@@ -319,21 +329,19 @@ export function createChannelDetails({
     assertAccess(id);
     if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
       throw new Error("Unexpected channel details response.");
-    const decided = decidedFrom(
+    return decidedFrom(
       held,
-      acceptDiscovery,
+      (decisive) => apply(decisive, events),
       id,
       authors,
       relayAuthor,
       events,
     );
-    return detailsSettings(
-      decided.events,
-      id,
-      viewer,
-      relayAuthor,
-      decided.signer,
-    );
+  }
+  async function read(id: string, signal: AbortSignal) {
+    assertAccess(id);
+    const state = await decided(id, signal, acceptDiscovery);
+    return detailsSettings(state.events, id, viewer, relayAuthor, state.signer);
   }
   async function confirm(
     id: string,
@@ -358,33 +366,40 @@ export function createChannelDetails({
    * anything else is asked: every path that learns of a conversion reads
    * through this. */
   async function current(id: string, signal: AbortSignal) {
-    if (!reader)
-      throw new Error("Channel editing is unavailable on this connection.");
-    const events = await reader.read(
-      [39000, 39001, 39002].map((kind) => ({
-        kinds: [kind],
-        consistency: "strong" as const,
-        authors: [relayAuthor],
-        "#d": [id],
-        limit: 1,
-      })),
-      { signal, fresh: true, priority: "foreground" },
-    );
-    signal.throwIfAborted();
-    assertAccess(id);
+    // Under a membership authority, discovery has to take the roster to say
+    // which one counts. A channel's roles go to it in that same call, so it
+    // is never listed without them; a DM's are left out.
+    let applied = false;
+    const state = await decided(id, signal, (decisive, response) => {
+      applied = true;
+      const admins = decisive.some(
+        (event) => event.kind === 39000 && channelTypeTag(event) === "dm",
+      )
+        ? undefined
+        : lifecycleRecord(response, 39001, id, relayAuthor);
+      acceptDiscovery(admins ? [...decisive, admins] : decisive);
+    });
     const { details, metadata } = detailsSettings(
-      events,
+      state.events,
       id,
       viewer,
       relayAuthor,
+      state.signer,
     );
-    const { channelType } = lifecycleSettings(events, id, viewer, relayAuthor);
-    if (channelType !== "dm")
+    const { channelType } = lifecycleSettings(
+      state.events,
+      id,
+      viewer,
+      relayAuthor,
+      state.signer,
+    );
+    if (channelType !== "dm" && !applied)
       acceptDiscovery([
         metadata,
-        ...[39001, 39002].flatMap(
-          (kind) => lifecycleRecord(events, kind, id, relayAuthor) ?? [],
-        ),
+        ...[
+          lifecycleRecord(state.events, 39001, id, relayAuthor),
+          lifecycleRecord(state.events, 39002, id, state.signer),
+        ].flatMap((record) => record ?? []),
       ]);
     return { details, channelType };
   }

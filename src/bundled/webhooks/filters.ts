@@ -1,7 +1,4 @@
-import {
-  parsePagerDutyFilter,
-  summarizePagerDutyFilter,
-} from "./pagerduty-filter";
+import { parsePagerDutyFilter } from "./pagerduty-filter";
 import { buildBlocked } from "./providers";
 
 export const FILTER_SERVICES = [
@@ -96,24 +93,8 @@ export function parseGitHubFilter(source: string) {
     source,
   )?.[1];
   if (!repo) return;
-  for (const [event, label] of GITHUB_EVENTS)
-    if (githubFilter(repo, event) === source) return { repo, event, label };
-}
-
-export function summarizeFilter(source: string) {
-  if (source === "true") return "All events";
-  const build = parseBuildFilter(source);
-  if (build) {
-    const label = RESULTS.find(([result]) => result === build.result)?.[1];
-    return [
-      label,
-      build.pipelines.join(", "),
-      build.branch || "Any branch",
-    ].join(" · ");
-  }
-  const github = parseGitHubFilter(source);
-  if (github) return `${github.label} · ${github.repo}`;
-  return summarizePagerDutyFilter(source);
+  for (const [event] of GITHUB_EVENTS)
+    if (githubFilter(repo, event) === source) return { repo, event };
 }
 
 // Describe the saved expression as well as the live draft. Only the exact
@@ -161,5 +142,5 @@ export function describeDelivery(source: string, channel: string) {
       : "";
     return `${posts} when ${incident}${services}${teams} ${when} in PagerDuty.`;
   }
-  return `${posts} when an event matches your advanced rule.`;
+  return `${posts} when an event matches an advanced rule.`;
 }

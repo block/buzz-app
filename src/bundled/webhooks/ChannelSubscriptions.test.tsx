@@ -191,6 +191,7 @@ async function setup({
       archiveListeners.add(listener);
       return () => archiveListeners.delete(listener);
     },
+    ensure: async () => {},
     async refresh() {
       archiveSnapshot = { status: "ready", archived };
       for (const listener of archiveListeners) listener();
@@ -402,7 +403,7 @@ it("subscribes an integration, edits its filter, unsubscribes and subscribes aga
   expect(readRemote).toHaveBeenCalledWith([
     expect.objectContaining({ artifact: "history" }),
   ]);
-  expect(shown(rows()[0])).toMatch(/PagerDuty prod.*Owned by you.*All events/);
+  expect(shown(rows()[0])).toMatch(/PagerDuty prod.*Owned by you.*every event/);
   click("Edit");
   expect(
     screen
@@ -709,15 +710,21 @@ it("offers the PagerDuty builder and reopens its saved expression", async () => 
   expect(combobox("Urgency").textContent).toBe("High");
 });
 
-it("checks for newly archived integrations when opening the picker", async () => {
+it("leaves newly archived integrations out of the picker and lets a manager only remove them", async () => {
   const { archiveOnRelay } = await setup();
   await prepare("GitHub repo (Owned by Rowan)");
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
   await saved();
   archiveOnRelay(PAGERDUTY);
+  archiveOnRelay(GITHUB);
   await openAdd();
   await screen.findByText(/All available integrations/);
   expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
+  click("Cancel");
+  expect(shown(rows()[0])).toMatch(/GitHub repo.*was deleted/);
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  await unsubscribe();
+  await waitFor(() => expect(rows()).toHaveLength(0));
 });
 
 it("hides the launcher and the subscriptions when the community advertises no webhook gateway", async () => {
@@ -750,7 +757,7 @@ it("shows subscriptions read-only to someone who can't manage the channel", asyn
   await subscribed(GITHUB, custom);
   await publish();
   expect(rows().map(shown)).toContainEqual(
-    expect.stringMatching(/PagerDuty prod.*All events/),
+    expect.stringMatching(/PagerDuty prod.*every event/),
   );
   fireEvent.click(screen.getByText("Advanced filter"));
   expect(screen.getByText(custom)).toBeTruthy();
@@ -823,7 +830,7 @@ it("pastes, deduplicates and edits several pipelines with a common branch and re
   click("Add to channel");
   await saved();
   expect(shown(rows()[0])).toMatch(
-    /Blocked builds.*checkout, billing, reports.*main/,
+    /checkout, billing, or reports is blocked on main/,
   );
   click("Edit");
   expect(combobox("When").textContent).toBe("Blocked builds");

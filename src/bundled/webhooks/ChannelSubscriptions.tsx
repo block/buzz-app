@@ -31,6 +31,7 @@ import {
   canonicalPublicKey,
 } from "../../shared/identity/public-key";
 import { draftFilter, FilterEditor, filterDraft } from "./FilterEditor";
+import { ErrorText, message } from "./fields";
 import { type GatewayHost, useGateway } from "./gateway";
 import { OwnerName } from "./IdentityName";
 import { IntegrationRow } from "./IntegrationRow";
@@ -42,7 +43,7 @@ import {
   providerHint,
   managedProvider,
 } from "./integrations";
-import { describeDelivery, summarizeFilter } from "./filters";
+import { describeDelivery } from "./filters";
 import {
   addMember,
   ensureSubscription,
@@ -107,6 +108,9 @@ type Channel = {
 type Directory = ReturnType<typeof useIntegrations> & {
   identity: ReturnType<typeof useIdentities>;
   subscriptions: Subscription[];
+  archiveState:
+    | ReturnType<NonNullable<Session["archives"]>["snapshot"]>
+    | undefined;
 };
 
 async function saveSubscription(
@@ -130,10 +134,9 @@ async function saveSubscription(
       expectedId,
     });
   } catch (reason) {
-    const message = reason instanceof Error ? reason.message : String(reason);
     if (added && reason instanceof SubscriptionUnconfirmed)
       throw new Error(
-        `${message} The integration stays in the channel's members in case the subscription went through; check this channel's integrations before removing it.`,
+        `${message(reason)} The integration stays in the channel's members in case the subscription went through; check this channel's integrations before removing it.`,
       );
     // Another manager may have subscribed the same agent meanwhile; its
     // membership then belongs to their subscription.
@@ -144,7 +147,7 @@ async function saveSubscription(
       await removeMember(session.memberAdministration, channelId, target).catch(
         () => {
           throw new Error(
-            `${message} Removing the integration from the channel also failed; remove it from the channel's members.`,
+            `${message(reason)} Removing the integration from the channel also failed; remove it from the channel's members.`,
           );
         },
       );
@@ -166,9 +169,6 @@ function IntegrationPicker({
 }: Directory & {
   session: Session;
   selected: string | undefined;
-  archiveState:
-    | ReturnType<NonNullable<Session["archives"]>["snapshot"]>
-    | undefined;
   disabled: boolean;
   onPick: (agent: string, name: string | undefined) => void;
 }) {
@@ -182,9 +182,9 @@ function IntegrationPicker({
   if (archiveError || (!integrations && error))
     return (
       <>
-        <p role="alert" className={styles.error}>
+        <ErrorText>
           {archiveError ? "Couldn't load archived integrations." : error}
-        </p>
+        </ErrorText>
         <div>
           <Button
             onClick={archiveError ? () => void archives?.refresh() : retry}
@@ -306,7 +306,7 @@ function SubscriptionDialog({
   onClose: () => void;
   onSuccess: (announcement: string) => void;
 }) {
-  const { integrations, subscriptions, identity } = directory;
+  const { integrations, subscriptions, identity, archiveState } = directory;
   const original = action.kind === "add" ? undefined : action.subscription;
   const adding = !original;
   const [picked, setPicked] = useState(original?.agent);
@@ -324,11 +324,6 @@ function SubscriptionDialog({
   const alert = useRef<HTMLParagraphElement>(null);
   const policy = useAddPolicy(session, adding ? picked : undefined);
   const members = session.memberAdministration;
-  const archives = adding ? session.archives : undefined;
-  const archiveState = useSyncExternalStore(
-    archives?.subscribe ?? unsubscribed,
-    archives?.snapshot ?? noList,
-  );
   const alreadyMember =
     !!picked && !!members.snapshot(channelId).authority.roles[picked];
   const blocked = !alreadyMember && policy === "nobody";
@@ -378,7 +373,7 @@ function SubscriptionDialog({
         );
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(message(reason));
       setBusy(false);
     }
   }
@@ -464,7 +459,6 @@ function SubscriptionDialog({
             {...directory}
             session={session}
             selected={picked}
-            archiveState={archiveState}
             disabled={busy}
             onPick={(agent, name) => {
               setPicked(agent);
@@ -550,18 +544,6 @@ function SubscriptionDialog({
   );
 }
 
-function RuleSummary({ filter }: { filter: string }) {
-  const summary = summarizeFilter(filter);
-  return summary ? (
-    <p className={styles.subscriptionSummary}>{summary}</p>
-  ) : (
-    <details className={styles.subscriptionSummary}>
-      <summary>Advanced filter</summary>
-      <code>{filter}</code>
-    </details>
-  );
-}
-
 function ChannelSubscriptions(channel: Channel) {
   const { session, channelId } = channel;
   const {
@@ -580,6 +562,12 @@ function ChannelSubscriptions(channel: Channel) {
     ...subscriptions.map((entry) => entry.agent),
     ...(directory.integrations ?? []).map((entry) => entry.owner),
   ]);
+  const { archives } = session;
+  const archiveState = useSyncExternalStore(
+    archives?.subscribe ?? unsubscribed,
+    archives?.snapshot ?? noList,
+  );
+  useEffect(() => void archives?.ensure(), [archives]);
   const [action, setAction] = useState<Action>();
   const [announcement, setAnnouncement] = useState("");
   const members = session.memberAdministration;
@@ -605,7 +593,8 @@ function ChannelSubscriptions(channel: Channel) {
     .map((subscription) => {
       const integration = byAgent.get(subscription.agent);
       const source = identity(subscription.agent, integration?.name, true);
-      return { subscription, integration, source };
+      const deleted = archiveState?.archived.includes(subscription.agent);
+      return { subscription, integration, source, deleted };
     })
     .sort(
       (a, b) =>
@@ -646,18 +635,14 @@ function ChannelSubscriptions(channel: Channel) {
           )
         }
       />
-      {syncError && (
-        <p role="alert" className={styles.error}>
-          {syncError}
-        </p>
-      )}
+      <ErrorText>{syncError}</ErrorText>
       {status === "loading" && !rows.length ? (
         <LoadingRegion pending label="Loading integrations…">
           {null}
         </LoadingRegion>
       ) : rows.length ? (
         <ul className={styles.subscriptions} aria-label="Channel subscriptions">
-          {rows.map(({ subscription, integration, source }) => (
+          {rows.map(({ subscription, integration, source, deleted }) => (
             <li key={subscription.agent} className={styles.subscription}>
               <IntegrationRow
                 source={source}
@@ -669,13 +654,15 @@ function ChannelSubscriptions(channel: Channel) {
               />
               {manager && (
                 <div className={styles.subscriptionActions}>
-                  <Button
-                    size="sm"
-                    disabled={!canManage}
-                    onClick={() => setAction({ kind: "edit", subscription })}
-                  >
-                    Edit
-                  </Button>
+                  {!deleted && (
+                    <Button
+                      size="sm"
+                      disabled={!canManage}
+                      onClick={() => setAction({ kind: "edit", subscription })}
+                    >
+                      Edit
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -686,7 +673,17 @@ function ChannelSubscriptions(channel: Channel) {
                   </Button>
                 </div>
               )}
-              <RuleSummary filter={subscription.filter} />
+              <div className={styles.subscriptionSummary}>
+                {deleted
+                  ? "This integration was deleted and no longer posts."
+                  : describeDelivery(subscription.filter, channel.channelName)}
+                {!deleted && filterDraft(subscription.filter).advanced && (
+                  <details>
+                    <summary>Advanced filter</summary>
+                    <code>{subscription.filter}</code>
+                  </details>
+                )}
+              </div>
             </li>
           ))}
         </ul>
@@ -713,7 +710,7 @@ function ChannelSubscriptions(channel: Channel) {
       {action && (
         <SubscriptionDialog
           {...channel}
-          directory={{ ...directory, subscriptions, identity }}
+          directory={{ ...directory, subscriptions, identity, archiveState }}
           action={action}
           canManage={canManage}
           readOnly={readOnly}

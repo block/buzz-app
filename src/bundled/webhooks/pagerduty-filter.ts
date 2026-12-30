@@ -108,25 +108,3 @@ export const names = (text: string) => [
       .filter(Boolean),
   ),
 ];
-
-export function summarizePagerDutyFilter(source: string) {
-  const filter = parsePagerDutyFilter(source);
-  if (!filter) return undefined;
-  const parts = [
-    PAGERDUTY_EVENTS.find(([value]) => value === filter.events)?.[1],
-    ...(filter.urgency
-      ? [filter.urgency === "high" ? "High urgency" : "Low urgency"]
-      : []),
-    ...(filter.services.length
-      ? [
-          `${filter.services.length} ${filter.services.length === 1 ? "service" : "services"}`,
-        ]
-      : []),
-    ...(filter.teams.length
-      ? [
-          `${filter.teams.length} ${filter.teams.length === 1 ? "team" : "teams"}`,
-        ]
-      : []),
-  ];
-  return parts.join(" · ");
-}

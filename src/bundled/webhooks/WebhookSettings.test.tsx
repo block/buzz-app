@@ -987,7 +987,7 @@ it("refuses to overwrite a secret changed elsewhere after registration", async (
   });
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "This webhook changed somewhere else after it was created. The secret wasn't saved, so that change isn't overwritten.",
+    "This integration changed somewhere else after it was created. The secret wasn't saved, so that change isn't overwritten.",
   );
   expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(1);
   expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
@@ -1124,7 +1124,10 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
       within(channels)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["#incidentsAdvanced", "#opsAll incident events"]),
+    ).toEqual([
+      expect.stringMatching(/#incidents.*advanced/),
+      expect.stringMatching(/#ops.*incident/),
+    ]),
   );
   expect(session.readRemote).toHaveBeenCalledWith([
     {
@@ -1251,7 +1254,7 @@ it("archives the source agent, removes the gateway row and retains the relay pro
   session.archives.request.mockRejectedValueOnce(
     new Error("Archive unavailable"),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Archive unavailable",
   );
@@ -1263,7 +1266,7 @@ it("archives the source agent, removes the gateway row and retains the relay pro
     await deleteOnGateway(relay, id);
     throw new Error("Gateway unavailable");
   });
-  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Gateway unavailable",
   );
@@ -1274,7 +1277,7 @@ it("archives the source agent, removes the gateway row and retains the relay pro
   webhookGateway.deleteIntegration.mockRejectedValueOnce(
     Object.assign(new Error("Not found"), { status: 404, code: "not_found" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   await screen.findByRole("heading", {
     name: "0 integrations",
   });
@@ -1322,11 +1325,8 @@ it("lists other people's integrations read-only after yours and hides deleted an
   const detail = screen.getByRole("region", { name: "Integration detail" });
   within(detail).getByRole("heading", { name: "Deploys" });
   within(detail).getByText(/Rowan/);
-  expect(
-    within(detail).getByText(
-      "The webhook admin can view the webhook URL, edit settings and delete the webhook.",
-    ),
-  ).toBeTruthy();
+  // In a narrow window the details open below the list.
+  expect(document.activeElement).toBe(detail);
   expect(
     within(detail).queryByRole("textbox", { name: "Webhook URL" }),
   ).toBeNull();
@@ -1342,7 +1342,7 @@ it("lists other people's integrations read-only after yours and hides deleted an
     within(channels)
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["#opsAll incident events"]);
+  ).toEqual([expect.stringMatching(/#ops.*incident/)]);
 });
 
 const READ_ERRORS: Record<Read, string> = {
@@ -1572,7 +1572,7 @@ it("forgets unfinished setup when the integration is deleted", async () => {
     await screen.findByRole("button", { name: "Delete integration" }),
   );
   expect(Object.values(localStorage)).toEqual(["connect"]);
-  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   await waitFor(() => expect(localStorage.length).toBe(0));
 });
 
@@ -1802,7 +1802,7 @@ it("asks for a fresh save after a concurrent secret update", async () => {
   });
   fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
   expect((await detail.findByRole("alert")).textContent).toContain(
-    "This webhook changed elsewhere.",
+    "This integration changed elsewhere.",
   );
   expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(2);
 
@@ -2002,8 +2002,9 @@ it("keeps the first verified post and automatically removes only its test subscr
     channelCreation: { available: true, create: createChannel },
     channelLifecycle: { available: true, run: deleteChannel },
   });
+  let rooms = [room];
   Object.assign(session.channels, {
-    list: () => ({ status: "ready", channels: [room] }),
+    list: () => ({ status: "ready", rosterAsOf: 1, channels: rooms }),
     window: () => view,
     ensure: () => {},
     subscribeWindow: (_id: string, notify: () => void) => {
@@ -2116,6 +2117,23 @@ it("keeps the first verified post and automatically removes only its test subscr
   await screen.findByRole("alertdialog");
   await click("Cancel");
   expect(webhookGateway.deleteIntegration).not.toHaveBeenCalled();
+
+  // A test channel that expired while Buzz was closed doesn't block another.
+  await click("Test again");
+  await screen.findByText(/Waiting for the first post/);
+  expect(createChannel).toHaveBeenCalledTimes(2);
+  cleanup();
+  rooms = [];
+  revisions.length = 0;
+  const stopExpired = restart();
+  reopen();
+  await screen.findByText(/expired or was deleted/);
+  expect(localStorage.length).toBe(0);
+  rooms = [room];
+  await click("Create test channel");
+  await screen.findByText(/Waiting for the first post/);
+  expect(createChannel).toHaveBeenCalledTimes(3);
+  stopExpired();
 });
 
 it("deletes the registration without archiving a shared source", async () => {
@@ -2129,7 +2147,7 @@ it("deletes the registration without archiving a shared source", async () => {
   const button = await screen.findByRole("button", { name: "Delete" });
   expect(listedRows()).toEqual(["Central serviceManaged by you"]);
   fireEvent.click(button);
-  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   await waitFor(() =>
     expect(webhookGateway.deleteIntegration).toHaveBeenCalledTimes(1),
   );

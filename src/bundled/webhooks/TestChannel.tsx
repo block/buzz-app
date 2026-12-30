@@ -9,6 +9,8 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import type { GatewayIntegration } from "./gateway";
 import { Card } from "./Cards";
+import { ErrorText, message } from "./fields";
+import { useAddPolicy } from "./integrations";
 import { isIntegrationSource, messageCard } from "./message-data";
 import {
   addMember,
@@ -19,10 +21,9 @@ import {
 } from "./subscriptions";
 import styles from "./Webhooks.module.css";
 
-type Props = { session: RelaySession; agent: string; provider: string };
 const DAY = 86400;
 
-export function canTestInPlace(session: RelaySession) {
+function canTestInPlace(session: RelaySession) {
   return (
     session.channelCreation?.available &&
     session.channelLifecycle?.available &&
@@ -39,6 +40,14 @@ type TestState = {
   error: string;
   post?: ChannelMessage;
   readFailed: boolean;
+};
+type SavedTest = Pick<TestState, "phase" | "name"> & { channel: string };
+const FRESH: TestState = {
+  name: "",
+  phase: "setup",
+  busy: false,
+  error: "",
+  readFailed: false,
 };
 
 // Only the channel ID returned by creation belongs to the test. Never
@@ -73,9 +82,7 @@ export function hasPendingTests(relay: string, viewer: string) {
   return false;
 }
 
-function readTest(
-  key: string,
-): (Pick<TestState, "phase" | "name"> & { channel: string }) | undefined {
+function readTest(key: string): SavedTest | undefined {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return;
@@ -90,29 +97,19 @@ function readTest(
         phase === "closing" ||
         phase === "deleting")
     )
-      return {
-        channel,
-        name,
-        phase,
-      };
+      return { channel, name, phase };
   } catch {
     // Invalid or inaccessible storage cannot identify a test channel.
   }
 }
 
 function createTest(session: RelaySession, agent: string, key: string) {
-  let state: TestState = {
-    name: "",
-    phase: "setup",
-    readFailed: false,
-    busy: false,
-    error: "",
-  };
+  let state = FRESH;
   // Save the returned ID before adding the sender. Never store posts or credentials.
   function checkpoint() {
     const { channel, name, phase } = state;
     try {
-      if (phase === "ended") localStorage.removeItem(key);
+      if (!channel || phase === "ended") localStorage.removeItem(key);
       else localStorage.setItem(key, JSON.stringify({ channel, name, phase }));
       return true;
     } catch {
@@ -164,10 +161,7 @@ function createTest(session: RelaySession, agent: string, key: string) {
     check();
   }
 
-  function resume(
-    saved: NonNullable<ReturnType<typeof readTest>>,
-    onVerified: () => void,
-  ) {
+  function resume(saved: SavedTest, onVerified: () => void) {
     if (state.channel || state.busy || session.lifetimeSignal.aborted) return;
     update({ ...saved, phase: "recovering", busy: true });
     const { channels, lifetimeSignal } = session;
@@ -179,17 +173,22 @@ function createTest(session: RelaySession, agent: string, key: string) {
         room?.cached ||
         room?.metadataCached ||
         room?.metadataPending ||
-        (!room && list.coverage === "partial")
+        // Only a complete roster read proves the channel is gone.
+        (!room && (list.coverage === "partial" || !list.rosterAsOf))
       )
         return;
       stop();
+      if (!room || room.archived) {
+        state = FRESH;
+        checkpoint();
+        update({ error: "The last test channel expired or was deleted." });
+        return;
+      }
       if (
-        !room ||
         room.name !== saved.name ||
         room.visibility !== "private" ||
         room.viewerRole !== "owner" ||
         room.ttlSeconds !== DAY ||
-        room.archived ||
         !room.members?.includes(session.viewer ?? "") ||
         room.members.some(
           (member) => member !== session.viewer && member !== agent,
@@ -217,8 +216,13 @@ function createTest(session: RelaySession, agent: string, key: string) {
   }
 
   async function run(action: "subscribe" | "cleanup", onVerified?: () => void) {
-    const { busy, phase, channel } = state;
-    if (busy || phase === "ended") return;
+    if (state.busy) return;
+    if (state.phase === "ended") {
+      // An unconfirmed channel keeps its record, so never start over it.
+      if (action === "cleanup" || state.error) return;
+      state = FRESH;
+    }
+    const { phase, channel } = state;
     const signal = session.lifetimeSignal;
     const name =
       state.name || `webhook-test-${crypto.randomUUID().slice(0, 8)}`;
@@ -283,9 +287,7 @@ function createTest(session: RelaySession, agent: string, key: string) {
       update({ phase: "watching" });
       checkpoint();
     } catch (reason) {
-      update({
-        error: reason instanceof Error ? reason.message : String(reason),
-      });
+      update({ error: message(reason) });
     } finally {
       update({ busy: false });
       if (state.phase === "watching" && state.channel && !signal.aborted)
@@ -334,23 +336,28 @@ export function resumeChannelTests(
   }
 }
 
+/** The integration's test, or nothing when Buzz can't run one for it. Pass no
+ * agent unless the viewer manages it and channels choose its events. */
 export function useChannelTest(
   session: RelaySession,
   relay: string,
   agent: string | undefined,
-  integrationId: string | undefined,
+  integrationId: string,
 ) {
+  const policy = useAddPolicy(session, agent);
   const store =
-    agent && integrationId
-      ? testStore(session, agent, testKey(session, relay, integrationId, agent))
-      : undefined;
+    agent &&
+    testStore(session, agent, testKey(session, relay, integrationId, agent));
   const state = useSyncExternalStore<TestState | undefined>(
-    store?.subscribe ?? noop,
-    store?.snapshot ?? idle,
+    store ? store.subscribe : noop,
+    store ? store.snapshot : idle,
   );
-  return store && state
-    ? { ...store, ...state, verified: !!state.post }
-    : undefined;
+  if (
+    store &&
+    state &&
+    (state.channel || (canTestInPlace(session) && policy !== "nobody"))
+  )
+    return { ...store, ...state };
 }
 
 function Waiting({
@@ -358,17 +365,15 @@ function Waiting({
   channel,
   provider,
   readFailed,
-}: Pick<Props, "session" | "provider"> & {
+}: {
+  session: RelaySession;
+  provider: string;
   channel: string;
   readFailed: boolean;
 }) {
   return (
     <>
-      {readFailed && (
-        <p role="alert" className={styles.error}>
-          Couldn’t check this channel
-        </p>
-      )}
+      <ErrorText>{readFailed && "Couldn’t check this channel"}</ErrorText>
       <div className="flex items-start gap-2">
         {!readFailed && (
           <span role="status" className="shrink-0">
@@ -411,7 +416,10 @@ export function TestChannel({
   provider,
   test,
   onVerified,
-}: Props & {
+}: {
+  session: RelaySession;
+  agent: string;
+  provider: string;
   test: NonNullable<ReturnType<typeof useChannelTest>>;
   onVerified?: () => void;
 }) {
@@ -450,7 +458,7 @@ export function TestChannel({
               disabled={busy}
               onClick={() => void run("subscribe", onVerified)}
             >
-              {error ? "Retry setup" : "Create test channel"}
+              {channel ? "Retry setup" : "Create test channel"}
             </Button>
           </div>
         </>
@@ -488,16 +496,23 @@ export function TestChannel({
         </p>
       )}
       {phase === "ended" && !error && (
-        <p role="status" className={styles.notice}>
-          Buzz removed the subscription and deleted the test channel. The
-          integration is still active.
-        </p>
+        <>
+          <p role="status" className={styles.notice}>
+            Buzz removed the subscription and deleted the test channel. The
+            integration is still active.
+          </p>
+          <div className={styles.buttons}>
+            <Button
+              size="sm"
+              variant="subtle"
+              onClick={() => void run("subscribe", onVerified)}
+            >
+              Test again
+            </Button>
+          </div>
+        </>
       )}
-      {error && (
-        <p role="alert" className={styles.error}>
-          {error}
-        </p>
-      )}
+      <ErrorText>{error}</ErrorText>
       {error && (phase === "closing" || phase === "deleting") && (
         <div className={styles.buttons}>
           <Button variant="outline" onClick={() => void run("cleanup")}>

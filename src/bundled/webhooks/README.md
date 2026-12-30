@@ -46,7 +46,7 @@ For Buildkite, enter pipeline names or paste pipeline or build links. Press Ente
 
 For GitHub, enter the owner/repository and choose an event. For PagerDuty, choose events, services, teams and urgency. **All events** skips filters. **Advanced** opens a CEL expression. A saved custom expression reopens in Advanced.
 
-Check the delivery summary and choose **Add to channel**. This adds the sender as a member. The relay checks its invitation policy. To change the updates, choose **Edit** on the integration’s row, adjust the fields and choose **Save changes**. **Remove** removes the sender and deletes the subscription. Existing messages stay.
+Check the delivery summary and choose **Add to channel**. This adds the sender as a member. The relay checks its invitation policy. To change the updates, choose **Edit** on the integration’s row, adjust the fields and choose **Save changes**. **Remove** removes the sender and deletes the subscription. Existing messages stay. A deleted integration’s row says it no longer posts and only offers **Remove**.
 
 ## Creating a webhook
 
@@ -60,9 +60,9 @@ Eligible channels can subscribe to all events, so limit them at the service.
 
 ## Testing and cleanup
 
-For any integration with channel subscriptions, choose **Create test channel** in **Verify**. Buzz checks that the new channel is private and set to archive after a day of inactivity, adds the sender and subscribes to all its events. Trigger a real event at the provider. The first post signed by that sender completes Verify. If your sign-in lacks channel controls, add the sender to a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
+For any integration with channel subscriptions, choose **Create test channel** in **Verify** or on the integration’s page. Buzz checks that the new channel is private and set to archive after a day of inactivity, adds the sender and subscribes to all its events. Trigger a real event at the provider. The first post signed by that sender completes Verify. If your sign-in lacks channel controls, add the sender to a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
 
-Keep Buzz open during the test. Before subscribing, Buzz saves the test channel ID, generated name and phase on this device. After a restart, Buzz checks the signed-in account’s integrations and the private channel’s identity, ownership and roster before resuming. A successful deletion clears the saved test. When the first post arrives, Buzz displays it, removes the sender and subscription, and deletes the temporary channel. You can also choose **End test and delete channel** while waiting. If cleanup fails, use **Retry cleanup**. The integration stays active. To stop deliveries everywhere, disable the webhook at the service and confirm **Delete webhook** in Buzz. This only archives the sender if you own it and archiving is available.
+Keep Buzz open during the test. Before subscribing, Buzz saves the test channel ID, generated name and phase on this device. After a restart, Buzz checks the signed-in account’s integrations and the private channel’s identity, ownership and roster before resuming. A successful deletion clears the saved test, and so does finding that the channel was archived or deleted. When the first post arrives, Buzz displays it, removes the sender and subscription, and deletes the temporary channel. You can also choose **End test and delete channel** while waiting. If cleanup fails, use **Retry cleanup**. The integration stays active. To stop deliveries everywhere, disable the webhook at the service and confirm **Delete integration** in Buzz. This only archives the sender if you own it and archiving is available.
 
 ## Provider setup
 

@@ -281,9 +281,6 @@
 .row[aria-current] {
   background: var(--affordance-selected);
 }
-.rowName {
-  font-weight: var(--font-weight-semibold);
-}
 .integration {
   display: flex;
   min-inline-size: 0;
@@ -498,10 +495,6 @@ summary.sectionTitle {
   padding: 0;
   list-style: none;
 }
-.channels li {
-  display: grid;
-  gap: var(--space-half);
-}
 
 .pair {
   display: grid;
@@ -599,8 +592,7 @@ summary.sectionTitle {
   padding-inline-start: var(--space-5);
 }
 
-.instructions strong,
-.callout strong {
+.instructions strong {
   font-weight: var(--type-weight-medium);
 }
 
@@ -687,14 +679,7 @@ summary.sectionTitle {
 
 .notice {
   @apply text-body-sm;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
   color: var(--text-success);
-}
-
-.notice svg {
-  flex: none;
 }
 
 .settings .form {

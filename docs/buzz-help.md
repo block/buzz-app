@@ -1244,7 +1244,8 @@ filters. **Advanced** lets you write a custom rule.
 
 Check the summary, then choose **Add to channel**. This adds the sender as a
 member. Choose **Edit** on its row to adjust the filters and **Save changes**.
-**Remove** stops new posts and removes the sender. Existing messages stay.
+**Remove** stops new posts and removes the sender. Existing messages stay. If
+an integration was deleted, its row says so and only offers **Remove**.
 
 ### Connect a service
 
@@ -1270,22 +1271,24 @@ Reopen an integration to edit expressions, choose
 
 ### Verify delivery
 
-With channel subscriptions, choose **Create test channel** in **Verify**,
-even for a connection you plan to keep. A temporary private channel receives
+With channel subscriptions, choose **Create test channel** in **Verify** or
+later on the integration’s page, such as after changing its secret. A temporary private channel receives
 all events from this sender. Trigger an event at the service and watch for
-its post in setup. For Buildkite, finish a build. If the button is unavailable,
+its post there. For Buildkite, finish a build. If the button is unavailable,
 add the integration to a private channel yourself. If the provider chooses
 the destination, send the event to a private channel the sender has joined.
 
 Keep Buzz open. If Buzz restarts, it checks for unfinished tests on this
 device when you reconnect to the same account and community. Events can still
-arrive in the test channel while Buzz is closed.
+arrive in the test channel while Buzz is closed. If the channel has expired,
+create another one.
 
-After the first post, Buzz shows it in Verify, removes the
+After the first post, Buzz shows it, removes the
 sender and subscription, and deletes the test channel. You can also choose
 **End test and delete channel** while waiting. Use **Retry cleanup** if a
 step fails. The integration stays active. To stop deliveries to every channel,
-disable the webhook at the service and confirm **Delete webhook** in Buzz.
+disable the webhook at the service and confirm **Delete integration** in
+Buzz.
 
 ## Troubleshooting
 

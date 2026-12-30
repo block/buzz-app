@@ -2151,13 +2151,28 @@ it("keeps the first verified post and automatically removes only its test subscr
   expect(createChannel).toHaveBeenCalledTimes(3);
   stopExpired();
 
-  // A saved test is forgotten once its integration is gone.
+  // Without settings the routing is unknown: keep a running test, offer no new
+  // one. A saved test is forgotten once its integration is gone.
   cleanup();
-  expect(localStorage.length).toBe(1);
+  const { settings: _, ...unknown } = must(registrations[0]);
+  registrations[0] = unknown;
+  const stopUnknown = restart();
+  reopen();
+  await screen.findByRole("button", { name: "End test and delete channel" });
+  stopUnknown();
+  cleanup();
   registrations.length = 0;
   const stopDeleted = restart();
   await waitFor(() => expect(localStorage.length).toBe(0));
   stopDeleted();
+  registrations.push(unknown);
+  const stopFresh = restart();
+  reopen();
+  await detailPane();
+  expect(
+    screen.queryByRole("button", { name: "Create test channel" }),
+  ).toBeNull();
+  stopFresh();
 });
 
 it("deletes the registration without archiving a shared source", async () => {

@@ -1146,12 +1146,14 @@ function IntegrationDetail({
   );
   const settings = integrationSettings(integration.settings);
   const callerSelects = settings?.mode === "caller_selects_channel";
-  const channelTest = useChannelTest(
+  const test = useChannelTest(
     session,
     relay,
     owned && !callerSelects ? integration.agent : undefined,
     integration.id,
   );
+  // Without settings the routing is unknown, so only show a test already begun.
+  const channelTest = settings || test?.channel ? test : undefined;
   const { subscriptions, error } = useSubscribedChannels(
     session,
     integration.agent,

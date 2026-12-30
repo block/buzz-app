@@ -102,7 +102,7 @@ export function Backups() {
           title="Create a backup"
           subtitle="The relay stops while the backup is copied, so nothing writes. On Helm, the first command returns once the backup Job finishes; run the second either way to start the relay."
         />
-        <Commands commands={CREATE} />
+        <Commands action="Create" commands={CREATE} />
       </SettingsGroup>
       <div className="flex items-center gap-2">
         <p className="flex-1 text-body-sm text-secondary">
@@ -399,7 +399,9 @@ function Details({ backup }: { backup: BackupDto }) {
                 backup's, so the safest choice is the Buzz version that made it
                 ({backup.buzzVersion}). If the relay uses a read replica, remove
                 READ_DATABASE_URL before you restore. Set it back only for a
-                caught-up replica of the restored database.
+                caught-up replica of the restored database. Set search to
+                Postgres before you restore, including any live flag that
+                overrides it.
               </p>
               <p className="text-body-sm text-secondary">
                 On Compose, the command verifies the backup, asks before
@@ -407,19 +409,17 @@ function Details({ backup }: { backup: BackupDto }) {
                 then restores and starts the relay.
               </p>
               <p className="text-body-sm text-secondary">
-                On Helm, first set search to Postgres, including any live flag
-                that overrides it, and provide an empty database and bucket. The
-                first upgrade stops the relay and returns once the restore Job
-                finishes. Run the second only if the Job succeeded: it brings
-                the relay back. If the Job failed, read its log first. If it
-                refused because the database or bucket isn't empty, don't clear
-                them: point the restore at new, empty ones. Only if the log
-                shows the restore had started writing, keep the relay stopped
-                and empty them. Then delete the Job and run the first command
-                again.
+                On Helm, provide an empty database and bucket. The first upgrade
+                stops the relay and returns once the restore Job finishes. Run
+                the second only if the Job succeeded: it brings the relay back.
+                If the Job failed, read its log first. If it refused because the
+                database or bucket isn't empty, don't clear them: point the
+                restore at new, empty ones. Only if the log shows the restore
+                had started writing, keep the relay stopped and empty them. Then
+                delete the Job and run the first command again.
               </p>
             </div>
-            <Commands commands={restore(id)} />
+            <Commands action="Restore" commands={restore(id)} />
           </div>
         )}
       </Loaded>
@@ -428,20 +428,35 @@ function Details({ backup }: { backup: BackupDto }) {
 }
 
 function Commands({
+  action,
   commands,
 }: {
+  action: string;
   commands: { label: string; command: string }[];
 }) {
   return (
     <div className="flex flex-col gap-2 py-3">
       {commands.map(({ label, command }) => (
-        <Command key={label} label={label} command={command} />
+        <Command
+          key={label}
+          name={`${action} ${label}`}
+          label={label}
+          command={command}
+        />
       ))}
     </div>
   );
 }
 
-function Command({ label, command }: { label: string; command: string }) {
+function Command({
+  name,
+  label,
+  command,
+}: {
+  name: string;
+  label: string;
+  command: string;
+}) {
   const { copied, failed, copy, status } = useCopyFeedback({
     reportsRefusal: true,
   });
@@ -449,14 +464,14 @@ function Command({ label, command }: { label: string; command: string }) {
     <div className="flex items-center gap-2">
       <span className="w-20 shrink-0 text-caption text-secondary">{label}</span>
       <Input
-        aria-label={`${label} command`}
+        aria-label={`${name} command`}
         value={command}
         readOnly
         onFocus={(event) => event.currentTarget.select()}
       />
       <Button
         variant="subtle"
-        aria-label={`Copy ${label} command`}
+        aria-label={`Copy ${name} command`}
         onClick={() => void copy(() => writeClipboardText(command))}
       >
         <CopyLabel label="Copy" copied={copied} failed={failed} />

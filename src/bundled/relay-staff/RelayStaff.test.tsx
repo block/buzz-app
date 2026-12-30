@@ -4126,9 +4126,12 @@ it("Backups is for operators and shows each backup with the create commands", as
   expect(await screen.findByText("not verified")).toBeInTheDocument();
   expect(screen.getByText("2.0 KB")).toBeInTheDocument();
   expect(screen.getByText("17.2")).toBeInTheDocument();
-  expect(screen.getByLabelText("Compose command")).toHaveValue(
+  expect(screen.getByLabelText("Create Compose command")).toHaveValue(
     "./run.sh backup",
   );
+  expect(
+    screen.getByRole("button", { name: "Copy Create Helm command" }),
+  ).toBeInTheDocument();
 });
 
 it("Backups explains a relay without a backup folder instead of an empty list", async () => {
@@ -4275,9 +4278,16 @@ it("a backup's details show its manifest, findings and restore commands", async 
   expect(await screen.findByText("BUZZ_RELAY_KEY")).toBeInTheDocument();
   expect(screen.getByText("repo a has no pointer")).toBeInTheDocument();
   expect(screen.getByText(/only the first 1 findings/)).toBeInTheDocument();
-  expect(screen.getAllByLabelText("Compose command")[1]).toHaveValue(
+  expect(screen.getByLabelText("Restore Compose command")).toHaveValue(
     "./run.sh restore 20261229T224500Z",
   );
+  expect(
+    screen.getByRole("button", { name: "Copy Restore Compose command" }),
+  ).toBeInTheDocument();
+  // Search must be on Postgres for Compose too, so it is in the shared text.
+  expect(
+    screen.getByText(/Set search to Postgres\s+before you restore/).textContent,
+  ).toMatch(/^If verify failed/);
   expect(
     screen.getByText(/Buzz version that\s+made it \(1.2.3\)/),
   ).toBeInTheDocument();

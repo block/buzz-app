@@ -14,6 +14,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { provideNavigation } from "../features/navigation/service";
 import { NotificationsService } from "../features/notifications/service";
 import { DEFAULT_SOUND } from "../features/notifications/sound";
+import { bindCloseToTray } from "../features/notifications/close-to-tray";
 import { NotificationSettings } from "./NotificationSettings";
 import { playNotificationSound } from "../features/notifications/sound";
 import { PluginRuntime } from "../plugins/runtime";
@@ -635,3 +636,60 @@ it("restores a saved sound name this build lacks with alerts on and the default 
     screen.getByRole("switch", { name: "Messages from your agents" }),
   ).toBeChecked();
 });
+
+it.each(["save", "host"])(
+  "says when the choice to keep running fails at the %s, and tries again",
+  async (failing) => {
+    let broken = false;
+    const { setItem } = Storage.prototype;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      ...item
+    ) {
+      if (broken && failing === "save") throw new Error("disk full");
+      setItem.apply(this, item);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let applied: boolean | undefined;
+    const ctx = new Context();
+    contexts.push(ctx);
+    const runtime = new PluginRuntime(ctx, async () => ({ apply() {} }));
+    ctx.effect(() => () => runtime.dispose());
+    ctx.effect(() =>
+      bindCloseToTray(async (enabled) => {
+        if (broken && failing === "host") throw new Error("no tray");
+        applied = enabled;
+      }),
+    );
+    const service = new NotificationsService(
+      ctx,
+      provideNavigation(ctx).navigation,
+      {
+        label: "Desktop",
+        permission: async () => "granted",
+        requestPermission: async () => "granted",
+        show: async () => {},
+        dispose() {},
+      },
+    );
+    render(<NotificationSettings notifications={service} closeToTray />, {
+      wrapper: ToastProvider,
+    });
+    const user = userEvent.setup();
+    const retry = { name: /retry window closing/i };
+    expect(screen.queryByRole("button", retry)).not.toBeInTheDocument();
+
+    broken = true;
+    const toggle = screen.getByRole("switch", { name: /keep buzz running/i });
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+    const button = await screen.findByRole("button", retry);
+    broken = false;
+    await user.click(button);
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", retry)).not.toBeInTheDocument(),
+    );
+    expect(applied).toBe(false);
+    expect(localStorage.getItem("buzz-close-to-tray.v1")).toBe("off");
+  },
+);

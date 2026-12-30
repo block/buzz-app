@@ -1,4 +1,5 @@
 //! Dock and banner permissions share one macOS UserNotifications settings source.
+//! On Windows and Linux the unread indicator is a dot on the tray icon (tray.rs).
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -47,10 +48,17 @@ pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
     return window
         .set_badge_label(badge_label(unread, label)?)
         .map_err(|e| e.to_string());
-    #[cfg(not(target_os = "macos"))]
+    // The tray icon has no room for a count: any unread is one dot.
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use tauri::Manager;
+        let _ = label;
+        crate::tray::unread(window.app_handle(), unread)
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = (unread, label);
-        Err("Dock badges are only available on macOS".into())
+        Err("Unread indicators need the Dock or a tray icon".into())
     }
 }
 

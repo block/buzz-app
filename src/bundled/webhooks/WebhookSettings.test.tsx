@@ -1725,27 +1725,80 @@ it("forgets unfinished setup when the integration is deleted", async () => {
   expect(webhookGateway.listProviders).toHaveBeenCalledTimes(2);
 });
 
-it("resumes setup without asking again for a secret sent at registration", async () => {
-  const registrations: GatewayIntegration[] = [];
-  const { unmount, reopen, webhookGateway } = await setup({ registrations });
-  await ready();
-  await choose("Provider", "GitHub");
-  fireEvent.change(secretField(), { target: { value: "chosen-secret" } });
-  create();
-  await screen.findByRole("button", { name: "Continue to verification" });
-  registrations[0] = {
-    ...must(registrations[0]),
-    settings: { revision: 1, config: savedConfig },
-  };
-  unmount();
-  reopen();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Continue to verification" }),
-  );
-  await screen.findByRole("heading", { name: "Check the first delivery" });
-  expect(webhookGateway.putIntegrationSecret).not.toHaveBeenCalled();
-  expect(webhookGateway.listProviders).toHaveBeenCalledTimes(1);
-});
+const setupKey = JSON.stringify([
+  "buzz.webhooks.setup",
+  RELAY,
+  VIEWER,
+  CREATED,
+]);
+const savedSettings = { revision: 1, config: savedConfig };
+async function expectConnectStep(asksForSecret: boolean) {
+  await screen.findByRole("textbox", { name: "Webhook URL" });
+  expect(!!screen.queryByLabelText("Signing secret")).toBe(asksForSecret);
+  expect(
+    !!screen.queryByRole("button", { name: "Continue to verification" }),
+  ).toBe(!asksForSecret);
+}
+
+// Versions without discovery always store "connect", and still read it.
+it.each([
+  ["github", false],
+  ["buildkite", true],
+  ["pagerduty", true],
+])(
+  "resumes %s setup saved by a version without discovery",
+  async (provider, asksForSecret) => {
+    localStorage.setItem(setupKey, "connect");
+    const { webhookGateway } = await setup({
+      creating: false,
+      registrations: [
+        { ...registration(CREATED, AGENT, provider), settings: savedSettings },
+      ],
+    });
+    await expectConnectStep(asksForSecret);
+    expect(webhookGateway.listProviders).not.toHaveBeenCalled();
+    if (asksForSecret) return;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to verification" }),
+    );
+    await screen.findByRole("heading", { name: "Check the first delivery" });
+    expect(webhookGateway.putIntegrationSecret).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["GitHub", true, "connect"],
+  ["GitHub", false, "connect-secret"],
+  ["Custom", true, "connect-signed"],
+  ["Custom", false, "connect"],
+])(
+  "resumes %s setup by the policy it was created with (secret required: %s)",
+  async (name, required, step) => {
+    const registrations: GatewayIntegration[] = [];
+    const { unmount, reopen, webhookGateway } = await setup({
+      registrations,
+      listProviders: async () => ({
+        providers: [
+          {
+            id: name === "GitHub" ? "github" : "internal",
+            secret_required_on_create: required,
+          },
+        ],
+      }),
+    });
+    await ready();
+    if (required)
+      fireEvent.change(secretField(), { target: { value: "chosen-secret" } });
+    create();
+    await expectConnectStep(!required);
+    expect(localStorage.getItem(setupKey)).toBe(step);
+    registrations[0] = { ...must(registrations[0]), settings: savedSettings };
+    unmount();
+    reopen();
+    await expectConnectStep(!required);
+    expect(webhookGateway.listProviders).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("resumes Buildkite setup after reload and forgets it when finished", async () => {
   const registrations: GatewayIntegration[] = [];

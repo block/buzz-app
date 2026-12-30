@@ -75,6 +75,7 @@ import {
   type CreationProvider,
   DEFAULT_EXPRESSIONS,
   isVendor,
+  legacySecretRequired,
   providerFor,
   providersForCreation,
   type WebhookProvider,
@@ -487,12 +488,27 @@ function WebhookUrl({
   );
 }
 
-// `connect-signed` means the secret went with the registration, so resuming
-// doesn't ask for it again.
-type SetupStep = "connect" | "connect-signed" | "verify";
+// `connect` keeps the meaning it has in versions without discovery: whether the
+// secret is already saved follows the provider's legacy policy. The other two
+// record a gateway policy that differs from it.
+const SETUP_STEPS = [
+  "connect",
+  "connect-signed",
+  "connect-secret",
+  "verify",
+] as const;
+type SetupStep = (typeof SETUP_STEPS)[number];
 
-function connectStep({ secretRequired }: CreationProvider): SetupStep {
-  return secretRequired ? "connect-signed" : "connect";
+function connectStep({ id, secretRequired }: CreationProvider): SetupStep {
+  if (secretRequired === legacySecretRequired(id)) return "connect";
+  return secretRequired ? "connect-signed" : "connect-secret";
+}
+
+function needsSecret(step: SetupStep, providerId: string) {
+  return (
+    step === "connect-secret" ||
+    (step === "connect" && !legacySecretRequired(providerId))
+  );
 }
 
 // Only the step lives on this device. Read the URL and settings from the gateway.
@@ -504,8 +520,7 @@ function readSetup(relay: string, viewer: string | undefined, id: string) {
   if (!viewer) return;
   try {
     const step = localStorage.getItem(setupKey(relay, viewer, id));
-    if (step === "connect" || step === "connect-signed" || step === "verify")
-      return step;
+    return SETUP_STEPS.find((known) => known === step);
   } catch {
     // Storage may be disabled.
   }
@@ -661,7 +676,7 @@ function Setup({
             <WebhookUrl url={registered.url} copyText={copyText} />
             <ProviderGuide provider={provider} />
           </section>
-          {initialStep === "connect" ? (
+          {needsSecret(initialStep, provider.id) ? (
             <Secret
               gateway={gateway}
               relay={relay}

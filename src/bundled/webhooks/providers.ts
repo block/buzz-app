@@ -232,6 +232,12 @@ const legacyPolicies = new Map([
   ["internal", false],
 ]);
 
+/** Whether versions without discovery send this provider's secret when they
+ * register it. Buildkite's was always saved afterwards. */
+export function legacySecretRequired(id: string) {
+  return legacyPolicies.get(id) ?? false;
+}
+
 /** Keep labels, presets and order local. Existing integrations always use
  * the full catalog, even if the gateway no longer offers their provider. */
 export function providersForCreation(

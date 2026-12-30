@@ -321,23 +321,25 @@ export const apply: PluginModule["apply"] = (ctx) => {
       const listed = await Promise.allSettled(
         providers
           .filter(
-            // Set up in goose, or available with a key it requires: one given
-            // only by the environment. A keyless available one may be a
-            // local server nobody runs.
+            // Set up in goose, or available with a secret key goose finds
+            // set, in the environment or its own store. A keyless available
+            // one may be a local server nobody runs.
             (provider) =>
               provider.saved ||
-              (provider.configured &&
-                provider.keys.some(
-                  (key) => key.required && key.default === null,
-                )),
+              (provider.configured && provider.keys.some((key) => key.secret)),
           )
-          .map(async (provider) =>
-            (await setup.models(provider.id)).map((model) => ({
+          .map(async (provider) => {
+            if (!provider.saved) {
+              const set = await setup.saved(provider.id);
+              if (!provider.keys.some((key) => key.secret && set.has(key.name)))
+                return [];
+            }
+            return (await setup.models(provider.id)).map((model) => ({
               provider: provider.id,
               id: model.id,
               label: model.label,
-            })),
-          ),
+            }));
+          }),
       );
       for (const result of listed)
         if (result.status === "rejected")

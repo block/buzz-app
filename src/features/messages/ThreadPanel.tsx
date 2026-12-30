@@ -559,9 +559,12 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           revision: 0,
         };
       const prior = current.current;
-      // The click paints the panel first; mounting the moved rows follows it.
+      // The click paints the panel first; mounting the moved rows follows it,
+      // and so does the move's route, which would otherwise mount them at once.
       const show = (next: Opening | undefined) =>
-        moved ? startTransition(() => setOpening(next)) : setOpening(next);
+        moved || prior?.awaitsRoute
+          ? startTransition(() => setOpening(next))
+          : setOpening(next);
       if (moved) show(prior);
       if (
         prior &&

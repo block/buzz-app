@@ -275,7 +275,7 @@ const invalidEvent = () =>
 
 const MAX_OFFLOAD_EVENT_BYTES = 2 * 1024 * 1024;
 
-function utf8ByteLength(value: string): number {
+export function utf8ByteLength(value: string): number {
   let bytes = 0;
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -342,7 +342,7 @@ function isWellFormedString(value: string): boolean {
   return true;
 }
 
-function hasWellFormedStrings(event: Event): boolean {
+export function hasWellFormedStrings(event: Event): boolean {
   if (!isWellFormedString(event.content)) return false;
   for (const tag of event.tags) {
     for (const item of tag) {

@@ -343,15 +343,24 @@ export function liveContinuous(
       (allowed ? allowed.has(id) : channels.includes(id)),
   );
 }
+export type TelemetryItem = Readonly<{
+  event: VerifiedEvent;
+  generation: number;
+  stale: boolean;
+}>;
+export type ObserverBatchItem = Readonly<{
+  frame: ObserverFrame;
+  stale?: boolean;
+}>;
 export type LiveCallbacks = {
   /** Legacy/missing provenance reconciles quietly; it is never implicitly fresh. */
   receive(events: readonly VerifiedEvent[], provenance?: LiveProvenance): void;
-  /** Host-only encrypted telemetry route; never ordinary history reconciliation. */
-  /** `stale` marks a frame dated before the route started, inside the skew
-   * allowance: only an answer to a stop may be read from it. */
-  telemetry?(event: VerifiedEvent, generation: number, stale?: boolean): void;
-  /** Decoded host DTO on the browser transport. */
-  observer?(frame: ObserverFrame, generation: number, stale?: boolean): void;
+  /** Host-only encrypted telemetry route; never ordinary history reconciliation.
+   * Each item's `stale` marks a frame dated before the route started, inside
+   * the skew allowance: only an answer to a stop may be read from it. */
+  telemetry?(items: readonly TelemetryItem[]): void;
+  /** Decoded host observer frames; a lone frame arrives as a batch of one. */
+  observer?(items: readonly ObserverBatchItem[], generation: number): void;
   /** A live NIP-AO control frame addressed to one of `controlAgents`, still
    * encrypted to it; the agent's custodian decodes and checks it. */
   control?(event: VerifiedEvent): void;
@@ -1952,12 +1961,26 @@ export function subscribeRelayTraffic(
             let eventsToDeliver: VerifiedEvent[] = [];
             let provenance: LiveProvenance | undefined;
             let previousKey: string | undefined;
+            let pendingTelemetry: TelemetryItem[] = [];
             const flush = () => {
               if (eventsToDeliver.length)
                 callbacks.receive(eventsToDeliver, provenance);
               eventsToDeliver = [];
               provenance = undefined;
               previousKey = undefined;
+            };
+            const flushTelemetry = () => {
+              if (!pendingTelemetry.length) return;
+              const items = pendingTelemetry;
+              pendingTelemetry = [];
+              callbacks.telemetry?.(items);
+            };
+            const collectTelemetry = (
+              event: VerifiedEvent,
+              generation: number,
+              stale: boolean,
+            ) => {
+              pendingTelemetry.push({ event, generation, stale });
             };
             const coalesceKey = (
               wire: string,
@@ -1994,6 +2017,11 @@ export function subscribeRelayTraffic(
               const checked = events.get(data);
               const wire = typeof data[1] === "string" ? data[1] : "";
               const route = wire ? wires.get(wire) : undefined;
+              const isObserverEvent =
+                data[0] === "EVENT" &&
+                checked !== undefined &&
+                !syncWires.has(wire) &&
+                route?.id === "observer";
               const coalesce =
                 data[0] === "EVENT" &&
                 checked !== undefined &&
@@ -2003,21 +2031,26 @@ export function subscribeRelayTraffic(
                 route.id !== "presence" &&
                 route.id !== "observer" &&
                 route.id !== "control";
-              if (!coalesce) {
+              if (isObserverEvent) {
                 flush();
-              } else if (eventsToDeliver.length) {
-                const { ids, channelId, replaying } = eventTarget(
-                  route,
-                  checked,
-                );
-                const nextKey = coalesceKey(
-                  wire,
-                  checked.kind,
-                  replaying ? "replay" : "live",
-                  channelId,
-                  channelId ? undefined : ids.length ? ids : undefined,
-                );
-                if (nextKey !== previousKey) flush();
+              } else {
+                flushTelemetry();
+                if (!coalesce) {
+                  flush();
+                } else if (eventsToDeliver.length) {
+                  const { ids, channelId, replaying } = eventTarget(
+                    route,
+                    checked,
+                  );
+                  const nextKey = coalesceKey(
+                    wire,
+                    checked.kind,
+                    replaying ? "replay" : "live",
+                    channelId,
+                    channelId ? undefined : ids.length ? ids : undefined,
+                  );
+                  if (nextKey !== previousKey) flush();
+                }
               }
               if (!valid()) return;
               receive(
@@ -2026,10 +2059,13 @@ export function subscribeRelayTraffic(
                 coalesce
                   ? (event, source) => collect(wire, event, source)
                   : deliver,
+                collectTelemetry,
               );
             }
             if (!valid()) return;
             flush();
+            if (!valid()) return;
+            flushTelemetry();
             if (!valid()) return;
             for (const frame of batch) {
               // A callback may have cleared the queue; there is then nothing to drop.
@@ -2271,8 +2307,13 @@ export function subscribeRelayTraffic(
     }
     function receive(
       data: unknown[],
-      checked?: RelayEvent,
-      deliverEvent = deliver,
+      checked: RelayEvent | undefined,
+      deliverEvent: typeof deliver,
+      deliverTelemetry: (
+        event: VerifiedEvent,
+        generation: number,
+        stale: boolean,
+      ) => void,
     ) {
       if (!valid()) return;
       const sync =
@@ -2409,7 +2450,7 @@ export function subscribeRelayTraffic(
             incoming.kind === OBSERVER_KIND &&
             incoming.created_at >= route.since - OBSERVER_SKEW_SECS
           )
-            callbacks.telemetry?.(
+            deliverTelemetry(
               incoming,
               observer,
               incoming.created_at < route.since,

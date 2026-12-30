@@ -44,6 +44,7 @@ import {
   createEventVerifier,
   eventDto,
   eventPayloadBytes,
+  hasWellFormedStrings,
   type FullEventVerifier,
   type RelayEvent,
   type SignatureVerifier,
@@ -99,7 +100,11 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
-import { OBSERVER_KIND, observerFrame } from "../agents/observer";
+import {
+  OBSERVER_KIND,
+  observerFrame,
+  type ObserverFrame,
+} from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
   acceptPublish,
@@ -110,7 +115,7 @@ import {
   type Signer,
 } from "./transport";
 import { sidebarHost } from "./native-sidebar";
-import { liveReplayLag } from "./live";
+import { liveReplayLag, type TelemetryItem } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
@@ -544,6 +549,8 @@ export function nativeRelaySigner(community: string): Signer {
 
 const MAX_NATIVE_VERIFY_CLAIMS = 4096;
 const MAX_NATIVE_VERIFY_BYTES = 2 * 1024 * 1024;
+const MAX_NATIVE_OBSERVER_BATCH = 64;
+const MAX_NATIVE_OBSERVER_BYTES = 2 * 1024 * 1024;
 
 function signatureClaimBytes(claim: {
   id: string;
@@ -1087,64 +1094,124 @@ export async function connectNativeTransport(
       let observerEpoch = 0;
       let listening = false;
       let observerDelivery = Promise.resolve();
+      let queuedObserver: TelemetryItem[] = [];
+      let flushScheduled = false;
+      const observerActive = (epoch: number, generation: number) =>
+        active &&
+        listening &&
+        observerEpoch === epoch &&
+        observerGeneration === generation;
+      const resetObserver = () => {
+        observerEpoch++;
+        queuedObserver = [];
+        observerDelivery = Promise.resolve();
+      };
+      const queueChunk = (
+        chunk: readonly TelemetryItem[],
+        epoch: number,
+        generation: number,
+      ) => {
+        const decoded = invoke<unknown>("relay_agent_observer_batch", {
+          community: origin,
+          events: chunk.map((item) => item.event),
+        }).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        );
+        observerDelivery = observerDelivery.then(async () => {
+          const result = await decoded;
+          if (!result.ok || !Array.isArray(result.value)) return;
+          if (!observerActive(epoch, generation)) return;
+          const ready: { frame: ObserverFrame; stale: boolean }[] = [];
+          const limit = Math.min(chunk.length, result.value.length);
+          for (let index = 0; index < limit; index++) {
+            const raw = result.value[index];
+            const item = chunk[index];
+            if (raw == null || !item) continue;
+            try {
+              ready.push({
+                frame: observerFrame(raw),
+                stale: item.stale,
+              });
+            } catch {
+              /* Invalid encrypted telemetry is not chat traffic. */
+            }
+          }
+          if (!ready.length) return;
+          try {
+            callbacks.observer?.(ready, generation);
+          } catch {
+            /* A subscriber error must not stop later observer delivery. */
+          }
+        });
+      };
+      const flushObserverQueue = () => {
+        flushScheduled = false;
+        if (!listening || !queuedObserver.length) {
+          queuedObserver = [];
+          return;
+        }
+        const admitted = queuedObserver;
+        queuedObserver = [];
+        const generation = observerGeneration as number;
+        const epoch = observerEpoch;
+        let chunk: TelemetryItem[] = [];
+        let chunkBytes = 0;
+        for (const item of admitted) {
+          if (item.generation !== generation) continue;
+          const bytes = eventPayloadBytes(item.event);
+          // Skip events that Rust serde_json or batch size limits cannot accept
+          // so one malformed frame cannot fail valid sibling telemetry.
+          if (
+            bytes > MAX_NATIVE_OBSERVER_BYTES ||
+            !hasWellFormedStrings(item.event)
+          )
+            continue;
+          if (
+            chunk.length >= MAX_NATIVE_OBSERVER_BATCH ||
+            (chunk.length > 0 && chunkBytes + bytes > MAX_NATIVE_OBSERVER_BYTES)
+          ) {
+            queueChunk(chunk, epoch, generation);
+            chunk = [];
+            chunkBytes = 0;
+          }
+          chunk.push(item);
+          chunkBytes += bytes;
+        }
+        if (chunk.length) queueChunk(chunk, epoch, generation);
+      };
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) {
-            observerEpoch++;
-            observerDelivery = Promise.resolve();
-          }
+          if (listening && !next) resetObserver();
           listening = next;
           callbacks.state(snapshot);
         },
-        telemetry(event, generation, stale) {
-          if (generation !== observerGeneration || !listening) return;
-          const epoch = observerEpoch;
-          const decoded = invoke("relay_agent_observer", {
-            community: origin,
-            event,
-          }).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          );
-          observerDelivery = observerDelivery.then(async () => {
-            const result = await decoded;
-            if (!result.ok) return;
-            if (
-              active &&
-              listening &&
-              observerEpoch === epoch &&
-              observerGeneration === generation
-            ) {
-              try {
-                callbacks.observer?.(
-                  observerFrame(result.value),
-                  generation,
-                  stale,
-                );
-              } catch {
-                /* Invalid encrypted telemetry is not chat traffic. */
-              }
-            }
-          });
+        telemetry(items) {
+          if (!listening) return;
+          for (const item of items) {
+            if (item.generation === observerGeneration)
+              queuedObserver.push(item);
+          }
+          if (!queuedObserver.length || flushScheduled) return;
+          flushScheduled = true;
+          queueMicrotask(flushObserverQueue);
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
       return {
         ...traffic,
         observe(generation) {
-          observerEpoch++;
           observerGeneration = generation;
-          observerDelivery = Promise.resolve();
+          resetObserver();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
-          observerEpoch++;
-          observerDelivery = Promise.resolve();
+          resetObserver();
           traffic.dispose();
         },
       };

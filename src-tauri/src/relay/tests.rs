@@ -923,8 +923,8 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "agent": public}),
         ),
         (
-            "relay_agent_observer",
-            serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
+            "relay_agent_observer_batch",
+            serde_json::json!({"community": "https://relay.test", "events": []}),
         ),
         (
             "relay_agent_control",

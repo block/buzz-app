@@ -8,7 +8,7 @@ use crate::federated_identity::{
 use crate::identity::{EventTemplate, IdentityHost};
 pub(crate) use agent::{
     relay_agent_control, relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
-    relay_agent_observer, relay_agent_resolve,
+    relay_agent_observer_batch, relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::ARTIFACT_MAX_EVENT_BYTES;
@@ -643,7 +643,10 @@ fn verify_call_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     })
 }
 
-fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> Vec<bool> {
+pub(crate) fn parallel_map<T: Sync, R: Send, F: Fn(&T) -> R + Sync>(
+    items: &[T],
+    work: F,
+) -> Vec<R> {
     let len = items.len();
     if len == 0 {
         return Vec::new();
@@ -653,57 +656,59 @@ fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> 
         .unwrap_or(1);
     let max_helpers = cores.saturating_sub(1).min(MAX_VERIFY_WORKERS);
     if len < PARALLEL_VERIFY_MIN || max_helpers == 0 {
-        return items.iter().map(&check).collect();
+        return items.iter().map(&work).collect();
     }
     let workers = (max_helpers + 1).min(len.div_ceil(PARALLEL_VERIFY_MIN / 2));
     if workers <= 1 {
-        return items.iter().map(&check).collect();
+        return items.iter().map(&work).collect();
     }
     let chunk_size = len.div_ceil(workers);
-    let results: Vec<std::sync::atomic::AtomicBool> = (0..len)
-        .map(|_| std::sync::atomic::AtomicBool::new(false))
-        .collect();
-    let results_ref = results.as_slice();
-    let mut inline_ranges = Vec::new();
+    let mut inline_chunks: Vec<(usize, &[T])> = Vec::new();
     let mut start = 0usize;
+    let mut outputs: Vec<(usize, Vec<R>)> = Vec::new();
     std::thread::scope(|scope| {
+        let mut handles = Vec::new();
         while start < len {
             let end = (start + chunk_size).min(len);
-            let range = (start, end);
+            let chunk = &items[start..end];
+            let offset = start;
             start = end;
-            if inline_ranges.is_empty() {
-                inline_ranges.push(range);
+            if inline_chunks.is_empty() {
+                inline_chunks.push((offset, chunk));
                 continue;
             }
             let Some(slot) = VerifyHelperSlot::try_acquire(max_helpers) else {
-                inline_ranges.push(range);
+                inline_chunks.push((offset, chunk));
                 continue;
             };
-            let check = &check;
-            let spawned = std::thread::Builder::new()
+            let work = &work;
+            match std::thread::Builder::new()
                 .name("relay-verify".into())
                 .spawn_scoped(scope, move || {
                     let _slot = slot;
-                    for index in range.0..range.1 {
-                        results_ref[index]
-                            .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
-                    }
-                });
-            if spawned.is_err() {
-                inline_ranges.push(range);
+                    chunk.iter().map(work).collect::<Vec<R>>()
+                }) {
+                Ok(handle) => handles.push((offset, handle)),
+                Err(_) => inline_chunks.push((offset, chunk)),
             }
         }
-        for (chunk_start, chunk_end) in inline_ranges {
-            for index in chunk_start..chunk_end {
-                results_ref[index]
-                    .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
-            }
+        for (offset, chunk) in inline_chunks {
+            outputs.push((offset, chunk.iter().map(&work).collect()));
+        }
+        for (offset, handle) in handles {
+            outputs.push((offset, handle.join().expect("relay-verify helper panicked")));
         }
     });
+    outputs.sort_by_key(|(offset, _)| *offset);
+    let mut results = Vec::with_capacity(len);
+    for (_, chunk) in outputs {
+        results.extend(chunk);
+    }
     results
-        .into_iter()
-        .map(std::sync::atomic::AtomicBool::into_inner)
-        .collect()
+}
+
+fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> Vec<bool> {
+    parallel_map(items, check)
 }
 
 fn signature_claims_bytes(claims: &[SignatureClaim]) -> usize {
@@ -782,7 +787,7 @@ pub(crate) struct EventClaim {
     sig: String,
 }
 
-struct HashWriter(Sha256);
+pub(crate) struct HashWriter(pub(crate) Sha256);
 
 impl std::io::Write for HashWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -1118,7 +1123,27 @@ pub(crate) async fn relay_verify_events(events: Vec<EventClaim>) -> Result<Vec<b
         .map_err(|_| "Event verification could not complete")?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
-        verify_parallel(&events, verify_event_claim)
+        let checked = verify_parallel(&events, verify_event_claim);
+        let cacheable = events
+            .iter()
+            .zip(&checked)
+            .filter_map(|(claim, &ok)| {
+                if !ok || !matches!(claim.kind, 24200 | 44200 | 30174) {
+                    return None;
+                }
+                let mut id = [0u8; 32];
+                let mut pubkey = [0u8; 32];
+                let mut sig = [0u8; 64];
+                hex::decode_to_slice(&claim.id, &mut id).ok()?;
+                hex::decode_to_slice(&claim.pubkey, &mut pubkey).ok()?;
+                hex::decode_to_slice(&claim.sig, &mut sig).ok()?;
+                Some((id, pubkey, sig))
+            })
+            .collect::<Vec<_>>();
+        if !cacheable.is_empty() {
+            agent::remember_verified_signatures(cacheable);
+        }
+        checked
     })
     .await
     .map_err(|_| "Event verification could not complete".into())

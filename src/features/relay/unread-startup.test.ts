@@ -1875,6 +1875,29 @@ it("a burst larger than the overlap pages stays capped and spares other channels
   }
 });
 
+it("large messages in a burst's overlap pages do not evict another channel's unread message", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  let rows: readonly RelayEvent[] = [
+    message(h.peer, "other", "first", t - 900),
+    quiet,
+  ];
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  // Past the byte limit, though far fewer events than evidence holds.
+  const content = "a".repeat(7200);
+  rows = [
+    ...rows,
+    ...flood(h, "other", 1250, (i) => t - 10 - Math.floor(i / 2)).map(
+      (event) => ({ ...event, content }),
+    ),
+  ];
+  await repairAgain(h, 2);
+  expect(listed(h).ids).toEqual([quiet.id]);
+});
+
 it("a failed overlap page keeps the newest messages and is read again", async () => {
   const h = setup(130);
   const t = nowSeconds();

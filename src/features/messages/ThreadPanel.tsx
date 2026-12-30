@@ -447,6 +447,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
   );
   const differentThread = useRef(props.onDifferentThread);
   differentThread.current = props.onDifferentThread;
+  const opensAtLatest = useRef(false);
+  opensAtLatest.current = !!props.latestRequest;
   const {
     session,
     channelId,
@@ -607,6 +609,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          toUnread:
+            !exact && !opensAtLatest.current && !returnsToPlace(navigation),
           latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
@@ -750,6 +754,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        toUnread: !exact && !returnsToPlace(navigation),
         latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
@@ -849,6 +854,10 @@ function OwnedThreadPanel({
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
+/** Back or Forward to a visit with a recorded place shows no unread line. */
+const returnsToPlace = (navigation: PageNavigation | undefined) =>
+  !!navigation?.traversal && navigation.position(THREAD_PLACE) !== undefined;
+
 function ThreadMessages({
   localOnly,
   intro,
@@ -1081,9 +1090,7 @@ function ThreadMessages({
   // replaying its opening, unless that place can no longer be shown.
   const [lostPlace, setLostPlace] = useState<AbortSignal>();
   const returning =
-    !!navigation?.traversal &&
-    lostPlace !== navigation.signal &&
-    navigation.position(THREAD_PLACE) !== undefined;
+    returnsToPlace(navigation) && lostPlace !== navigation?.signal;
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -1486,15 +1493,36 @@ function ThreadMessages({
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
+    /** The replies on screen before this view's own read and the one they put
+     * the line at, `shown`, or null once that read has failed and taken them
+     * away or the thread was opened again. The read still decides the line,
+     * and nothing is read until it has. `atEnd` once placing the line put the
+     * view at the end, which then follows replies the reader may not see. */
+    early?:
+      | { ids: Set<string>; line: ChannelMessage; atEnd?: boolean }
+      | null
+      | undefined;
   }>(() => ({ opening, ...(localOnly && { id: null }) }));
+  const unreadBoundary = boundary.id;
+  const onScreen = unreadBoundary === undefined ? boundary.early : undefined;
+  const early = onScreen !== undefined;
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
   if (opening && opening !== boundary.opening)
-    setBoundary({
-      opening,
-      shown: boundary.id === undefined ? boundary.shown : boundary.id,
-    });
-  const unreadBoundary = boundary.id;
+    setBoundary(
+      boundary.id === undefined
+        ? {
+            ...boundary,
+            opening,
+            // Opened again, and not only by its first route arriving, the
+            // thread goes to whatever line the read decides.
+            ...(early &&
+              (boundary.opening || opening === unreadRequest) && {
+                early: null,
+              }),
+          }
+        : { opening, shown: boundary.id },
+    );
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -2083,6 +2111,20 @@ function ThreadMessages({
       document.removeEventListener("keydown", interact, true);
     };
   }, []);
+  useLayoutEffect(() => {
+    if (!onScreen) return;
+    // The read's own rows show page by page too, so only the stream can tell
+    // which replies it did not find.
+    return session.subscribeIncoming?.((messages) => {
+      if (onScreen.atEnd && controller.following) return;
+      for (const message of messages)
+        if (
+          message.channelId === channelId &&
+          message.threadRootId === messageId
+        )
+          onScreen.ids.add(message.messageId);
+    });
+  }, [session, onScreen, channelId, messageId, controller]);
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
@@ -2110,6 +2152,11 @@ function ThreadMessages({
       (snapshot.status === "ready" && snapshot.root?.id !== messageId)
     ) {
       setBoundary({ ...boundary, id: null });
+      return;
+    }
+    if (early && (snapshot.status !== "ready" || snapshot.recovering)) {
+      if (onScreen && snapshot.status === "error")
+        setBoundary({ ...boundary, early: null });
       return;
     }
     // A read waiting on recovery may wait long: show what is loaded.
@@ -2165,9 +2212,20 @@ function ThreadMessages({
     };
     const known =
       since !== undefined || !!first || (threadUnread?.observedCount ?? 0) > 0;
-    // Resumed rows show at once; with unread known, the line waits for this
-    // view's own rows.
-    if (known && snapshot.resumed) return;
+    // Resumed rows show at once, with a line where they have unread. With
+    // unread known, this view's own rows decide it.
+    if (known && snapshot.resumed) {
+      if (first && !early)
+        setBoundary({
+          ...boundary,
+          shown: first.id,
+          early: {
+            ids: new Set(snapshot.replies.map(({ id }) => id)),
+            line: first,
+          },
+        });
+      return;
+    }
     // With unread known in the thread, only a thread-wide read reaching the
     // oldest loaded reply shows that older replies are read: one read alone,
     // or the viewer's own, does not.
@@ -2202,9 +2260,30 @@ function ThreadMessages({
     }
     const revealed = shown ?? (since !== undefined && first && nested(first));
     if (revealed) reveal(revealed);
-    setBoundary({ ...boundary, id: first?.id ?? null });
+    const next = { opening: boundary.opening, id: first?.id ?? null };
+    // The view leaves an early line's place only for unread replies the read
+    // found or a line now above it, and then wherever the reader is: those can
+    // be out of sight, where reading on would mark them read.
+    if (
+      onScreen &&
+      placed.current === boundary &&
+      !(first && compareMessages(first, onScreen.line) < 0) &&
+      !snapshot.replies.some(
+        ({ id }) =>
+          !onScreen.ids.has(id) &&
+          session.unread.attention(channelId, id, since).unread,
+      )
+    ) {
+      placed.current = next;
+      if (next.id !== boundary.shown) controller.releaseLine();
+      // The browser can clamp a view at the end while the rows are replaced.
+      if (controller.following) controller.repinBottom();
+    }
+    setBoundary(next);
   }, [
     boundary,
+    early,
+    onScreen,
     active,
     localOnly,
     unreadRequest,
@@ -2331,6 +2410,8 @@ function ThreadMessages({
       if (!presented) return;
       const record = () => {
         if (!controller.positioned) return;
+        // At an early line, the read has yet to decide where this visit opens.
+        if (placed.current && placed.current.id === undefined) return;
         const place = controller.currentPlace();
         navigation.savePosition(
           THREAD_PLACE,
@@ -2578,7 +2659,7 @@ function ThreadMessages({
         : messageId
       : returning && navigation && restoredVisit.current !== navigation.signal
         ? returningDestId
-        : unreadBoundary && placed.current !== boundary
+        : (unreadBoundary || early) && placed.current !== boundary
           ? (lineRow ?? undefined)
           : undefined;
   const commitOptions = useMemo<ThreadCommitOptions>(
@@ -2643,7 +2724,10 @@ function ThreadMessages({
       (!controller.positioned &&
         !(snapshot.root && snapshot.direction) &&
         snapshot.status !== "ready") ||
-      (!controller.positioned && unreadBoundary === undefined && !openLatest)
+      (!controller.positioned &&
+        unreadBoundary === undefined &&
+        !early &&
+        !openLatest)
     )
       return;
     const wasPositioned = controller.positioned;
@@ -2718,14 +2802,19 @@ function ThreadMessages({
     // Initial positioning waits for the first page; subsequent live changes
     // follow only while the reader is at the bottom.
     // Each opening's line is placed once, when decided.
-    const placing = unreadBoundary !== undefined && placed.current !== boundary;
-    if (placing && unreadBoundary) {
+    const decided = unreadBoundary !== undefined || early;
+    // A first route arriving late does not place an early line again.
+    if (onScreen && placed.current?.early === onScreen)
+      placed.current = boundary;
+    const placing = decided && placed.current !== boundary;
+    if (placing && shownBoundary) {
       const line = element.querySelector<HTMLElement>(
         "[data-new-messages-boundary]",
       );
       if (line) {
         placed.current = boundary;
         controller.placeUnreadLine(line);
+        if (onScreen) onScreen.atEnd = controller.following;
         // Like a revealed message, the line is where a first opening's reading
         // starts, so content-focused navigation moves focus in: from where the
         // opening or navigation left it, not from where the person has since
@@ -2758,7 +2847,7 @@ function ThreadMessages({
     if (!wasPositioned) {
       controller.followLatest();
     }
-    if (!routePending && (controller.landed || unreadBoundary !== undefined)) {
+    if (!routePending && (controller.landed || decided)) {
       controller.markLanded();
     }
   }, [
@@ -2797,6 +2886,9 @@ function ThreadMessages({
     expandedActivity,
     boundary,
     unreadBoundary,
+    shownBoundary,
+    early,
+    onScreen,
     restSheet,
   ]);
   // A reply-hold release remounts the composer below the history, and the
@@ -2833,6 +2925,7 @@ function ThreadMessages({
   useLayoutEffect(() => {
     if (
       !controller.landed ||
+      unreadBoundary === undefined ||
       readingSettled.current ||
       routePending ||
       (navigation && !rootTarget && revealed.current !== navigation.signal)

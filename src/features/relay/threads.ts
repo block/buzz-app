@@ -46,7 +46,7 @@ export type ThreadSnapshot = Readonly<{
   canLoadMore: boolean;
   limited: boolean;
   /** Set once a window is read or resumed; older pages are demand-loaded. */
-  direction?: "older";
+  direction?: "older" | undefined;
   /** The in-flight or failed read, distinct from the traversal direction. */
   readKind?: "older" | "refresh" | undefined;
   /** Exact navigation target, folded independently of bounded thread traversal. */
@@ -180,6 +180,7 @@ export function createThreadView({
   discoveryResolved,
   seed,
   resume,
+  resumeThrough,
   localHistory,
   local,
   canAccess,
@@ -214,6 +215,9 @@ export function createThreadView({
   seed: RelayEvent | undefined;
   /** Ignored by exact views and by a view of a reply. */
   resume?: ThreadResume | undefined;
+  /** How far back a resumed view's first completed refresh reads. The rows it
+   * shows are replaced once, when that is loaded, and not page by page. */
+  resumeThrough?: (() => number) | undefined;
   /** When present, the view displays only already admitted local history. */
   localHistory?: readonly RelayEvent[] | undefined;
   local: LocalEvents | undefined;
@@ -1117,8 +1121,9 @@ export function createThreadView({
       exact = true;
       if (id !== rootId) selectedReply = true;
       targetStatus = "ready";
+      // Finding the message does not repair a first read that failed.
       publish(
-        controller
+        controller || readAt === -Infinity
           ? {}
           : { status: "ready", error: undefined, readKind: undefined },
       );
@@ -1213,6 +1218,7 @@ export function createThreadView({
     if (seek !== null) seek = sought ? owned : undefined;
     // A read for a missing parent yields to the reads a person waits on.
     const yielding = sought ? { priority: "background" as const } : {};
+    if (replace && resume && readAt === -Infinity) through ??= resumeThrough;
     const startedAt = now();
     const proofEpoch = rootProofEpoch;
     // A read after the drop can fail or replace the rows the stream kept live,
@@ -1594,7 +1600,7 @@ export function createThreadView({
           // A failed refresh shows what is read, as a fresh view would.
           if (replace && shown) {
             shown = undefined;
-            publish();
+            publish({ direction: undefined, canLoadMore: false });
           }
           publishStatus({
             status: "error",

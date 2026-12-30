@@ -1,7 +1,8 @@
 import { pauseClock } from "./clock.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
-import { clickRow, open, virtuaIdle } from "./timeline.mjs";
+import { hoverMessage } from "./message-actions.mjs";
+import { clickRow, open, virtuaIdle, wheel } from "./timeline.mjs";
 import {
   holdReadingFocus,
   readJournal,
@@ -1227,6 +1228,261 @@ for (const { paneOpen, width } of [
         .getByRole("button", { name: /^View thread:/ }),
     ).toHaveAccessibleName(/Observed unread replies/);
   });
+
+// Coming back shows what arrived at once, from the closed view's rows and the
+// live stream. The stream can lose a reply without a notice, so the thread's
+// own read still decides the line, and nothing is marked read before it has.
+test.describe("a thread left for another channel", () => {
+  test.use({ sendChannels: ["alpha"] });
+  for (const [act, lost] of [
+    ["waits", 6],
+    ["retries a failed read", 6],
+    ["scrolls", 6],
+    ["types", 6],
+    ["sends", 6],
+    ["answers one reply", 6],
+    ["goes to the end", 0],
+    ["is moved by a script", 0],
+  ])
+    test(`returns at its unread before its read ends, for a reader who ${act}`, async ({
+      page,
+      app,
+    }) => {
+      await page.clock.install();
+      await open(page, app, { cold: true });
+      const root = app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Thread root 1");
+      const panel = page.getByRole("complementary", {
+        name: "Thread",
+        exact: true,
+      });
+      const history = panel.getByLabel("Thread messages");
+      const text = (content) => panel.getByText(content, { exact: true });
+      const unread = () =>
+        page.evaluate(
+          (rootId) =>
+            window.fixtureRelay.snapshot().session.unread.snapshot({
+              kind: "thread",
+              channelId: "alpha",
+              rootId,
+            }).observedCount,
+          root.id,
+        );
+      const opener = page
+        .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+        .getByRole("button", { name: /^View thread:/ });
+      await opener.click();
+      await expect.poll(unread).toBe(0);
+      await panel.getByRole("textbox").fill("Half a reply");
+      await page.locator("button[data-channel-id=beta]").click();
+      await expect(
+        page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+      ).toBeFocused();
+      // Newer than the replies just read, the lost ones by another minute.
+      let at = Math.floor(Date.now() / 1000) - 60;
+      const reply = (content, live = true) =>
+        app.append(
+          "primary",
+          "alpha",
+          content,
+          live,
+          false,
+          root.id,
+          undefined,
+          [],
+          at++,
+        );
+      for (let n = 1; n <= lost; n++) reply(`Lost on the way ${n}`, false);
+      at += 70;
+      // More than the thread's first page holds.
+      for (let n = 1; n <= 20; n++) reply(`While away ${n}`);
+      await expect.poll(unread).toBe(20);
+      const held = { first: [], older: [] };
+      await page.route("**/api/relay/primary/query", async (route) => {
+        const page = route
+          .request()
+          .postDataJSON()
+          ?.find?.((f) => f.thread_window && f["#e"]?.[0] === root.id);
+        const waiting = page && held[page.until ? "older" : "first"];
+        if (waiting && (await new Promise((resolve) => waiting.push(resolve))))
+          await route.fulfill({ json: [] });
+        else await route.fallback();
+      });
+      const release = async (page, fail = false) => {
+        await expect.poll(() => held[page].length).toBe(1);
+        const [resolve] = held[page];
+        held[page] = undefined;
+        resolve(fail);
+      };
+      // Longer than a visible reply takes to be read.
+      const staysUnread = async (count) => {
+        await page.clock.runFor(1500);
+        expect(await unread()).toBe(count);
+      };
+      await page.locator("button[data-channel-id=alpha]").click();
+      await expect(text("While away 1")).toBeInViewport();
+      await expect(history).toContainText(
+        /Unread reply 1.*New messages.*While away 1/s,
+      );
+      await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
+      await staysUnread(20);
+      if (act === "waits") {
+        // None of this is input to the thread.
+        await panel.getByRole("textbox").press("Shift");
+        await history.press("Shift+Tab");
+        await expect(panel.locator(":focus")).toHaveCount(0);
+        await page.getByRole("textbox", { name: "Message #Alpha" }).click();
+      }
+      await history.hover();
+      if (act === "scrolls") await wheel(page, 120, history);
+      if (act === "types") await panel.getByRole("textbox").press("End");
+      if (act === "is moved by a script")
+        await history.evaluate((node) => {
+          node.scrollTop = 0;
+        });
+      if (act === "goes to the end") await wheel(page, 5000, history);
+      if (act === "answers one reply") {
+        await wheel(page, 5000, history);
+        const row = history.locator("[data-message-id]", {
+          hasText: "While away 20",
+        });
+        await hoverMessage(row);
+        await row.getByRole("button", { name: "Reply", exact: true }).click();
+      }
+      if (["sends", "answers one reply"].includes(act)) {
+        // Their reply is the newest one.
+        await page.clock.setSystemTime((at + 5) * 1000);
+        await panel.getByRole("textbox").press("Enter");
+      }
+      reply("While it reads");
+      await expect(history).toContainText("While it reads");
+      await staysUnread(21);
+      await release("first");
+      await expect.poll(() => held.older.length).toBe(1);
+      await staysUnread(21);
+      if (act === "retries a failed read") {
+        await release("older", true);
+        const retry = panel.getByRole("button", { name: "Retry thread" });
+        await expect(retry).toBeVisible();
+        // Opening the thread again there loads nothing, so Retry stays.
+        await opener.click();
+        await history.hover();
+        await staysUnread(21);
+        await expect(retry).toBeVisible();
+        held.older = [];
+        // Without scrolling to it, which would leave the line for the end.
+        await retry.dispatchEvent("click");
+        await expect.poll(() => held.older.length).toBe(1);
+        await staysUnread(21);
+      }
+      const top = () =>
+        text("While away 9").evaluate((row) =>
+          Math.round(row.getBoundingClientRect().top),
+        );
+      const left = await top();
+      await release("older");
+      await expect(history).toContainText(
+        lost
+          ? /New messages.*Lost on the way 1.*While away 1/s
+          : /New messages.*While away 1/s,
+      );
+      // Reading starts once the line is decided.
+      await expect.poll(unread).toBeLessThan(21);
+      // Out of sight, the lost ones could be read unseen.
+      if (lost) await expect(text("Lost on the way 1")).toBeInViewport();
+      else expect(Math.abs((await top()) - left)).toBeLessThan(2);
+      await expect(text("While it reads")).toHaveCount(1);
+      await expect(text("Half a reply")).toHaveCount(1);
+      if (act !== "goes to the end") await wheel(page, 5000, history);
+      await expect.poll(unread).toBe(0);
+    });
+
+  for (const live of [false, true])
+    test(`returns to its end, then goes to the line when ${live ? "more arrive live than fit" : "its read finds more below"}`, async ({
+      page,
+      app,
+    }) => {
+      await page.clock.install();
+      await open(page, app, { cold: true });
+      const root = app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Thread root 1");
+      const panel = page.getByRole("complementary", {
+        name: "Thread",
+        exact: true,
+      });
+      const history = panel.getByLabel("Thread messages");
+      const arrived = panel.getByText("Arrived", { exact: true });
+      const unread = () =>
+        page.evaluate(
+          (rootId) =>
+            window.fixtureRelay.snapshot().session.unread.snapshot({
+              kind: "thread",
+              channelId: "alpha",
+              rootId,
+            }).observedCount,
+          root.id,
+        );
+      await page
+        .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+        .getByRole("button", { name: /^View thread:/ })
+        .click();
+      await expect.poll(unread).toBe(0);
+      await page.locator("button[data-channel-id=beta]").click();
+      await expect(
+        page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+      ).toBeFocused();
+      let at = Math.floor(Date.now() / 1000) - 60;
+      const reply = (content, live) =>
+        app.append(
+          "primary",
+          "alpha",
+          content,
+          live,
+          false,
+          root.id,
+          undefined,
+          [],
+          at++,
+        );
+      reply("Arrived", true);
+      const more = () => {
+        for (let n = 1; n <= 20; n++) reply(`After it ${n}`, live);
+      };
+      if (!live) more();
+      await expect.poll(unread).toBe(1);
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      await page.route("**/api/relay/primary/query", async (route) => {
+        if (
+          route
+            .request()
+            .postDataJSON()
+            ?.find?.((f) => f.thread_window && f["#e"]?.[0] === root.id)
+        )
+          await held;
+        await route.fallback();
+      });
+      await page.locator("button[data-channel-id=alpha]").click();
+      await expect(arrived).toBeInViewport();
+      await history.hover();
+      if (live) {
+        more();
+        await expect(history).toContainText("After it 20");
+      }
+      release();
+      await expect(history).toContainText("After it 20");
+      // Long enough for the replies in view to be read, but not those below.
+      await page.clock.runFor(1500);
+      await expect(arrived).toBeInViewport();
+      expect(await unread()).toBeGreaterThan(0);
+      await wheel(page, 5000, history);
+      await expect.poll(unread).toBe(0);
+    });
+});
 
 // A link to a message reads only the conversation it focuses: the channel's
 // already-open thread stays unread until the person goes there.

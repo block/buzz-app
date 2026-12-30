@@ -408,6 +408,29 @@ it("reopens a closed thread at once from its last read and repairs it in the bac
   await next;
 });
 
+it("shows replies that arrived while closed at once, and its read corrects one whose edit was lost", async () => {
+  const h = live();
+  const loaded = h.view.refresh();
+  await respondThread(h, [reply("first", 10)]);
+  await loaded;
+  h.view.dispose();
+  const edited = reply("original", 11);
+  h.traffic.receive([edited]);
+
+  const view = h.session.thread("a", root.id);
+  const contents = () => view.snapshot().replies.map((row) => row.content);
+  expect(contents()).toEqual(["first", "original"]);
+  const repair = view.refresh();
+  const edit = signed(alice, {
+    kind: 40003,
+    content: "edited",
+    tags: [["e", edited.id]],
+  });
+  await respondThread(h, [edit, edited, reply("first", 10)]);
+  await repair;
+  expect(contents()).toEqual(["first", "edited"]);
+});
+
 it("reopens a thread at once after a route retargeted it to its root", async () => {
   const h = live();
   const first = reply("first", 10);
@@ -462,6 +485,29 @@ it("reopens a thread from scratch after a cache clear, a close mid-read or an ex
   expect(read.signal?.aborted).toBe(true);
   await pending;
   expect(h.session.thread("a", root.id).snapshot().status).toBe("idle");
+});
+
+it("keeps the error of a reopened thread's failed read when the thread is selected again", async () => {
+  const h = live();
+  const loaded = h.view.refresh();
+  await respondThread(h, [reply("first", 10)]);
+  await loaded;
+  h.view.dispose();
+  const view = h.session.thread("a", root.id);
+  const repair = view.refresh();
+  (await h.sent()).respond([root]);
+  (await h.sent()).fail(new Error("offline"));
+  await repair;
+  const selecting = view.retarget(root.id, new AbortController().signal);
+  (await h.sent()).respond([root]);
+  (await h.sent()).respond([]);
+  expect(await selecting).toBe("selected");
+  // Nothing says how far back the rows still shown reach.
+  expect(view.snapshot()).toMatchObject({
+    status: "error",
+    direction: undefined,
+    canLoadMore: false,
+  });
 });
 
 /** What a relay holding `events` answers one filter of a thread view built

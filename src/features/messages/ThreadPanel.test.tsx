@@ -423,12 +423,22 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
     [
       "channel",
       row.id,
-      { exact: false, reading: true, latestOwn: expect.any(Function) },
+      {
+        exact: false,
+        reading: true,
+        toUnread: true,
+        latestOwn: expect.any(Function),
+      },
     ],
     [
       "channel",
       row.id,
-      { exact: false, reading: true, latestOwn: expect.any(Function) },
+      {
+        exact: false,
+        reading: true,
+        toUnread: true,
+        latestOwn: expect.any(Function),
+      },
     ],
   ]);
   expect(h.views[0]).not.toBe(h.views[1]);
@@ -1629,6 +1639,142 @@ it("shows a visible inactive preview and read resumed rows at once, without a li
   expect(h.element).not.toHaveAttribute("data-positioning");
   expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   expect(h.element.scrollTop).toBe(4000 - 600);
+});
+it("opens resumed rows at their unread line, but lets nothing be read until its own read decides the line", () => {
+  const h = messagesHarness();
+  const { reply, unread, asOf } = unreadReplies(h);
+  const [read, lost, arrived] = [
+    reply("read", 2),
+    reply("lost", 3),
+    reply("arrived", 4),
+  ];
+  unread.add(lost.id).add(arrived.id);
+  asOf.set(2, unread);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [read, arrived];
+  h.snapshot.resumed = true;
+  h.render();
+  const readable = vi.fn();
+  h.element.addEventListener("reading-positioned", readable);
+  const follows = (id: string) =>
+    !!(
+      screen
+        .getByRole("separator", { name: "New messages" })
+        .compareDocumentPosition(
+          h.element.querySelector(`[data-message-id="${id}"]`) as Node,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  expect(h.element).not.toHaveAttribute("data-positioning");
+  expect(h.element.scrollTop).toBe(300);
+  expect(follows(read.id)).toBe(false);
+
+  // The connection drops during the read, then comes back.
+  h.snapshot.recovering = true;
+  h.render();
+  expect(follows(arrived.id)).toBe(true);
+  h.snapshot.recovering = undefined;
+  h.render();
+  // Opening the thread again there still waits for the read, which fails.
+  Object.assign(h.props as ThreadPanelProps, {
+    unreadRequest: { readThrough: 2 },
+  });
+  h.rerenderProps();
+  h.snapshot.resumed = undefined;
+  h.snapshot.status = "error";
+  h.render();
+  h.snapshot.status = "loading";
+  h.render();
+  expect(readable).not.toHaveBeenCalled();
+
+  h.snapshot.status = "ready";
+  h.snapshot.replies = [read, lost, arrived];
+  h.render();
+  expect(follows(lost.id)).toBe(true);
+  expect(readable).toHaveBeenCalledOnce();
+});
+it.each([
+  ["after", true],
+  ["before", false],
+])(
+  "goes to a later request's unread reply %s resumed rows' line has settled",
+  (_when, settled) => {
+    const h = messagesHarness();
+    const { reply, unread, asOf } = unreadReplies(h);
+    const [first, second] = [reply("first", 2), reply("second", 3)];
+    unread.add(first.id).add(second.id);
+    asOf.set(2, new Set([second.id]));
+    h.snapshot.direction = "older";
+    h.snapshot.replies = [first, second];
+    h.snapshot.resumed = true;
+    h.render();
+    fireEvent.wheel(h.element, { deltaY: -1 });
+    h.scroll(0);
+    const settle = () => {
+      h.snapshot.resumed = undefined;
+      h.render();
+    };
+    if (settled) settle();
+    expect(h.element.scrollTop).toBe(0);
+
+    Object.assign(h.props as ThreadPanelProps, {
+      unreadRequest: { readThrough: 2 },
+    });
+    h.rerenderProps();
+    if (!settled) {
+      fireEvent.wheel(h.element, { deltaY: -1 });
+      h.scroll(0);
+      settle();
+    }
+    expect(h.element.scrollTop).toBe(300);
+  },
+);
+it("keeps the reader's scroll when a route arrives at resumed rows' line, and saves a place only once that has settled", () => {
+  const h = messagesHarness();
+  const { reply, unread } = unreadReplies(h);
+  const away = reply("away", 2);
+  unread.add(away.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [away];
+  h.snapshot.resumed = true;
+  h.render();
+  fireEvent.wheel(h.element, { deltaY: -1 });
+  h.scroll(0);
+  const visit = () => {
+    const navigation = ordinaryNavigation();
+    Object.assign(h.props, { navigation });
+    h.rerenderProps();
+    return navigation;
+  };
+  const left = visit();
+  expect(h.element.scrollTop).toBe(0);
+
+  const next = visit();
+  expect(left.savePosition).not.toHaveBeenCalled();
+  h.snapshot.resumed = undefined;
+  h.render();
+  visit();
+  expect(next.savePosition).toHaveBeenCalledOnce();
+});
+it("goes up to a live reply in a branch above resumed rows' line, which the end would read unseen", () => {
+  const h = messagesHarness();
+  const { reply, unread } = unreadReplies(h);
+  const [older, away] = [reply("older", 2), reply("away", 3)];
+  unread.add(away.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [older, away];
+  h.snapshot.resumed = true;
+  h.render();
+  fireEvent.wheel(h.element, { deltaY: 1 });
+  h.scroll(4000 - 600);
+
+  const answer = { ...reply("answer", 4), replyParentId: older.id };
+  unread.add(answer.id);
+  h.snapshot.replies = [older, away, answer];
+  h.render(false, answer);
+  expect(h.element.scrollTop).toBe(4000 - 600);
+  h.snapshot.resumed = undefined;
+  h.render();
+  expect(h.element.scrollTop).toBe(300);
 });
 it("waits for resumed rows to refresh and a failed read to recover before deciding the line", () => {
   const h = messagesHarness(ordinaryNavigation());
@@ -3156,6 +3302,7 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
     reading: true,
+    toUnread: false,
     latestOwn: expect.any(Function),
   });
   const thread = screen.getByRole("complementary", { name: "Thread" });
@@ -3821,6 +3968,7 @@ it("a retained reader reveals its exact selected message, again for each new req
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
     reading: true,
+    toUnread: false,
     latestOwn: expect.any(Function),
   });
   const revealedReply = () =>
@@ -4041,6 +4189,12 @@ it.each([
   const h = messagesHarness(visit("thread-visit", true));
   h.snapshot.replies = present ? [parent, child] : [parent];
   h.render();
+  // It shows no unread line, so its read has no need to go back to one.
+  expect(h.thread).toHaveBeenCalledWith(
+    "channel",
+    row.id,
+    expect.objectContaining({ toUnread: false }),
+  );
   const anchor = present ? child : parent;
   expect(
     h.element.querySelector(`[data-message-id="${anchor.id}"]`),

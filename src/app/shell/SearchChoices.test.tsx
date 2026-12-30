@@ -7,6 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
@@ -607,6 +608,29 @@ it("says how much of a group Top results shows and opens the rest from its heade
   fireEvent.click(channels.getByRole("button", { name: "Show all Channels" }));
   expect(screen.getAllByRole("option")).toHaveLength(6);
   expect(field).toHaveFocus();
+});
+
+it("moves through a clicked group from the field", async () => {
+  const user = userEvent.setup();
+  render(
+    <SearchChoices
+      query="channel"
+      onQueryChange={() => {}}
+      input={createRef<HTMLInputElement>()}
+      groups={[
+        { label: "Channels", destinations: destinations.slice(0, 2) },
+        { label: "Pages", destinations: destinations.slice(2, 4) },
+      ]}
+      peek={{ ranked: true, preview: () => null }}
+    />,
+  );
+  const field = screen.getByRole("combobox");
+  await user.click(screen.getByRole("button", { name: /^Pages/ }));
+  expect(field).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(
+    screen.getByRole("option", { name: "channel-3", selected: true }),
+  ).toBeVisible();
 });
 
 it("drops a highlight a pinned heading covers, so Enter never opens a hidden row", () => {

@@ -25,7 +25,11 @@ import {
 } from "../agents/react";
 import type { MentionModelChoice } from "../agents/react";
 import { onAutomatic } from "../agents/recommended";
-import type { SessionPlace, SessionControlAction } from "../agents/service";
+import type {
+  Model,
+  SessionPlace,
+  SessionControlAction,
+} from "../agents/service";
 import type { MentionPicks, RunPick } from "../relay/messages";
 import {
   CaretDownIcon,
@@ -38,7 +42,11 @@ import {
   GaugeIcon,
   ArrowsSplitIcon,
 } from "../../shared/design-system/icons/index";
-import { routeOf, useLatestRoutedTurn } from "../agents/model-routes";
+import {
+  pickedModel,
+  routeOf,
+  useLatestRoutedTurn,
+} from "../agents/model-routes";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -50,6 +58,9 @@ import {
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuSubmenu,
+  MenuSubmenuTrigger,
+  MenuSubmenuPopup,
 } from "../../shared/design-system/ui/Menu";
 import { useComposerMenu } from "../conversation/composer-menu";
 import { useFinalFocusUnlessMoved } from "../../shared/design-system/ui/finalFocus";
@@ -126,7 +137,18 @@ export function useComposerModels({
     [given, automatic],
   );
   const [retry, setRetry] = useState(0);
-  const mentioned = useMentionModels(enabled ? pubkeys : NO_PUBKEYS, retry);
+  const listed = useMentionModels(enabled ? pubkeys : NO_PUBKEYS, retry);
+  // A pick still being looked up waits for the rest of its agent's list.
+  const mentioned = useMemo<readonly MentionModelChoice[]>(
+    () =>
+      listed.map((choice) => {
+        const model = value[choice.pubkey]?.model;
+        return choice.incomplete && model && !pickedModel(choice.models, model)
+          ? { ...choice, loading: true }
+          : choice;
+      }),
+    [listed, value],
+  );
   const choices = useMemo<readonly MentionModelChoice[]>(
     () =>
       mentioned.flatMap((choice) => {
@@ -223,13 +245,15 @@ export function useComposerModels({
     for (const choice of resettable ? mentioned : choices) {
       if (choice.loading || choice.failed) continue;
       const saved = value[choice.pubkey] ?? {};
-      const selected = choice.models.find((item) => item.id === saved.model);
+      const selected = pickedModel(choice.models, saved.model);
       const runs = runModel(choice, saved.model);
+      // What shows is what sends. The composer falls back to the draft's own
+      // pick, so one that left the list needs an empty pick in its place.
+      if (resolved[choice.pubkey]) resolved[choice.pubkey] = {};
       if (!runs?.id) continue;
       const explicitEffort = runs.efforts.find(
         (item) =>
-          item.id === saved.effort &&
-          (!resettable || !saved.model || selected !== undefined),
+          item.id === saved.effort && (!saved.model || selected !== undefined),
       )?.id;
       const effort =
         explicitEffort ??
@@ -241,7 +265,7 @@ export function useComposerModels({
           model: runs.id,
           ...(effort ? { effort } : {}),
         };
-      } else if (resettable && (selected || explicitEffort)) {
+      } else if (selected || explicitEffort) {
         resolved[choice.pubkey] = {
           ...(selected ? { model: selected.id } : {}),
           ...(explicitEffort ? { effort: explicitEffort } : {}),
@@ -270,20 +294,23 @@ export function useComposerModels({
     if (choice.loading) return [];
     const { model, effort } = value[choice.pubkey] ?? {};
     const runs = runModel(choice, model);
-    const selected = choice.models.some((item) => item.id === model);
+    const selected = !!pickedModel(choice.models, model);
     const unavailable = unavailableSavedPick(
       choice,
       value[choice.pubkey] ?? {},
       resettable,
       explicitOnly,
     );
-    const savedEffortApplies = !resettable || !model || selected;
+    const savedEffortApplies = !model || selected;
     const supportedEffort = savedEffortApplies
       ? runs.efforts.find((item) => item.id === effort)
       : undefined;
     const text =
       unavailable ??
-      [selected && runs.label, effort !== undefined && supportedEffort?.label]
+      [
+        selected && modelLabel(runs),
+        effort !== undefined && supportedEffort?.label,
+      ]
         .filter(Boolean)
         .join(" · ");
     return text ? [choices.length > 1 ? `${choice.name}: ${text}` : text] : [];
@@ -600,10 +627,69 @@ export function ComposerModels({
 }
 
 /** The model a run uses: the picked one, or else the agent's own. */
-const runModel = (choice: MentionModelChoice, picked: string | undefined) =>
-  choice.models.find((item) => item.id === picked) ??
+const runModel = (
+  choice: MentionModelChoice,
+  picked: string | undefined,
+): Model =>
+  pickedModel(choice.models, picked) ??
   choice.models.find((item) => item.id === choice.current) ??
   choice.models[0] ?? { id: "", label: "", efforts: [] };
+
+const modelLabel = (model: Model) =>
+  model.provider ? `${model.provider.name} · ${model.label}` : model.label;
+
+/** Keep the usual flat list for one catalog. Give each additional provider
+ * its own menu, so even identical model names are unambiguous. */
+function ModelOptions({
+  models,
+  selected,
+  choose,
+}: {
+  models: readonly Model[];
+  selected: Model;
+  choose(model: string): void;
+}) {
+  const groups = new Map<string | undefined, Model[]>();
+  for (const model of models) {
+    const key = model.provider?.id;
+    const group = groups.get(key);
+    if (group) group.push(model);
+    else groups.set(key, [model]);
+  }
+  const list = (items: readonly Model[]) => (
+    <MenuRadioGroup value={selected.id} onValueChange={choose}>
+      {items.map((item) => (
+        <MenuRadioItem key={item.id} value={item.id} closeOnClick>
+          {routeOf(item.id) && <ArrowsSplitIcon size={16} aria-hidden="true" />}
+          {item.label}
+        </MenuRadioItem>
+      ))}
+    </MenuRadioGroup>
+  );
+  if (groups.size < 2) return list(models);
+  const ungrouped = groups.get(undefined);
+  return (
+    <>
+      {ungrouped && list(ungrouped)}
+      {[...groups].map(([id, items]) => {
+        const name = items[0]?.provider?.name;
+        return id && name ? (
+          <MenuSubmenu key={id}>
+            <MenuSubmenuTrigger label={name}>
+              {name}
+              {selected.provider?.id === id && (
+                <CheckIcon size={16} aria-hidden="true" />
+              )}
+            </MenuSubmenuTrigger>
+            <MenuSubmenuPopup size="compact" aria-label={name}>
+              {list(items)}
+            </MenuSubmenuPopup>
+          </MenuSubmenu>
+        ) : null;
+      })}
+    </>
+  );
+}
 
 function unavailableSavedPick(
   choice: MentionModelChoice,
@@ -611,8 +697,8 @@ function unavailableSavedPick(
   resettable: boolean,
   explicitOnly: boolean,
 ) {
-  if (!resettable || choice.loading || choice.failed) return undefined;
-  const selectedModel = choice.models.some((item) => item.id === value.model);
+  if (choice.loading || choice.failed) return undefined;
+  const selectedModel = !!pickedModel(choice.models, value.model);
   const runs = runModel(choice, value.model);
   const unavailableModel = Boolean(value.model && !selectedModel);
   const unavailableEffort = Boolean(
@@ -629,7 +715,7 @@ function unavailableSavedPick(
   const fallback = runs.id
     ? !modelIsKnown
       ? "Send omits model and effort overrides; the agent or provider decides which model runs"
-      : `Using ${runs.label}${
+      : `Using ${modelLabel(runs)}${
           defaultEffort
             ? ` with its default effort (${defaultEffort.label})`
             : runs.efforts.length
@@ -640,9 +726,13 @@ function unavailableSavedPick(
   const reason = unavailableModel
     ? "Saved model is unavailable."
     : modelIsKnown && runs.id
-      ? `Saved effort is unavailable for ${runs.label}.`
+      ? `Saved effort is unavailable for ${modelLabel(runs)}.`
       : "Saved effort is unavailable.";
-  return `${reason} ${fallback}. Your saved choice is retained until you reset it.`;
+  return `${reason} ${fallback}. ${
+    resettable
+      ? "Your saved choice is retained until you reset it."
+      : "Choose another to replace it."
+  }`;
 }
 
 /** `text` with a line break allowed after each `.`, `_` and `/`, where a
@@ -709,11 +799,9 @@ function AgentChoice({
       </div>
     );
   const runs = runModel(choice, value.model);
-  const selectedModel = choice.models.some((item) => item.id === value.model)
-    ? value.model
-    : undefined;
+  const selectedModel = pickedModel(choice.models, value.model)?.id;
   const selectedEffort =
-    !chatScoped || !value.model || selectedModel !== undefined
+    !value.model || selectedModel !== undefined
       ? runs.efforts.find((item) => item.id === value.effort)?.id
       : undefined;
   const several = choice.models.length > 1;
@@ -749,29 +837,24 @@ function AgentChoice({
             }
             render={
               <Button variant="subtle" size="sm">
-                <span className={styles.about}>{runs.label}</span>
+                <span className={styles.about}>{modelLabel(runs)}</span>
                 {level && <span className={styles.level}>{level}</span>}
                 <CaretDownIcon size={12} aria-hidden="true" />
               </Button>
             }
           />
           <MenuPopup size="compact" side="top" align="end">
-            <MenuRadioGroup value={runs.id} onValueChange={chooseModel}>
-              {choice.models.map((item) => (
-                <MenuRadioItem key={item.id} value={item.id} closeOnClick>
-                  {routeOf(item.id) && (
-                    <ArrowsSplitIcon size={16} aria-hidden="true" />
-                  )}
-                  {item.label}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
+            <ModelOptions
+              models={choice.models}
+              selected={runs}
+              choose={chooseModel}
+            />
           </MenuPopup>
         </MenuRoot>
       </div>
     ) : (
       <span className={styles.fixedModel}>
-        {runs.label}
+        {modelLabel(runs)}
         {level && <span className={styles.level}>{level}</span>}
       </span>
     );
@@ -845,7 +928,7 @@ function AgentChoice({
                 ) : (
                   <span>
                     {runs.id
-                      ? `${runs.label} · No thinking options`
+                      ? `${modelLabel(runs)} · No thinking options`
                       : "Model unavailable"}
                   </span>
                 )}

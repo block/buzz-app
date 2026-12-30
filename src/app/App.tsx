@@ -318,6 +318,11 @@ function WorkspacePage({
   useLayoutEffect(() => {
     rendered.current = presentation;
   }, [presentation]);
+  // Only re-render for a presentation carrying this page's own request
+  // (such as a Settings return reusing the same request); ignore unrelated
+  // presentations for Settings sections or parked siblings.
+  const presented =
+    presentation && presentation.request === request ? presentation : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a request presented again (a Settings return) renders the page again.
   return useMemo(() => {
     const hidden = !!retained && !request;
@@ -347,7 +352,7 @@ function WorkspacePage({
       </Activity>
     );
   }, [
-    presentation,
+    presented,
     request,
     page,
     retained,
@@ -425,6 +430,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const client = useSyncExternalStore(
     services.communities.subscribe,
     services.communities.snapshot,
+  );
+  const pairingCommunities = useMemo(
+    () => client.memberships.map((membership) => membership.id),
+    [client.memberships],
   );
   // The join dialog is presentation over the current visit, for the viewer it
   // was opened for only; its code and one-use connect live in memory.
@@ -1404,7 +1413,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       <SignInEnding identity={services.federatedIdentity} />
       {isTauri() && !secondaryWindow && (
         <PairingPrompt
-          communities={client.memberships.map((membership) => membership.id)}
+          communities={pairingCommunities}
           active={client.selected}
         />
       )}

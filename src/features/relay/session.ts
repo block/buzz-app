@@ -6668,8 +6668,7 @@ export function createRelaySession(
     }
   }
   traffic = transport?.subscribe?.({
-    observer: (frame, generation, stale) =>
-      activity.receive(frame, generation, stale),
+    observer: (items, generation) => activity.receiveBatch(items, generation),
     control(event) {
       if (closed) return;
       const to = event.tags.filter(([name]) => name === "p");

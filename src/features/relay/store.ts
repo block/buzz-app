@@ -5579,8 +5579,18 @@ export function createChannelStore(
    * becomes readable through `get`. Matches never enter `list()`. */
   async function findLabeled(
     query: Readonly<{ creator: string; label: string }>,
-    settings?: ChannelReadOptions,
-  ): Promise<readonly ChannelSummary[]> {
+    settings: ChannelReadOptions &
+      Readonly<{ complete: true; anyLabel?: readonly string[] }>,
+  ): Promise<readonly ChannelSummary[] | undefined>;
+  async function findLabeled(
+    query: Readonly<{ creator: string; label: string }>,
+    settings?: ChannelReadOptions & Readonly<{ anyLabel?: readonly string[] }>,
+  ): Promise<readonly ChannelSummary[]>;
+  async function findLabeled(
+    query: Readonly<{ creator: string; label: string }>,
+    settings?: ChannelReadOptions &
+      Readonly<{ complete?: true; anyLabel?: readonly string[] }>,
+  ): Promise<readonly ChannelSummary[] | undefined> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
     // An old relay ignores the label filter; "none found" would be a guess.
@@ -5607,6 +5617,11 @@ export function createChannelStore(
     settings?.signal?.throwIfAborted();
     if (disposed || generation !== epoch)
       throw new DOMException("Stale channel lookup", "AbortError");
+    // Decide page saturation on the raw relay response before deduplication,
+    // filtering or resolve can drop rows and mask a newest-first cutoff.
+    if (settings?.complete && events.length >= LABELED_CHANNEL_PAGE)
+      return undefined;
+    const wanted = settings?.anyLabel ? new Set(settings.anyLabel) : undefined;
     // Check the relay's answer: only relay-signed metadata whose creator and
     // labels match. A label alone proves nothing; the creator tag does.
     const ids = [
@@ -5618,7 +5633,8 @@ export function createChannelStore(
             event.pubkey === transport.relayAuthor &&
             id &&
             identity.creator === query.creator &&
-            identity.labels.includes(query.label)
+            identity.labels.includes(query.label) &&
+            (!wanted || identity.labels.some((label) => wanted.has(label)))
             ? [id]
             : [];
         }),
@@ -6321,6 +6337,7 @@ export function createChannelStore(
   const queries: ChannelQueries = Object.freeze({
     list: () => list,
     discoveryRevision: () => publishedDiscoveryRevision,
+    accessLosses: () => discovery?.accessRevision ?? 0,
     get: (id: string) => {
       const channel = discovery?.get(id);
       const metadataCached = savedMetadata(id);

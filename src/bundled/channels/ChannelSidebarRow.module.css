@@ -87,8 +87,8 @@
     calc(var(--channel-row-fill-end, 0%) + var(--sidebar-row-inset));
 }
 .select [class~="navigation-item-label"] {
-  /* The title always keeps a few characters, whatever the text size. */
-  min-width: 3ch;
+  /* The title keeps a few characters unless RowEnd needs the room. */
+  min-width: var(--row-end-title-floor, 3ch);
   text-overflow: clip;
 }
 .iconSpace {

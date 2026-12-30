@@ -7,16 +7,16 @@ import styles from "./RowEnd.module.css";
  * `data-row-end-action`. */
 export const rowEndHost = styles.host as string;
 
-/** How a row's revealed controls share its end: its one menu button fits beside
- * the live status, and a plugin's own actions, however many, swap with it. */
+/** How a row's revealed controls share its end: everything moves over for its
+ * one menu button, and a plugin's own actions swap with its trailing text. */
 export type RowEndActions = "shift" | "swap";
 
 /**
  * Everything at the end of a sidebar row, in one fixed order:
  *
  * - `live` is what is happening now: agents working or the temporary clock,
- *   then unread. It moves over for the row's one menu button, and hides for
- *   a plugin's actions.
+ *   then unread. It moves over for the revealed controls, and working agents
+ *   show at any width.
  * - `mark` is what the conversation is, such as who can see it. It keeps the
  *   last spot, and the revealed controls sit just before it.
  */

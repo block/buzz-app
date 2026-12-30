@@ -146,21 +146,18 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     },
     generateSecretKey(),
   );
-  await rest();
-  // At this text size the name and the mark need the whole row, so working is
-  // only spoken.
-  await expect(row.getByRole("img", { name: /working in Alpha$/ })).toHaveCount(
-    1,
-  );
-  await expectInOrder(title, shared);
-  await setTextScale(1);
-  await rest();
-  await expect(badge).toBeVisible();
-  await expect(shared).toBeVisible();
-  await expectInOrder(title, badge, shared);
-  await row.hover();
-  await action.hover();
-  await expect(badge).toBeVisible();
+  // Working agents show at either text size, clear of the menu and the mark.
+  for (const scale of [2, 1]) {
+    await setTextScale(scale);
+    await rest();
+    await expectStatusClear(badge);
+    await expectInOrder(badge, shared);
+    await row.hover();
+    await action.hover();
+    await expect(action).toHaveCSS("opacity", "1");
+    await expectStatusClear(badge);
+    await expectInOrder(badge, action, shared);
+  }
   await expectRevealed(badge);
 
   // A shared row's menu sits before its mark; a private row's takes that spot.

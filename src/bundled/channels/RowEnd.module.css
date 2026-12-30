@@ -4,9 +4,10 @@
    - A mark keeps the last spot. It never hides or moves, so who can see a
      chat stays in view. The revealed controls sit just before it.
    - Without a mark, the revealed controls take the last spot.
-   - The row's one menu button: live status (working, clock, unread) moves over
-     to make room.
-   - A plugin's own actions: live status hides for them.
+   - Live status (working, clock, unread) moves over beside the revealed
+     controls. A plugin's own actions take the place of its trailing text.
+   - Working agents always show. In a tight row the title shortens, and the
+     clock and trailing text drop out.
 
    The row works out its state once and publishes it as properties. Its parts
    only read them, so hover never needs a layout pass. */
@@ -17,6 +18,8 @@
   --row-action-reserve: 0px;
   /* A mark's room, after the revealed controls. */
   --row-end-mark-room: 0px;
+  /* The gap before live status that the title takes back in a tight row. */
+  --row-end-title-gap: 0px;
 }
 .end,
 .live {
@@ -25,6 +28,8 @@
 }
 .live {
   gap: var(--space-2);
+  margin-inline: calc(-1 * var(--row-end-title-gap))
+    var(--row-end-text-gap, 0px);
 }
 .mark {
   display: inline-flex;
@@ -44,10 +49,10 @@
   );
 }
 /* Beside a mark, each drawn status carries the gap after it, so the dot drops
-   its own gap before. Unread that is only spoken takes none. Two rules with the
-   same declaration, for the reason given at the reveal below. */
-.end:has(> .mark) .live > [data-card-row-trailing]:last-child {
-  margin-inline-end: var(--space-2);
+   its own gap before. Unread that is only spoken takes none. The text's gap
+   sits outside its box, so live status can move by its own width. */
+.end:has(> .mark) > .live:has(> [data-card-row-trailing]) {
+  --row-end-text-gap: var(--space-2);
 }
 .end:has(> .mark)
   .live
@@ -68,12 +73,38 @@
   height: var(--sidebar-row-action-size);
   min-height: 0;
 }
-/* Large text in a narrow list: the title's few characters and the mark need the
-   whole row, so live status is only spoken. Written out because @apply would run
-   this file through Tailwind's optimizer, which lists the :has() rules above
-   together again. */
+/* Large text in a narrow list. Beside a mark or working agents there is no room
+   for the clock or text, so they are only spoken, and the title gives up its
+   last few characters. Written out because @apply would run this file through
+   Tailwind's optimizer, which lists the :has() rules together again. */
 @container (width <= 9.5rem) {
-  .end:has(> .mark) > .live > * {
+  .host:has([data-row-end-mark]) {
+    --row-end-title-floor: 0px;
+  }
+  .host:has([data-channel-working]) {
+    --row-end-title-floor: 0px;
+  }
+  .host:has([data-row-end-mark]):has([data-channel-working]) {
+    /* The badge's own padding parts it from the title. */
+    --row-end-title-gap: calc(var(--space-1) + var(--space-half));
+  }
+  .end:has(> .mark) > .live [data-channel-temporary] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .end:has(> .mark) > .live > [data-card-row-trailing] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .live:has([data-channel-working]) > [data-card-row-trailing] {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -85,18 +116,30 @@
 
 @media (hover: hover) and (pointer: fine) {
   .host[data-row-end-actions] {
-    --row-end-clip-to: inset(0 var(--row-action-reserve) 0 0);
+    --row-end-clip-by: calc(
+      var(--row-action-reserve) +
+      var(--row-end-title-gap)
+    );
+    --row-end-clip-to: inset(0 var(--row-end-clip-by) 0 0);
     --row-end-shift-to: translateX(calc(-1 * var(--row-action-reserve)));
-    --row-end-live-to: 1;
+    --row-end-status-to: translateX(0);
+    --row-end-text-to: 1;
     --row-end-hold: var(--sidebar-action-hover-duration, 0s);
   }
   .host[data-row-end-actions]:where(:dir(rtl)) {
-    --row-end-clip-to: inset(0 0 0 var(--row-action-reserve));
+    --row-end-clip-to: inset(0 0 0 var(--row-end-clip-by));
     --row-end-shift-to: translateX(var(--row-action-reserve));
   }
+  /* The text fades where it is. Moving live status past the text and back by its
+     own width puts it beside the controls, however long the text is. */
   .host[data-row-end-actions="swap"] {
-    --row-end-shift-to: translateX(0);
-    --row-end-live-to: 0;
+    --row-end-shift-to: translateX(100%);
+    --row-end-status-to: translateX(calc(-100% - var(--row-action-reserve)));
+    --row-end-text-to: 0;
+  }
+  .host[data-row-end-actions="swap"]:dir(rtl) {
+    --row-end-shift-to: translateX(-100%);
+    --row-end-status-to: translateX(calc(100% + var(--row-action-reserve)));
   }
 
   /* Revealed. Two rules with the same declarations: the build wraps a list of
@@ -104,7 +147,8 @@
   .host[data-row-end-actions]:is(:hover, [data-action-menu-open]) {
     --row-end-clip: var(--row-end-clip-to);
     --row-end-shift: var(--row-end-shift-to);
-    --row-end-live: var(--row-end-live-to);
+    --row-end-status: var(--row-end-status-to);
+    --row-end-text: var(--row-end-text-to);
     --row-end-action: 1;
     --row-end-action-events: auto;
     --row-end-hold: 0s;
@@ -113,7 +157,8 @@
     .host[data-row-end-actions]:has(:focus-visible) {
     --row-end-clip: var(--row-end-clip-to);
     --row-end-shift: var(--row-end-shift-to);
-    --row-end-live: var(--row-end-live-to);
+    --row-end-status: var(--row-end-status-to);
+    --row-end-text: var(--row-end-text-to);
     --row-end-action: 1;
     --row-end-action-events: auto;
     --row-end-hold: 0s;
@@ -131,11 +176,16 @@
     transition: opacity var(--row-end-hold, 0s) var(--easing-state);
   }
   .host .live {
-    opacity: var(--row-end-live, 1);
     transform: var(--row-end-shift, translateX(0));
-    transition:
-      transform var(--row-end-hold, 0s) step-end,
-      opacity 0s var(--row-end-hold, 0s);
+    transition: transform var(--row-end-hold, 0s) step-end;
+  }
+  .host .live > [data-channel-indicators] {
+    transform: var(--row-end-status, translateX(0));
+    transition: transform var(--row-end-hold, 0s) step-end;
+  }
+  .host .live > [data-card-row-trailing] {
+    opacity: var(--row-end-text, 1);
+    transition: opacity 0s var(--row-end-hold, 0s);
   }
   /* Text that moves over in a narrow list would reach the row's icon. */
   @container (width <= 9.5rem) {
@@ -163,7 +213,10 @@
       var(--row-end-mark-room)
     );
   }
-  .end:has(> .mark) .live {
-    margin-inline-end: var(--row-action-reserve);
+  .end:has(> .mark) > .live {
+    margin-inline-end: calc(
+      var(--row-action-reserve) +
+      var(--row-end-text-gap, 0px)
+    );
   }
 }

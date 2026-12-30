@@ -1,5 +1,5 @@
 import { threadPlacementPreference } from "../../features/messages/thread-preferences";
-import type { Panel } from "../../features/panels/service";
+import type { Panel, RegisteredPanel } from "../../features/panels/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 
 /** What the viewer opened from a view: a thread, a panel (a profile, a pull
@@ -38,6 +38,16 @@ export function placeOpening(
   if (opening.kind === "panel" && opening.panel.inline === false) return "tab";
   return "inline";
 }
+
+/** An agent's transcript, read as the view it was opened from is: under
+ * inline its tab opens over that view, in its pane, and moves to the side to
+ * be read next to it. */
+export const transcriptPanel = (panel: Pick<RegisteredPanel, "key">) =>
+  panel.key === "buzz.profiles/transcript";
+/** Whether `panel`'s new tab opens in the pane it was opened from, instead of
+ * the side pane every other panel's does. */
+export const opensOverView = (panel: Pick<RegisteredPanel, "key">) =>
+  transcriptPanel(panel) && threadPlacementPreference() === "inline";
 
 /** Whether `channel` shows a composer box, which an inline thread takes the
  * place of: not archived, not a guest's, writable unless only saved, on a

@@ -995,7 +995,7 @@ export class AuthFile {
   async list() {
     return Object.entries(await this.all()).map(([providerId, value]) => ({
       providerId,
-      type: value.type,
+      type: value?.type,
     }));
   }
   /** As pi-ai's stores do: a change that returns nothing, such as a refresh
@@ -1741,6 +1741,7 @@ const argumentsOf = (entries, callId) => {
 export function serve({
   data,
   models,
+  authFile,
   packages = { extensions: [], errors: [] },
   protectedAgent,
   dir = piDir(),
@@ -1822,7 +1823,7 @@ export function serve({
    * default. */
   async function choose({ provider, model, thinking, pick = {} }) {
     const defaults = await piDefaults(dir);
-    const id = provider || defaults.provider;
+    const id = pick.provider || provider || defaults.provider;
     const modelId =
       pick.model ||
       model ||
@@ -2417,7 +2418,18 @@ export function serve({
     const calls = new Set();
     let attempt;
     let parts = 0;
+    /** The newest entry whose answers' usage was sent. */
+    let counted = 0;
     const look = (view, initial) => {
+      const newest = view.entries.at(-1)?.id ?? 0;
+      if (!initial)
+        for (const entry of view.entries)
+          for (const message of entry.id > counted ? (entry.model ?? []) : [])
+            if (message.role === "assistant" && message.usage) {
+              const { responseId, model, usage } = message;
+              send({ type: "usage", message: { responseId, model, usage } });
+            }
+      counted = Math.max(counted, newest);
       const live = view.docs["pi.live"] ?? {};
       // A run that answered keeps `run` while its `afterRun` tasks finish; a
       // new request then starts the next run, not steers this one.
@@ -2522,8 +2534,12 @@ export function serve({
       throw error;
     }
     // A one-off turn's conversation, with no place, is not used again.
-    if (!opened.contexts.has(record.conversationId))
+    if (!opened.contexts.has(record.conversationId)) {
       opened.cores.delete(record.conversationId);
+      const watched = opened.watched.get(record.conversationId);
+      opened.watched.delete(record.conversationId);
+      (await watched?.catch(() => undefined))?.observation.detach();
+    }
     if (record.status !== "done") {
       const detail = CUT_OFF[record.reason] ?? record.detail;
       const failed = opened.failed.get(id) ?? {
@@ -2978,6 +2994,15 @@ export function serve({
     /** Pi's providers, as they are now. */
     async providers() {
       const providers = [];
+      // Only report the kind of credential that can be removed here.
+      // Environment credentials can remain usable after a sign-out. A file
+      // that can't be read lists none: the gateway and the environment work
+      // without it.
+      const saved = new Map();
+      const entries = (await authFile?.list().catch(() => [])) ?? [];
+      for (const { providerId, type } of entries) {
+        if (type === "api_key" || type === "oauth") saved.set(providerId, type);
+      }
       for (const provider of models.getProviders()) {
         if (!models.getModels(provider.id).length) continue;
         const auth = await models.checkAuth(provider.id).catch(() => undefined);
@@ -2987,6 +3012,7 @@ export function serve({
           key: Boolean(provider.auth.apiKey),
           signsIn: Boolean(provider.auth.oauth),
           ...(auth ? { configured: auth.source ?? auth.type } : {}),
+          ...(saved.has(provider.id) && { saved: saved.get(provider.id) }),
         });
       }
       providers.sort((a, b) => a.name.localeCompare(b.name));
@@ -3032,6 +3058,11 @@ export function serve({
           );
         },
       });
+    },
+    async logout({ provider }) {
+      if (protectedAgent || !authFile || !models.getProvider(provider))
+        throw new Error("Remove saved credentials in Pi setup");
+      await models.logout(provider);
     },
     /** Signs in to a provider with Pi's own sign-in for it, asking the
      * plugin each of its questions and telling it each step, such as the
@@ -3440,8 +3471,8 @@ export function serve({
       return delivered;
     },
     /** A one-off turn in a conversation of its own, with no default
-     * destination for its tools. Nothing watches it: it has no other
-     * requests, and no Activity. */
+     * destination for its tools. It has no other requests and no Activity:
+     * it is watched only for its usage, until it settles. */
     async once({ agent, gatewayTurn, ...turn }) {
       const opened = await agentOf(agent);
       opened.compaction.use(turn.compactAt);
@@ -3458,6 +3489,7 @@ export function serve({
         }));
       opened.conversations.add(conversation.id);
       try {
+        await watch(opened, conversation.id);
         return await submit(opened, conversation, turn, false);
       } catch (error) {
         if (bound)
@@ -3731,14 +3763,19 @@ export function serve({
 
 if (process.env.BUZZ_PI_HOST === "1") {
   const dir = piDir();
-  const models = builtinModels({
-    credentials: new AuthFile(join(dir, "auth.json")),
-  });
+  const credentials = new AuthFile(join(dir, "auth.json"));
+  const models = builtinModels({ credentials });
   models.setProvider(databricksProvider());
   const packages = await loadPackages(dir);
   for (const provider of packages.providers) models.setProvider(provider);
   for (const { source, error } of packages.errors)
     console.error(`Pi could not load the package ${source}: ${error}`);
-  const { stop } = serve({ data: process.argv[1], models, packages, dir });
+  const { stop } = serve({
+    data: process.argv[1],
+    models,
+    authFile: credentials,
+    packages,
+    dir,
+  });
   process.on("SIGTERM", stop);
 }

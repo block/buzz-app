@@ -19,11 +19,19 @@ import {
   nativeRelayRequest,
   nativeRelaySigner,
   nativeWriteKinds,
+  verifyNativeEvents,
+  verifyNativeSignatures,
   verifyNativeStored,
 } from "./native";
 import { ApiPaused } from "./http-admission";
 import { RelayReadTooLarge } from "./errors";
-import { keypair, message, nativeSignatureChecks, signed } from "./testing";
+import {
+  keypair,
+  message,
+  nativeEventChecks,
+  nativeSignatureChecks,
+  signed,
+} from "./testing";
 import { createOutbox, type OutgoingEvent, PublishRejected } from "./outbox";
 import { createMessages } from "./messages";
 import { createRelaySession } from "./session";
@@ -67,7 +75,9 @@ const received = new Map<string, Uint8Array[]>();
 let uploadResponse: () => { status?: number; body: unknown };
 const cancels: string[] = [];
 let hangUploads = false;
-let preparedResponse: (() => { status?: number; body: unknown }) | undefined;
+let preparedResponse:
+  | (() => { status?: number; body: unknown; localError?: string })
+  | undefined;
 const owners: ReturnType<typeof createOutbox>[] = [];
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -100,6 +110,7 @@ beforeEach(() => {
     if (command === "identity_restore") return viewer.pubkey;
     if (command === "relay_verify_signatures")
       return nativeSignatureChecks(args);
+    if (command === "relay_verify_events") return nativeEventChecks(args);
     if (command === "relay_sign") {
       expect(
         Object.keys((args as { event: EventTemplate }).event).sort(),
@@ -159,7 +170,10 @@ beforeEach(() => {
         : uploadResponse();
       return {
         status: result.status ?? 200,
-        headers: {},
+        headers:
+          "localError" in result
+            ? { "x-buzz-preparation-error": result.localError }
+            : {},
         body:
           typeof result.body === "string"
             ? result.body
@@ -178,12 +192,69 @@ it("verifies stored events through native signature checks without connecting", 
   ]);
   expect(restored.map((event) => event.id)).toEqual([profile.id]);
   expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-    "relay_verify_signatures",
+    "relay_verify_events",
   ]);
   await expect(
     verifyNativeStored([{ ...profile, content: "changed" }]),
   ).rejects.toThrow();
   expect(requests).toEqual([]);
+});
+it("chunks large native verification batches within Rust claim and byte limits and honors AbortSignal", async () => {
+  const claim = {
+    id: "a".repeat(64),
+    pubkey: "b".repeat(64),
+    sig: "c".repeat(128),
+  };
+  const manyClaims = Array.from({ length: 4098 }, () => claim);
+  const previous = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "relay_verify_signatures") {
+      const { claims } = args as { claims: Array<typeof claim> };
+      if (claims.length > 4096) throw new Error("too many claims");
+      return claims.map(() => true);
+    }
+    if (command === "relay_verify_events") {
+      const { events } = args as { events: Array<{ content: string }> };
+      const totalBytes = events.reduce(
+        (sum, item) => sum + item.content.length,
+        0,
+      );
+      if (totalBytes > 2 * 1024 * 1024) throw new Error("batch too large");
+      return events.map(() => true);
+    }
+    return previous?.(command, args);
+  });
+
+  const claimResults = await verifyNativeSignatures(manyClaims);
+  expect(claimResults).toHaveLength(4098);
+  expect(claimResults.every(Boolean)).toBe(true);
+
+  const largeEvent = signed(viewer, {
+    kind: 9,
+    tags: [["h", "general"]],
+    content: "x".repeat(1_200_000),
+  });
+  const eventResults = await verifyNativeEvents([largeEvent, largeEvent]);
+  expect(eventResults).toEqual([true, true]);
+
+  const aborted = new AbortController();
+  aborted.abort(new Error("cancelled"));
+  await expect(
+    verifyNativeEvents([largeEvent], aborted.signal),
+  ).rejects.toThrow("cancelled");
+
+  const midAbort = new AbortController();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "relay_verify_events") {
+      midAbort.abort(new Error("stopped mid-chunk"));
+      const { events } = args as { events: unknown[] };
+      return events.map(() => true);
+    }
+    return previous?.(command, args);
+  });
+  await expect(
+    verifyNativeEvents([largeEvent, largeEvent], midAbort.signal),
+  ).rejects.toThrow("stopped mid-chunk");
 });
 it("requires the relay self key, never its operator contact pubkey", async () => {
   vi.mocked(invoke).mockResolvedValueOnce({
@@ -303,6 +374,20 @@ it.each([
   async (supported_extensions, expected) => {
     discovery = { supported_extensions };
     expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+  },
+);
+it.each([
+  [undefined, undefined],
+  [["buzz-groups"], undefined],
+  ["buzz-mentionable-groups", undefined],
+  [["buzz-groups", "buzz-mentionable-groups"], true],
+])(
+  "exposes mentionableGroups only with an explicit buzz-mentionable-groups advertisement: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).mentionableGroups).toBe(
+      expected,
+    );
   },
 );
 it.each([
@@ -599,11 +684,9 @@ it("authenticates live traffic with the native signer and verifies incoming chan
       channelId: "channel",
     });
     expect(vi.mocked(invoke).mock.calls).toContainEqual([
-      "relay_verify_signatures",
+      "relay_verify_events",
       {
-        claims: [
-          { id: incoming.id, pubkey: incoming.pubkey, sig: incoming.sig },
-        ],
+        events: [incoming],
       },
     ]);
     expect(
@@ -1023,6 +1106,7 @@ it("routes lifecycle sign/publish separately from the message writer and preserv
     if (command === "identity_restore") return viewer.pubkey;
     if (command === "relay_verify_signatures")
       return nativeSignatureChecks(args);
+    if (command === "relay_verify_events") return nativeEventChecks(args);
     if (command === "relay_http")
       return {
         status: 200,
@@ -1142,6 +1226,40 @@ it("opens direct messages through a purpose-bound command and validates the resu
   ).rejects.toThrow("invalid direct message");
 });
 
+it("signs reminder deletions through their own command and checks the event it returns", async () => {
+  const transport = await connectNativeTransport(community);
+  const signDeletion = transport.reminders?.signDeletion;
+  assert.exists(signDeletion);
+  const d = "0123456789abcdef0123456789abcdef";
+  const intent = { d, createdAt: 1_700_000_000 };
+  const coordinate = ["a", `30300:${viewer.pubkey}:${d}`];
+  const k = ["k", "30300"];
+  const event = (tags: string[][], kind = 5, key = viewer) =>
+    signed(key, { kind, content: "", tags, created_at: intent.createdAt });
+  const good = event([coordinate, k]);
+  vi.mocked(invoke).mockResolvedValueOnce(good);
+  expect(
+    await signDeletion(intent, new AbortController().signal),
+  ).toMatchObject({ id: good.id, kind: 5 });
+  expect(vi.mocked(invoke).mock.lastCall).toEqual([
+    "relay_sign_reminder_deletion",
+    { intent },
+  ]);
+  // Another coordinate, author or kind, or a deletion the relay would refuse
+  // for lacking its `k`, never reaches the writer.
+  for (const bad of [
+    event([["a", `30300:${viewer.pubkey}:${"f".repeat(32)}`], k]),
+    event([coordinate, k], 5, relay),
+    event([coordinate, k], 30300),
+    event([coordinate]),
+  ]) {
+    vi.mocked(invoke).mockResolvedValueOnce(bad);
+    await expect(
+      signDeletion(intent, new AbortController().signal),
+    ).rejects.toThrow("Invalid reminder deletion");
+  }
+});
+
 it("hands the command's refusal words to every caller as an Error, so an addition can ask", async () => {
   const transport = await connectNativeTransport(community);
   assert.exists(transport.openDirectMessage);
@@ -1227,15 +1345,15 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
   const original = dispatch.getMockImplementation();
   let observerCalls = 0;
   dispatch.mockImplementation(async (command, args) => {
-    if (command === "relay_agent_observer") {
-      if (++observerCalls === 1) return decoded.promise;
-      const event = (args as { event: VerifiedEvent }).event;
-      return {
+    if (command === "relay_agent_observer_batch") {
+      if (++observerCalls === 1) return [await decoded.promise];
+      const events = (args as { events: VerifiedEvent[] }).events;
+      return events.map((event) => ({
         id: event.id,
         agent: event.pubkey,
         createdAt: event.created_at,
         plaintext: "{}",
-      };
+      }));
     }
     return original?.(command, args);
   });
@@ -1281,7 +1399,7 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     await old.receive(["EVENT", route[1], frame]);
     expect(
       dispatch.mock.calls.some(
-        ([command]) => command === "relay_agent_observer",
+        ([command]) => command === "relay_agent_observer_batch",
       ),
     ).toBe(true);
     old.onclose?.();
@@ -1314,10 +1432,319 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     });
     await current.receive(["EVENT", nextRoute[1], fresh]);
     await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(1));
-    expect(observer.mock.calls[0]?.[0].id).toBe(fresh.id);
+    expect(observer.mock.calls[0]?.[0][0].frame.id).toBe(fresh.id);
   } finally {
     traffic.dispose();
     random.mockRestore();
+  }
+});
+
+it("decodes observer frames in parallel while delivering them in arrival order", async () => {
+  const sockets: Socket[] = [];
+  class Socket {
+    readyState = 1;
+    onopen?: (event: Event) => unknown;
+    onmessage?: (event: { data: string }) => Promise<void>;
+    onclose?: () => void;
+    sent: unknown[][] = [];
+    constructor() {
+      sockets.push(this);
+    }
+    send(raw: string) {
+      this.sent.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+    async receive(value: unknown) {
+      await this.onmessage?.({ data: JSON.stringify(value) });
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const first = deferred<unknown>();
+  const second = deferred<unknown>();
+  let rejectThird!: (reason?: unknown) => void;
+  const third = {
+    promise: new Promise<unknown>((_resolve, reject) => {
+      rejectThird = reject;
+    }),
+  };
+  const fourth = deferred<unknown>();
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  const pending = [first, second, third, fourth];
+  let started = 0;
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_agent_observer_batch") {
+      const next = pending[started++];
+      if (next) return [await next.promise];
+    }
+    return original?.(command, args);
+  });
+  const transport = await connectNativeTransport(community);
+  const observer = vi.fn();
+  const traffic = transport.subscribe?.({
+    receive: vi.fn(),
+    state: vi.fn(),
+    established: vi.fn(),
+    denied: vi.fn(),
+    observer,
+  });
+  assert.exists(traffic);
+  try {
+    traffic.observe?.(1);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0];
+    assert.exists(socket);
+    socket.onopen?.(new Event("open"));
+    await socket.receive(["AUTH", "nonce"]);
+    const proof = socket.sent.find(
+      ([kind]) => kind === "AUTH",
+    )?.[1] as VerifiedEvent;
+    await socket.receive(["OK", proof.id, true]);
+    const route = socket.sent.find(
+      ([kind, , filter]) =>
+        kind === "REQ" &&
+        (filter as { kinds?: number[] }).kinds?.includes(24200),
+    );
+    assert.exists(route);
+    await socket.receive(["EOSE", route[1]]);
+    const now = Math.floor(Date.now() / 1000);
+    const frameA = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [["p", viewer.pubkey]],
+      content: "cipher-a",
+    });
+    const frameB = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [["p", viewer.pubkey]],
+      content: "cipher-b",
+    });
+    const frameC = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [["p", viewer.pubkey]],
+      content: "cipher-c",
+    });
+    const frameD = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [["p", viewer.pubkey]],
+      content: "cipher-d",
+    });
+    await socket.receive(["EVENT", route[1], frameA]);
+    await socket.receive(["EVENT", route[1], frameB]);
+    await socket.receive(["EVENT", route[1], frameC]);
+    await socket.receive(["EVENT", route[1], frameD]);
+    expect(started).toBe(4);
+    second.resolve({
+      id: frameB.id,
+      agent: frameB.pubkey,
+      createdAt: frameB.created_at,
+      plaintext: '{"seq":2}',
+    });
+    fourth.resolve({
+      id: frameD.id,
+      agent: frameD.pubkey,
+      createdAt: frameD.created_at,
+      plaintext: '{"seq":4}',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(observer).not.toHaveBeenCalled();
+    first.resolve({
+      id: frameA.id,
+      agent: frameA.pubkey,
+      createdAt: frameA.created_at,
+      plaintext: '{"seq":1}',
+    });
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
+    expect(
+      observer.mock.calls.flatMap(([items]) =>
+        items.map((item: { frame: { id: string } }) => item.frame.id),
+      ),
+    ).toEqual([frameA.id, frameB.id]);
+    rejectThird(new Error("invalid envelope"));
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(3));
+    expect(
+      observer.mock.calls.flatMap(([items]) =>
+        items.map((item: { frame: { id: string } }) => item.frame.id),
+      ),
+    ).toEqual([frameA.id, frameB.id, frameD.id]);
+  } finally {
+    traffic.dispose();
+  }
+});
+
+it("coalesces interleaved observer telemetry into one batch IPC call and isolates invalid slots", async () => {
+  const sockets: Socket[] = [];
+  class Socket {
+    readyState = 1;
+    onopen?: (event: Event) => unknown;
+    onmessage?: (event: { data: string }) => Promise<void>;
+    onclose?: () => void;
+    sent: unknown[][] = [];
+    constructor() {
+      sockets.push(this);
+    }
+    send(raw: string) {
+      this.sent.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+    receiveSync(value: unknown) {
+      void this.onmessage?.({ data: JSON.stringify(value) });
+    }
+    async receive(value: unknown) {
+      await this.onmessage?.({ data: JSON.stringify(value) });
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  const batchSizes: number[] = [];
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_agent_observer_batch") {
+      const events = (args as { events: VerifiedEvent[] }).events;
+      batchSizes.push(events.length);
+      return events.map((event, idx) =>
+        idx === 1
+          ? null
+          : {
+              id: event.id,
+              agent: event.pubkey,
+              createdAt: event.created_at,
+              plaintext: JSON.stringify({ seq: idx + 1 }),
+            },
+      );
+    }
+    return original?.(command, args);
+  });
+  const transport = await connectNativeTransport(community);
+  const observer = vi.fn();
+  const traffic = transport.subscribe?.({
+    receive: vi.fn(),
+    state: vi.fn(),
+    established: vi.fn(),
+    denied: vi.fn(),
+    observer,
+  });
+  assert.exists(traffic);
+  try {
+    traffic.observe?.(1);
+    traffic.update(["ch-1"]);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0];
+    assert.exists(socket);
+    socket.onopen?.(new Event("open"));
+    await socket.receive(["AUTH", "nonce"]);
+    const proof = socket.sent.find(
+      ([kind]) => kind === "AUTH",
+    )?.[1] as VerifiedEvent;
+    await socket.receive(["OK", proof.id, true]);
+    const observerRoute = socket.sent.find(
+      ([kind, , filter]) =>
+        kind === "REQ" &&
+        (filter as { kinds?: number[] }).kinds?.includes(24200),
+    );
+    const channelRoute = socket.sent.find(
+      ([kind, , filter]) =>
+        kind === "REQ" &&
+        (filter as { "#h"?: string[] })["#h"]?.includes("ch-1"),
+    );
+    assert.exists(observerRoute);
+    assert.exists(channelRoute);
+    await socket.receive(["EOSE", observerRoute[1]]);
+    await socket.receive(["EOSE", channelRoute[1]]);
+    const now = Math.floor(Date.now() / 1000);
+    const frames = [0, 1, 2, 3].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: idx === 2 ? now - 10 : now,
+        tags: [["p", viewer.pubkey]],
+        content: `cipher-${idx}`,
+      }),
+    );
+    // Signed event with a lone UTF-16 surrogate must be skipped before Rust IPC
+    // so serde_json cannot reject valid sibling frames.
+    const loneSurrogate = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [
+        ["p", viewer.pubkey],
+        ["x", "a\ud800b"],
+      ],
+      content: "cipher-bad-utf16",
+    });
+    const typing = signed(keypair(), {
+      kind: 20002,
+      created_at: now,
+      tags: [["h", "ch-1"]],
+      content: "",
+    });
+    // Interleave typing and a lone-surrogate frame between observer frames in one burst.
+    socket.receiveSync(["EVENT", observerRoute[1], frames[0]]);
+    socket.receiveSync(["EVENT", channelRoute[1], typing]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[1]]);
+    socket.receiveSync(["EVENT", observerRoute[1], loneSurrogate]);
+    socket.receiveSync(["EVENT", channelRoute[1], typing]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[2]]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[3]]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(1));
+    expect(batchSizes).toEqual([4]);
+    const delivered = observer.mock.calls[0]?.[0] as {
+      frame: { id: string };
+      stale: boolean;
+    }[];
+    expect(
+      delivered.map((item) => ({ id: item.frame.id, stale: item.stale })),
+    ).toEqual([
+      { id: frames[0]?.id, stale: false },
+      { id: frames[2]?.id, stale: true },
+      { id: frames[3]?.id, stale: false },
+    ]);
+
+    // A burst exceeding the 2 MiB Rust batch byte budget chunks instead of dropping neighbors.
+    batchSizes.length = 0;
+    observer.mockClear();
+    const largeContent = "a".repeat(900 * 1024);
+    const largeFrames = [0, 1, 2].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: now,
+        tags: [["p", viewer.pubkey]],
+        content: `${largeContent}-${idx}`,
+      }),
+    );
+    for (const frame of largeFrames)
+      socket.receiveSync(["EVENT", observerRoute[1], frame]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
+    expect(batchSizes).toEqual([2, 1]);
+
+    // A throwing observer callback must not stall subsequent observer deliveries.
+    observer.mockClear();
+    observer.mockImplementationOnce(() => {
+      throw new Error("subscriber failure");
+    });
+    const afterThrow = [0, 1].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: now,
+        tags: [["p", viewer.pubkey]],
+        content: `after-throw-${idx}`,
+      }),
+    );
+    await socket.receive(["EVENT", observerRoute[1], afterThrow[0]]);
+    await socket.receive(["EVENT", observerRoute[1], afterThrow[1]]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
+    expect(observer.mock.calls[1]?.[0][0].frame.id).toBe(afterThrow[1]?.id);
+  } finally {
+    traffic.dispose();
   }
 });
 
@@ -1570,6 +1997,7 @@ it("uploads exact bytes natively and validates the relay descriptor", async () =
 it.each([
   [422, { error: "metadata forbidden" }, "metadata"],
   [500, "internal error", "failed"],
+  [503, { code: "broken_ffmpeg" }, "failed"],
 ])(
   "maps relay upload status %i to a user-facing failure",
   async (status, body, code) => {
@@ -1881,6 +2309,72 @@ it("reads the complete snapshot and activity through the native query route", as
   ).rejects.toThrow("Activity filter rejected");
 });
 
+it("verifies native snapshots with the session signature check", async () => {
+  discovery = {
+    read_state_snapshot: {
+      version: 1,
+      community_id: "11111111-1111-4111-8111-111111111111",
+    },
+  };
+  const transport = await connectNativeTransport(community);
+  assert.exists(transport.readStateSnapshot);
+  const signal = new AbortController().signal;
+  const events = Array.from({ length: 13 }, (_, index) =>
+    signed(viewer, {
+      kind: 30078,
+      content: `fixture-${index}`,
+      tags: [["d", `fixture-${String(index).padStart(3, "0")}`]],
+    }),
+  );
+  const envelope = (snapshotEvents: readonly unknown[]) => ({
+    read_state_snapshot: 1,
+    complete: true,
+    pubkey: viewer.pubkey,
+    community_id: "11111111-1111-4111-8111-111111111111",
+    snapshot_id: "a".repeat(64),
+    events: snapshotEvents,
+  });
+  respond = () => ({ body: envelope(events) });
+  const checks = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "relay_verify_events");
+  const accepted = await transport.readStateSnapshot(
+    signal,
+    "synthetic",
+    "foreground",
+  );
+  expect(accepted.map((event) => event.id)).toEqual(
+    events.map((event) => event.id),
+  );
+  expect(checks()).toHaveLength(1);
+  const [, sent] = checks()[0] ?? [];
+  expect(sent).toMatchObject({ events: { length: events.length } });
+
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-warm", "foreground"),
+  ).resolves.toHaveLength(events.length);
+  expect(checks()).toHaveLength(1);
+
+  const first = events[0];
+  assert.exists(first);
+  const forged = { ...first, sig: "0".repeat(128) };
+  respond = () => ({ body: envelope([forged]) });
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-invalid", "foreground"),
+  ).rejects.toThrow("Relay supplied a malformed or invalidly signed event");
+
+  const foreign = signed(keypair(), {
+    kind: 30078,
+    content: "fictional foreign principal",
+    tags: [["d", "fixture-foreign"]],
+  });
+  respond = () => ({ body: envelope([foreign]) });
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-scope", "foreground"),
+  ).rejects.toThrow("Snapshot contains another principal or kind");
+});
+
 it("prepares HEIC and video in the native upload without dev-broker fetches", async () => {
   const transport = await connectNativeTransport(community);
   assert(transport.uploadAttachment);
@@ -1929,6 +2423,14 @@ it("prepares HEIC and video in the native upload without dev-broker fetches", as
     size: 7,
   });
   expect(uploads.at(-1)?.headers["x-buzz-preparation"]).toBe("video:avi");
+  preparedResponse = () => ({
+    status: 503,
+    localError: "broken_ffmpeg",
+    body: {},
+  });
+  await expect(
+    transport.uploadAttachment(avi, new AbortController().signal),
+  ).rejects.toMatchObject({ code: "broken_ffmpeg" });
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -1939,7 +2441,11 @@ it("refuses native preparation failures and does not accept a mismatched prepare
     [new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99])],
     "a.heic",
   );
-  preparedResponse = () => ({ status: 503, body: { code: "ffmpeg" } });
+  preparedResponse = () => ({
+    status: 503,
+    localError: "ffmpeg",
+    body: { code: "ffmpeg" },
+  });
   await expect(
     transport.uploadAttachment(heic, new AbortController().signal),
   ).rejects.toMatchObject({ code: "ffmpeg" });
@@ -2400,4 +2906,100 @@ it("a relay /buzz/v1 refusal keeps its status and code natively; a rate limit pa
   const sent = requests.length;
   await expect(read()).rejects.toBeInstanceOf(ApiPaused);
   expect(requests).toHaveLength(sent);
+});
+
+function encodeRelayFrame(
+  meta: { status: number; headers: Record<string, string>; verified: boolean },
+  body: string,
+): ArrayBuffer {
+  const enc = new TextEncoder();
+  const metaBytes = enc.encode(JSON.stringify(meta));
+  const bodyBytes = enc.encode(body);
+  const frame = new Uint8Array(4 + metaBytes.length + bodyBytes.length);
+  new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+  frame.set(metaBytes, 4);
+  frame.set(bodyBytes, 4 + metaBytes.length);
+  return frame.buffer;
+}
+
+it("decodes binary and postMessage array frames, skips verify IPC when pre-verified, and falls back when unverified", async () => {
+  const binaryCommunity = "wss://binary-query.test";
+  const transport = await connectNativeTransport(binaryCommunity);
+  const validEvent = signed(viewer, {
+    kind: 9,
+    created_at: 1700000000,
+    tags: [["h", "chan-1"]],
+    content: "hello binary query",
+  });
+  let verifyEventsCalls = 0;
+  let verifySignaturesCalls = 0;
+  let nextResult: unknown = encodeRelayFrame(
+    { status: 200, headers: {}, verified: true },
+    JSON.stringify([validEvent]),
+  );
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_verify_events") {
+      verifyEventsCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_verify_signatures") {
+      verifySignaturesCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_http") {
+      if ((args as { path?: string }).path === "/query")
+        expect((args as { verifyEvents?: boolean }).verifyEvents).toBe(true);
+      return nextResult;
+    }
+    return original?.(command, args);
+  });
+
+  // 1. Pre-verified binary frame: zero follow-up verify IPC calls, admitted & frozen.
+  const admitted = await transport.query([{ kinds: [9], limit: 10 }]);
+  expect(admitted).toHaveLength(1);
+  expect(admitted[0]?.id).toBe(validEvent.id);
+  expect(Object.isFrozen(admitted[0])).toBe(true);
+  expect(verifyEventsCalls).toBe(0);
+  expect(verifySignaturesCalls).toBe(0);
+
+  // 2. Tauri postMessage fallback serializes Vec<u8> as number[]: preserves non-200 status, headers, body.
+  nextResult = Array.from(
+    new Uint8Array(
+      encodeRelayFrame(
+        { status: 503, headers: { "retry-after": "7" }, verified: false },
+        JSON.stringify({ error: "busy" }),
+      ),
+    ),
+  );
+  const fallback = await nativeRelayRequest(binaryCommunity, "/");
+  expect(fallback.status).toBe(503);
+  expect(fallback.headers.get("retry-after")).toBe("7");
+  expect(await fallback.json()).toEqual({ error: "busy" });
+
+  // Malformed non-frame payloads reject rather than defaulting to empty 200.
+  nextResult = { unexpected: true };
+  await expect(nativeRelayRequest(binaryCommunity, "/")).rejects.toThrow(
+    /Malformed native relay response/,
+  );
+
+  // 3. Unverified binary frame (even with spoofed header) falls back to relay_verify_events and rejects bad events.
+  const freshBad = {
+    ...signed(viewer, {
+      kind: 9,
+      created_at: 1700000001,
+      tags: [["h", "chan-1"]],
+      content: "fresh event",
+    }),
+    content: "tampered fresh event",
+  };
+  nextResult = encodeRelayFrame(
+    { status: 200, headers: { "x-buzz-verified": "1" }, verified: false },
+    JSON.stringify([freshBad]),
+  );
+  await expect(transport.query([{ kinds: [9], limit: 10 }])).rejects.toThrow(
+    /malformed or invalidly signed/i,
+  );
+  expect(verifyEventsCalls).toBe(1);
 });

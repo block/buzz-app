@@ -47,7 +47,13 @@ export async function setup({
   jev = undefined as ConstructorParameters<typeof TypeSafeKeys>[0] | undefined,
   binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
   sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
+    | (Pick<
+        NonNullable<AgentType<Config>["sessionControls"]>,
+        "state" | "run"
+      > &
+        Partial<
+          Pick<NonNullable<AgentType<Config>["sessionControls"]>, "scope">
+        >)
     | undefined,
   resumes = false,
   credentialsRenewed = undefined as AgentType<Config>["credentialsRenewed"],
@@ -211,7 +217,12 @@ export async function setup({
             { id: "high", label: "High" },
           ],
         },
-        { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
+        {
+          id: "deep",
+          aliases: ["other/deep"],
+          label: "Deep",
+          efforts: [{ id: "max", label: "Max" }],
+        },
       ],
     }),
     run,
@@ -273,6 +284,7 @@ export async function setup({
     reconnecting: fake.reconnecting,
     reload: fake.reload,
     recover: fake.recover,
+    resettleProfiles: fake.resettleProfiles,
     live: fake.live,
     unrouted: fake.unrouted,
     learned: fake.learned,

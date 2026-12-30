@@ -195,6 +195,11 @@ export type RunnerHandleHost = {
 export type RunnerWakeControls = Readonly<{
   wakes(key: AgentKey, filter?: WakeFilter): WakeList;
   cancelWake(key: AgentKey, id: string, interest?: string): WakeSummary;
+  cancelWakeSaved(
+    key: AgentKey,
+    id: string,
+    interest?: string,
+  ): Promise<WakeSummary>;
 }>;
 
 /** Minimal runner slice needed to synthesize an AgentHandle. */
@@ -344,6 +349,8 @@ function createRunnerAttention(
       wakes: (filter?: WakeFilter) => wakeControls.wakes(key, filter),
       cancelWake: (id: string, interest?: string) =>
         wakeControls.cancelWake(key, id, interest),
+      cancelWakeSaved: (id: string, interest?: string) =>
+        wakeControls.cancelWakeSaved(key, id, interest),
       write: async (
         slug: string,
         value: AttentionValue | null,
@@ -616,8 +623,6 @@ export function createRunnerHandle(
           return host.threadsApart?.(agent, channelId);
         },
         isRoutedSubthread,
-        // Deprecated name, kept for plugins written against older hosts.
-        isTaskThread: isRoutedSubthread,
         quietOwnerMentions: (channelId: string, root?: string) => {
           lifetime.throwIfAborted();
           return host.quietOwnerMentions?.(agent, channelId, root);

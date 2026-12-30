@@ -2,8 +2,14 @@ import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 import { channelAt } from "../relay/list-index";
 import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
+import {
+  Fragment,
+  useMemo,
+  useSyncExternalStore,
+  type ComponentPropsWithRef,
+  type ReactNode,
+} from "react";
+import { RobotIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
@@ -18,6 +24,50 @@ import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
+const emptyUnnamed: ReadonlySet<string> = new Set();
+const unnamedSnapshot = () => emptyUnnamed;
+
+/** A real loaded display name for `key` from profiles or agents, ignoring
+ * key-prefix fallbacks (`nameIsFallback`). */
+function loadedProfileName(
+  key: string,
+  profiles: ReadonlyMap<string, Profile>,
+  agents: AgentLibrary["identities"],
+): string | undefined {
+  const profile = profiles.get(key);
+  if (profile && !profile.nameIsFallback && profile.name.trim())
+    return profile.name;
+  return agents.find((entry) => entry.pubkey === key)?.name.trim() || undefined;
+}
+
+/** Identities whose completed profile lookup found no name. Subscribes only
+ * when `enabled` so messages without profile links pay no listener cost. */
+export function useUnnamedProfiles(
+  session: RelaySession | ComposerSession | undefined,
+  enabled: boolean,
+): ReadonlySet<string> {
+  const profiles = enabled ? session?.profiles : undefined;
+  return useSyncExternalStore(
+    profiles?.unnamed ? profiles.subscribe : noop,
+    profiles?.unnamed ?? unnamedSnapshot,
+    unnamedSnapshot,
+  );
+}
+
+/** Whether an explicit profile link can render as a chip without using the
+ * sender's label: either a real name resolves for `key`, or a completed lookup
+ * confirmed `key` has no name (`unnamed` or `nameIsFallback`). */
+export function profileLinkChipReady(
+  key: string,
+  profiles: ReadonlyMap<string, Profile>,
+  agents: AgentLibrary["identities"],
+  resolveName: (pubkey: string, fallback: string) => string,
+  unnamed: ReadonlySet<string>,
+): boolean {
+  const loaded = loadedProfileName(key, profiles, agents);
+  if (resolveName(key, loaded ?? "")) return true;
+  return unnamed.has(key) || !!profiles.get(key)?.nameIsFallback;
+}
 /** Each directory snapshot's verified usernames, with how many people hold
  * each, built once per snapshot rather than once per chip. */
 const handleHolders = new WeakMap<
@@ -51,25 +101,27 @@ export function MentionLabel({
   label: string;
   avatar?: string | undefined;
 }) {
-  const Icon = agent ? RobotIcon : AtIcon;
   const lead = graphemes.segment(label).containing(0)?.segment ?? "";
   return (
     <>
       <span className={styles.lead}>
         <span role="img" aria-label={agent ? "agent @" : "@"}>
-          {avatar ? (
+          {avatar || !agent ? (
             <span className="inline-chip-avatar">
               <Avatar
                 src={avatar}
                 alt=""
                 fallback={label}
-                fallbackContent={<Icon aria-hidden="true" />}
+                decorativeInitial
+                fallbackContent={
+                  agent ? <RobotIcon aria-hidden="true" /> : undefined
+                }
                 size="fill"
                 shape={agent ? "squircle" : "circle"}
               />
             </span>
           ) : (
-            <Icon aria-hidden="true" className={styles.icon} />
+            <RobotIcon aria-hidden="true" className={styles.icon} />
           )}
         </span>
         {lead}
@@ -108,7 +160,7 @@ export function ProfileMention({
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
   onOpen?: ((target: string) => unknown) | undefined;
-  /** Without it the chip keeps its icon. */
+  /** Resolves remote avatars. Inline pictures need no media lookup. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
 }) {
   const key = profileKey(target);
@@ -140,11 +192,13 @@ export function ProfileMention({
       ? shown
       : resolveName(
           key,
-          claimed
-            ? key.slice(0, 10)
-            : unchecked
-              ? (profiles.get(key)?.name ?? shown)
-              : shown,
+          !signed
+            ? (loadedProfileName(key, profiles, agents) ?? key.slice(0, 10))
+            : claimed
+              ? key.slice(0, 10)
+              : unchecked
+                ? (profiles.get(key)?.name ?? shown)
+                : shown,
         );
   const avatar = key
     ? avatarMedia(profiles.get(key)?.picture, media)
@@ -156,12 +210,13 @@ export function ProfileMention({
       type={onOpen ? "button" : undefined}
       className={styles.link}
       data-mention-kind={agent ? "agent" : "person"}
-      data-mention-self={key && key === viewer ? "" : undefined}
+      // A name that wasn't notified reads as not notified, you included.
+      data-mention-self={key && key === viewer && !reference ? "" : undefined}
       data-mention-reference={reference ? "" : undefined}
       title={reference ? `${label} wasn't notified` : undefined}
       data-profile-target={target}
       data-mention-name={label}
-      data-mention-avatar={avatar ? "" : undefined}
+      data-mention-avatar={avatar || !agent ? "" : undefined}
       aria-label={onOpen ? `View ${label} profile` : undefined}
       onClick={
         onOpen
@@ -174,6 +229,45 @@ export function ProfileMention({
     >
       <MentionLabel agent={agent} label={label} avatar={avatar} />
     </Mention>
+  );
+}
+/** A tagged team's chip, as messages show it: the team's name as sent, with
+ * an agent mention's look. It stands for its members' names in the text;
+ * `copied` is what a copy of it keeps of them, and `unnotified` the ones a
+ * copy must not notify either. A button with no action of its own, so a peek
+ * can take it as its trigger: extra props and `ref` go to the button. Inert
+ * previews draw a span. A `reference` is a team whose message notified none of its members. */
+export function TeamMentionChip({
+  name,
+  copied,
+  unnotified,
+  reference = false,
+  interactive = true,
+  ...rest
+}: {
+  name: string;
+  copied: string;
+  unnotified: readonly string[];
+  reference?: boolean;
+  interactive?: boolean;
+} & Omit<ComponentPropsWithRef<"button">, "children">) {
+  const chip = {
+    className: styles.link,
+    "data-mention-kind": "agent",
+    "data-buzz-team": copied,
+    "data-team-unnotified": unnotified.join(" ") || undefined,
+    "data-mention-reference": reference ? "" : undefined,
+    title: reference ? `${name} wasn't notified` : undefined,
+    // Selection copy reads the label as the text it shows.
+    "data-mention-name": name,
+  };
+  const label = <MentionLabel agent label={name} />;
+  return interactive ? (
+    <button type="button" aria-label={`Team ${name}`} {...rest} {...chip}>
+      {label}
+    </button>
+  ) : (
+    <span {...chip}>{label}</span>
   );
 }
 /** The only channel fields a reference may read; the rest can be out of date. */
@@ -484,6 +578,7 @@ export function ReferenceText({
   scope,
   channelId,
   interactive = true,
+  previewLink,
 }: {
   text: string;
   mentions: readonly string[];
@@ -495,6 +590,7 @@ export function ReferenceText({
   scope?: string | undefined;
   channelId?: string | undefined;
   interactive?: boolean;
+  previewLink?: ((url: string, label: ReactNode) => ReactNode) | undefined;
 }) {
   const resolveName = useChannelIdentityNames(session, channelId);
   const references = messageReferences(
@@ -514,7 +610,7 @@ export function ReferenceText({
       </span>,
     );
     const avatar =
-      reference.kind === "channel"
+      reference.kind === "channel" || previewLink
         ? undefined
         : avatarMedia(
             directory.profiles.get(reference.id)?.picture,
@@ -524,26 +620,35 @@ export function ReferenceText({
       reference.kind === "channel"
         ? reference.label.slice(1)
         : resolveName(reference.id, reference.label.slice(1));
+    const url = `buzz://channel/${encodeURIComponent(reference.id)}`;
     parts.push(
       reference.kind === "channel" ? (
-        <MessageLink
-          key={reference.start}
-          url={`buzz://channel/${encodeURIComponent(reference.id)}`}
-          label={reference.label}
-          registry={extensions?.links}
-          onOpenLink={onOpenLink}
-          session={session}
-          scope={scope}
-          interactive={interactive}
-          channelPrivate={!!reference.private}
-        />
+        previewLink ? (
+          <Fragment key={reference.start}>
+            {previewLink(url, reference.label)}
+          </Fragment>
+        ) : (
+          <MessageLink
+            key={reference.start}
+            url={url}
+            label={reference.label}
+            registry={extensions?.links}
+            onOpenLink={onOpenLink}
+            session={session}
+            scope={scope}
+            interactive={interactive}
+            channelPrivate={!!reference.private}
+          />
+        )
       ) : (
         <span
           key={reference.start}
           className={styles.link}
           data-mention-kind={reference.kind}
           data-mention-self={reference.id === session?.viewer ? "" : undefined}
-          data-mention-avatar={avatar ? "" : undefined}
+          data-mention-avatar={
+            avatar || reference.kind === "person" ? "" : undefined
+          }
           title={`${reference.kind === "agent" ? "Agent" : "Person"}: ${label}\n${reference.id}`}
         >
           <MentionLabel

@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { CustomEmoji } from "../../bundled/emoji/CustomEmoji";
 import { LinkLabel } from "../../bundled/links/InlineLink";
 import {
   LinkAccessibleNameContext,
@@ -14,9 +15,10 @@ import {
 } from "../conversation/LinkLabelContext";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
+import { type CustomEmoji as Emoji, emojiMatches } from "../relay/emoji";
 import { splitPartition } from "../relay/partition";
-import { spoilerText } from "../markdown/plain-text";
-import { profileKey } from "../profiles/target";
+import { plainText, spoilerText } from "../markdown/plain-text";
+import { explicitProfileIds, profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
@@ -33,30 +35,62 @@ import type { AgentLibrary } from "../agents/library";
 import {
   checkedHandle,
   checkedNames,
+  mayHaveIdentityLink,
+  namedWithoutNotifying,
   profileMentionNames,
 } from "./profile-mentions";
 import {
   channelForLink,
   channelLinkLabel,
   ProfileMention,
+  profileLinkChipReady,
   type ReferenceChannel,
+  TeamMentionChip,
   useReferenceDirectory,
+  useUnnamedProfiles,
 } from "./ReferenceText";
+import { copiedTeam, type TeamPart } from "./team-chips";
 
 /** A message as its previews bind it: its body as its conversation shows
- * it, attachments already projected out, and its signed identities. */
+ * it, attachments already projected out, its signed identities, teams and
+ * custom emoji, and whether it is a thread reply's channel copy, which notified
+ * nobody it names. */
 export type PreviewMentions = Pick<
   ChannelMessage,
-  "content" | "mentions" | "mentionReferences" | "edited" | "attachmentSeams"
+  | "content"
+  | "mentions"
+  | "mentionReferences"
+  | "teamMentions"
+  | "edited"
+  | "attachmentSeams"
+  | "quoteStart"
+  | "sentFromThread"
+  | "emoji"
 >;
 
-type Part = { text: string; target?: string | undefined };
+type Part = {
+  text: string;
+  target?: string | undefined;
+  signed?: boolean;
+  quoted?: boolean;
+  emoji?: Emoji | undefined;
+  team?: TeamPart["team"];
+  names?: TeamPart["names"];
+};
 
-/** Every identity a preview may name, for reading their profiles. */
+const noEmoji: readonly Emoji[] = [];
+const emptyReferenceScope: readonly string[] = Object.freeze([]);
+
+/** Only signed identities may bind a bare name. */
 export const mentionedIds = (mentioned: PreviewMentions) => [
   ...mentioned.mentions,
   ...(mentioned.mentionReferences ?? []),
 ];
+
+// Reserve room for other rows when one body contains many profile links.
+const PROFILE_LINKS_PER_PREVIEW = 32;
+// Different links decoded per body, with room for people already named.
+const DECODED_LINKS_PER_PREVIEW = 64;
 
 /** `ids`, then the identities `mentioned` previews name, within the profile
  * directory's default budget: a request over it reads nobody. */
@@ -65,10 +99,18 @@ export const withMentionedIds = (
   mentioned: readonly PreviewMentions[],
 ) => {
   const named = new Set(ids);
-  return [...new Set([...named, ...mentioned.flatMap(mentionedIds)])].slice(
-    0,
-    Math.max(named.size, PROFILE_CACHE_BASE),
-  );
+  const limit = Math.max(named.size, PROFILE_CACHE_BASE);
+  for (const id of mentioned.flatMap(mentionedIds)) named.add(id);
+  for (const { content } of mentioned) {
+    if (named.size >= limit) break;
+    if (content.length > LONGEST_BODY) continue;
+    const end = Math.min(limit, named.size + PROFILE_LINKS_PER_PREVIEW);
+    for (const id of explicitProfileIds(content, DECODED_LINKS_PER_PREVIEW)) {
+      named.add(id);
+      if (named.size >= end) break;
+    }
+  }
+  return [...named].slice(0, limit);
 };
 
 /** Each signed identity and the names it binds by, as the binder lists
@@ -199,17 +241,17 @@ const LONGEST_BODY = 16_384;
  * The body bound as its conversation binds it, flattened as preview text
  * is: the conversation's protected body, with each mention, emoji and
  * literal held in a placeholder, flattened once, and each placeholder read
- * back as its text. A channel link that reads as its URL, outside code, is a
- * part too. Undefined when the conversation renders the body as plain text
- * or it binds no one and links no channel.
+ * back as its text. Profile links, self-labelled channel links and custom
+ * emoji are parts too. Undefined for plain bodies or when nothing binds.
  */
 function flatParts(
   content: string,
   seams: readonly number[] | undefined,
   labels: Labels,
+  teams: PreviewMentions["teamMentions"],
+  emoji: readonly Emoji[],
   communityOrigin?: string,
 ): Part[] | undefined {
-  if (content.length > LONGEST_BODY) return undefined;
   const prepared = preparedMarkdown(content);
   if (prepared.kind === "plain") return undefined;
   const protectedContent = protectInlineContent(
@@ -217,7 +259,9 @@ function flatParts(
       content,
       mentions: labels.map((label) => label.id),
       mentionLabels: labels,
+      emoji,
       ...(seams ? { attachmentSeams: seams } : {}),
+      ...(teams ? { teamMentions: teams } : {}),
     },
     undefined,
     prepared,
@@ -226,37 +270,64 @@ function flatParts(
   );
   // Over its budget, the conversation shows the body as text, with no chips.
   if (!fitsMessageBudget(protectedContent.content)) return undefined;
+  // Only parts from the binder can carry a signed handle.
+  const protectedCount = protectedContent.parts.length;
   const flat = spoilerText(
     protectedContent.content,
     `<${protectedContent.prefix}spoiler${placeholder.end}>`,
     {
       limit: Number.POSITIVE_INFINITY,
-      // The part reads as the URL, as the surface's own flattened text does.
-      link: (url) => {
-        if (!channelLink(url, communityOrigin)) return undefined;
-        protectedContent.parts.push({ text: url, target: url });
-        return `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
+      // Keep the saved label for cuts and search offsets, even when the
+      // profile now displays a different name.
+      link: (url, text) => {
+        const padded = flatSpaces(text);
+        const label = padded.trim();
+        if (
+          !label ||
+          (!profileKey(url) &&
+            (url !== text || !channelLink(url, communityOrigin)))
+        )
+          return undefined;
+        // Collapse edge spaces with surrounding prose before restoring the chip.
+        protectedContent.parts.push({ text: label, target: url });
+        const token = `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
+        return padded.replace(label, token);
       },
     },
   );
-  if (!protectedContent.parts.some((part) => part.target)) return undefined;
   const parts: Part[] = [];
   let [plain, at] = ["", 0];
   for (const match of flat.matchAll(placeholderPattern(protectedContent))) {
-    const part = protectedContent.parts[Number(match[1])];
+    const index = Number(match[1]);
+    const part = protectedContent.parts[index];
     plain += flat.slice(at, match.index);
     at = match.index + match[0].length;
-    if (!part?.target) {
+    const image =
+      part?.literal || part?.target
+        ? undefined
+        : emoji.find(
+            ({ shortcode }) => `:${shortcode}:` === part?.text.toLowerCase(),
+          );
+    if (!part || !(part.target || part.team || image)) {
       plain += part?.text ?? match[0];
       continue;
     }
     if (plain) parts.push({ text: plain });
-    parts.push({ text: flatChip(part.text), target: part.target });
+    parts.push({
+      text: index < protectedCount ? flatChip(part.text) : part.text,
+      signed: index < protectedCount,
+      target: part.target,
+      emoji: image,
+      team: part.team,
+      names: part.names,
+    });
     plain = "";
   }
   plain += flat.slice(at);
   if (plain) parts.push({ text: plain });
-  return parts;
+  return parts.some((part) => part.target || part.team || part.emoji)
+    ? parts
+    : undefined;
 }
 
 /**
@@ -265,7 +336,7 @@ function flatParts(
  * may end with "…" where it was cut; `full` is the body as the surface
  * flattened it. Past where `parts` stop reading as `full`, such as where the
  * surface cut the body, the preview is `full`'s text. A reference a cut
- * splits stays literal.
+ * splits stays literal, but a team stays its chip: its name is whole.
  */
 function previewParts(
   parts: Part[],
@@ -298,7 +369,11 @@ function previewParts(
     cut.push(
       cutFrom === at && cutTo === offset
         ? part
-        : { text: part.text.slice(cutFrom - at, cutTo - at) },
+        : {
+            text: part.text.slice(cutFrom - at, cutTo - at),
+            team: part.team,
+            names: part.names,
+          },
     );
   }
   if (same < to) cut.push({ text: full.slice(Math.max(from, same), to) });
@@ -306,12 +381,12 @@ function previewParts(
   return cut;
 }
 
-/** Flattened preview text with its signed mentions as chips, bound and
- * labelled as its message binds them, and its links to joined channels by
- * their names. `text` shows `full` (itself by default) from `start`, as
- * `previewParts` describes. `matches` are the code points MatchedLabel marks
- * in `text`; a chip holding one is marked whole, since its label can differ
- * from its text. */
+/** Flattened preview text with its mentions and profile links as chips, bound and
+ * labelled as its message binds them, its links to joined channels by their
+ * names, and its custom emoji as images. `text` shows `full` (itself by
+ * default) from `start`, as `previewParts` describes. `matches` are the code
+ * points MatchedLabel marks in `text`; a chip holding one is marked whole,
+ * since its label can differ from its text. */
 export function PreviewText({
   text,
   full = text,
@@ -329,19 +404,39 @@ export function PreviewText({
   session: RelaySession | undefined;
   channelId: string | undefined;
 }) {
-  const directory = useReferenceDirectory(session);
-  const resolveName = useChannelIdentityNames(session, channelId);
   const communityOrigin = splitPartition(session?.scope ?? "")?.communityOrigin;
-  const { content, edited, attachmentSeams: seams } = mentions;
+  const {
+    content,
+    edited,
+    quoteStart,
+    attachmentSeams: seams,
+    teamMentions: teams,
+  } = mentions;
   const hasMentions =
     !edited &&
     (mentions.mentions.length > 0 ||
       (mentions.mentionReferences?.length ?? 0) > 0);
+  const hasProfileLink = content.includes("nostr:npub1");
   const hasBuzzLink =
     /buzz:\/\//i.test(text) || (!!communityOrigin && text.includes("/open/"));
-  const mayBind = hasMentions || hasBuzzLink;
-  // Plain previews without mentions or Buzz links never parse Markdown, so
-  // skip scroll-pane geometry reads, IntersectionObserver, and the sync 2nd render.
+  const emoji = mentions.emoji ?? noEmoji;
+  const hasEmoji = !emojiMatches(text, emoji).next().done;
+  const mayBind = hasMentions || hasProfileLink || hasBuzzLink || hasEmoji;
+  const directory = useReferenceDirectory(
+    mayBind ? session : undefined,
+    undefined,
+    hasBuzzLink ? undefined : emptyReferenceScope,
+  );
+  const mayHaveProfileLink =
+    hasProfileLink || (mayBind && mayHaveIdentityLink(content));
+  const resolveName = useChannelIdentityNames(
+    hasMentions || mayHaveProfileLink ? session : undefined,
+    channelId,
+  );
+  const unnamed = useUnnamedProfiles(session, mayHaveProfileLink);
+  // Previews without mentions, links or custom emoji never parse Markdown,
+  // so skip scroll-pane geometry reads, IntersectionObserver, and the sync 2nd
+  // render.
   const shown = useNearScreen(mayBind);
   // Binding reruns only when what it reads changes: the body and the names
   // its identities bind by, not every profile the directory loads.
@@ -355,16 +450,19 @@ export function PreviewText({
       )
     : "[]";
   // Binding parses the body's Markdown, and only for previews on or near the
-  // screen whose text can show a name or a channel link. Channel links come
-  // from the body's text, not its signed tags, so an edited body keeps them.
+  // screen. Explicit links survive edits independently of signed names.
   const parts = useMemo(() => {
     if (!shown.near) return [{ text }];
     const parsed: Labels = edited ? [] : JSON.parse(labels);
     const named = parsed.length > 0 && mayName(text, parsed);
-    if (!named && !hasBuzzLink) return [{ text }];
+    if (!named && !hasProfileLink && !hasBuzzLink && !hasEmoji)
+      return [{ text }];
     const bound = named ? parsed : [];
     const key = JSON.stringify([
+      quoteStart,
       bound,
+      teams ?? [],
+      emoji,
       seams,
       content,
       full,
@@ -373,16 +471,46 @@ export function PreviewText({
       communityOrigin ?? "",
     ]);
     return recentParts(key, () => {
-      const flat = flatParts(content, seams, bound, communityOrigin);
+      if (content.length > LONGEST_BODY) return [{ text }];
+      const note = content.slice(0, quoteStart);
+      const flat = flatParts(note, seams, bound, teams, emoji, communityOrigin);
+      // The forwarder's signed names and notification intent end at the note.
+      if (quoteStart !== undefined) {
+        const quote = content.slice(quoteStart);
+        const copied = flatParts(
+          quote,
+          undefined,
+          [],
+          undefined,
+          emoji,
+          communityOrigin,
+        );
+        const literal = (body: string) => [
+          { text: plainText(body, { limit: Infinity }) },
+        ];
+        const parts = [
+          ...(note ? [...(flat ?? literal(note)), { text: " " }] : []),
+          ...(copied ?? literal(quote)).map((part) => ({
+            ...part,
+            quoted: true,
+          })),
+        ];
+        return previewParts(parts, full, text, start) ?? [{ text }];
+      }
       return (flat && previewParts(flat, full, text, start)) ?? [{ text }];
     });
   }, [
+    quoteStart,
     shown.near,
     edited,
     labels,
+    hasProfileLink,
     hasBuzzLink,
+    hasEmoji,
+    emoji,
     content,
     seams,
+    teams,
     full,
     text,
     start,
@@ -397,11 +525,58 @@ export function PreviewText({
     const positions = matches
       ?.filter((at) => at >= start && at < start + length)
       .map((at) => at - start);
+    const targetKey = part.target ? profileKey(part.target) : undefined;
     const channel =
-      part.target && !profileKey(part.target)
+      part.target && !targetKey
         ? channelForLink(part.target, directory.channels, communityOrigin)
         : undefined;
-    if (!part.target || (!profileKey(part.target) && !channel))
+    if (part.emoji && session)
+      return (
+        <CustomEmoji key={start} emoji={part.emoji} media={session.media} />
+      );
+    if (part.team) {
+      const { name, members } = part.team;
+      const chip = (
+        <TeamMentionChip
+          key={start}
+          name={name}
+          copied={copiedTeam(
+            members.map((pubkey) => ({
+              pubkey,
+              name: part.names?.[pubkey] ?? "",
+            })),
+            name,
+          )}
+          unnotified={members.filter((key) =>
+            namedWithoutNotifying(mentions, key),
+          )}
+          reference={members.every((key) =>
+            namedWithoutNotifying(mentions, key),
+          )}
+          interactive={false}
+        />
+      );
+      return positions?.length ? (
+        <mark key={start} className="search-match">
+          {chip}
+        </mark>
+      ) : (
+        chip
+      );
+    }
+    if (
+      !part.target ||
+      (!targetKey && !channel) ||
+      (targetKey &&
+        !part.signed &&
+        !profileLinkChipReady(
+          targetKey,
+          directory.profiles,
+          directory.agents,
+          resolveName,
+          unnamed,
+        ))
+    )
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />
       );
@@ -418,13 +593,14 @@ export function PreviewText({
     ) : (
       <ProfileMention
         key={start}
-        text={part.text}
+        text={part.text.startsWith("@") ? part.text : `@${part.text}`}
         target={part.target}
         profiles={directory.profiles}
         agents={directory.agents}
         viewer={session?.viewer}
         resolveName={resolveName}
-        signed
+        signed={!!part.signed}
+        reference={!part.quoted && namedWithoutNotifying(mentions, targetKey)}
         media={session?.media}
       />
     );
@@ -455,7 +631,7 @@ const NEAR = 0.5;
 /** The nearest ancestor that scrolls `element`, or none for the window. */
 function scrollPane(element: Element) {
   const known = element.parentElement?.closest(
-    ".search-palette-scroll, .search-peek-preview",
+    ".search-palette-scroll, .search-peek-preview, [data-preview-scroll]",
   );
   if (known) return known;
   for (let node = element.parentElement; node; node = node.parentElement)

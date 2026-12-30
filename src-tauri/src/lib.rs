@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod script_frame;
 mod update_channel_config;
 mod update_channels;
 use archive::relay_archive;
@@ -87,6 +89,8 @@ mod media_context_menu;
 mod microphone;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
+#[cfg(any(target_os = "macos", test))]
+mod page_watch;
 #[cfg(target_os = "macos")]
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
@@ -128,15 +132,15 @@ use identity::{
 use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve, relay_channel_publish, relay_channel_sign, relay_decode_read_state,
-    relay_decode_reminders, relay_decode_sidebar, relay_decode_thread_follows,
-    relay_direct_message, relay_git_authorization, relay_http, relay_http_cancel, relay_kit_decode,
-    relay_kit_prepare, relay_kit_sign, relay_project_git, relay_project_git_cancel,
-    relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
-    relay_sign_reminder, relay_sign_sidebar, relay_sign_thread_follows, relay_upload,
-    relay_upload_begin, relay_upload_cancel, relay_upload_chunk, relay_verify_signatures,
-    relay_workflow_runs,
+    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
+    relay_agent_observer_batch, relay_agent_resolve, relay_channel_publish, relay_channel_sign,
+    relay_decode_read_state, relay_decode_reminders, relay_decode_sidebar,
+    relay_decode_thread_follows, relay_direct_message, relay_git_authorization, relay_http,
+    relay_http_cancel, relay_kit_decode, relay_kit_prepare, relay_kit_sign, relay_project_git,
+    relay_project_git_cancel, relay_publish_read_state, relay_publish_thread_follows, relay_sign,
+    relay_sign_read_state, relay_sign_reminder, relay_sign_reminder_deletion, relay_sign_sidebar,
+    relay_sign_thread_follows, relay_upload, relay_upload_begin, relay_upload_cancel,
+    relay_upload_chunk, relay_verify_events, relay_verify_signatures, relay_workflow_runs,
 };
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 mod terminal;
@@ -171,7 +175,8 @@ use host_process::{
 };
 use host_request::{
     plugin_host_call_context, plugin_host_post_bytes, plugin_host_read_page, plugin_host_request,
-    plugin_host_request_bytes, plugin_host_upload, plugin_host_upload_bytes_once, HostCalls,
+    plugin_host_request_bytes, plugin_host_retrieve_file, plugin_host_upload,
+    plugin_host_upload_bytes_once, HostCalls,
 };
 use host_secrets::{
     plugin_host_secret_cancel, plugin_host_secret_clear, plugin_host_secret_entry_context,
@@ -909,6 +914,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_publish_thread_follows,
         relay_http,
         relay_http_cancel,
+        relay_verify_events,
         relay_verify_signatures,
         relay_workflow_runs,
         relay_admin::relay_admin_discover,
@@ -916,6 +922,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_admin::attachment::relay_admin_attachment,
         relay_admin::attachment::relay_admin_save_attachment,
         webhook_gateway::webhook_gateway_discover,
+        webhook_gateway::webhook_gateway_list_providers,
         webhook_gateway::webhook_gateway_create_integration,
         webhook_gateway::webhook_gateway_put_integration,
         webhook_gateway::webhook_gateway_put_integration_secret,
@@ -934,11 +941,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_sign_sidebar,
         relay_decode_reminders,
         relay_sign_reminder,
+        relay_sign_reminder_deletion,
         relay_agent_resolve,
         relay_agent_log_proof,
         relay_archive,
         seen::seen_merge,
-        relay_agent_observer,
+        relay_agent_observer_batch,
         relay_agent_control,
         relay_agent_memories_read,
         relay_agent_library,
@@ -976,6 +984,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_import_discard,
         plugin_catalog,
         plugin_managed_refresh,
+        packaged_plugins::plugin_marketplace_catalog,
         plugin_change,
         plugin_reload,
         plugin_module,
@@ -996,6 +1005,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_read_page,
         plugin_host_upload_bytes_once,
         plugin_host_save_bytes,
+        plugin_host_retrieve_file,
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
@@ -1095,6 +1105,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_entry,
         agent_state::app_agent_take_page_recovery,
         agent_state::app_agent_state_set,
+        agent_state::app_agent_state_set_if,
         decisions::decide,
         speech::speech_connect,
         title_bar_double_click,
@@ -1141,8 +1152,82 @@ fn register_spellcheck_default() {
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
 }
 
+// macOS apps default to 256 open files; each running program uses about three descriptors.
+#[cfg(unix)]
+fn raised_nofile_soft_limit(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    if soft == libc::RLIM_INFINITY {
+        return None;
+    }
+    let target = if hard == libc::RLIM_INFINITY {
+        4096
+    } else {
+        hard.min(4096)
+    };
+    (soft < target).then_some(target)
+}
+
+#[cfg(unix)]
+fn raise_nofile_soft_limit() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limits` is a valid writable rlimit structure.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        eprintln!(
+            "Could not read the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    let Some(soft) = raised_nofile_soft_limit(limits.rlim_cur, limits.rlim_max) else {
+        return;
+    };
+    limits.rlim_cur = soft;
+    // SAFETY: `limits` preserves the hard limit returned by getrlimit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) } != 0 {
+        eprintln!(
+            "Could not raise the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod nofile_limit_tests {
+    use super::raised_nofile_soft_limit;
+
+    #[test]
+    fn raises_a_low_limit_to_4096_with_an_unlimited_hard_limit() {
+        assert_eq!(
+            raised_nofile_soft_limit(256, libc::RLIM_INFINITY),
+            Some(4096)
+        );
+    }
+
+    #[test]
+    fn caps_the_new_limit_at_a_lower_hard_limit() {
+        assert_eq!(raised_nofile_soft_limit(256, 1024), Some(1024));
+    }
+
+    #[test]
+    fn leaves_a_soft_limit_above_4096_unchanged() {
+        assert_eq!(raised_nofile_soft_limit(8192, libc::RLIM_INFINITY), None);
+    }
+
+    #[test]
+    fn leaves_an_unlimited_soft_limit_unchanged() {
+        assert_eq!(
+            raised_nofile_soft_limit(libc::RLIM_INFINITY, libc::RLIM_INFINITY),
+            None
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(unix)]
+    raise_nofile_soft_limit();
     // One process-wide TLS provider before any client exists. Otherwise the
     // updater installs ring on its first check, and reqwest clients and
     // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
@@ -1315,6 +1400,8 @@ pub fn run() {
             reshow::install(app.handle());
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
+            #[cfg(target_os = "macos")]
+            page_watch::install(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {
@@ -1525,6 +1612,10 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
+    // Only macOS can refuse what the frame's content policy does not cover.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .register_asynchronous_uri_scheme_protocol(script_frame::SCHEME, script_frame::protocol);
     let app = builder
         .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())
@@ -1624,6 +1715,8 @@ pub fn run() {
             if host_secrets::is_entry(window.label()) && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().entry_closed(&window.state::<IdentityHost>(), window.label()); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().retire(buzzodz_plugins::Retire::All); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
+            // A file retrieval from the closed page refuses to save.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostCalls>().page_load(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
             // The plugin updates its cached geometry here, for its next file save.

@@ -915,17 +915,17 @@ it("Retry after a failed names read rereads members, known absences included", a
   const menu = inline(h.session);
   try {
     await waitFor(() => expect(menu.result()?.retry).toBeDefined());
-    expect(ensure).toHaveBeenLastCalledWith(
+    expect(ensure.mock.lastCall?.slice(0, 2)).toEqual([
       expect.arrayContaining([nameless]),
       "background",
-    );
+    ]);
     act(() => menu.result()?.retry?.());
     // Background enrichment skips known absences; an explicit Retry does not.
     await waitFor(() =>
-      expect(ensure).toHaveBeenLastCalledWith(
+      expect(ensure.mock.lastCall?.slice(0, 2)).toEqual([
         expect.arrayContaining([nameless]),
         "foreground",
-      ),
+      ]),
     );
   } finally {
     menu.view.unmount();

@@ -32,8 +32,11 @@
   --row-end-mark-room: var(--row-end-spot);
 }
 /* Beside a mark, each drawn status carries the gap after it, so the dot drops
-   its own gap before. Unread that is only spoken takes none. */
-.end:has(> .mark) .live > [data-card-row-trailing]:last-child,
+   its own gap before. Unread that is only spoken takes none. Two rules with the
+   same declaration, for the reason given at the reveal below. */
+.end:has(> .mark) .live > [data-card-row-trailing]:last-child {
+  margin-inline-end: var(--space-2);
+}
 .end:has(> .mark)
   .live
   > :last-child

@@ -27,14 +27,17 @@
   flex-shrink: 0;
   color: var(--text-subtle);
 }
-/* The last drawn live status keeps a gap from the mark; unread that is only
-   spoken takes none. */
+/* Beside a mark, each drawn status carries the gap after it, so the dot drops
+   its own gap before. Unread that is only spoken takes none. */
 .end:has(> .mark) .live > [data-card-row-trailing]:last-child,
 .end:has(> .mark)
   .live
   > :last-child
   :is([data-channel-working], [data-channel-temporary]) {
   margin-inline-end: var(--space-2);
+}
+.end:has(> .mark) .live > :last-child [data-row-end-dot] {
+  margin-inline: 0 var(--space-2);
 }
 .host [data-row-end-action] {
   flex-shrink: 0;

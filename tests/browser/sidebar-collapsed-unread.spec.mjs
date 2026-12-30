@@ -150,6 +150,13 @@ test.describe("thread activity", () => {
     await expect(
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();
+    // Channel mute keeps followed-thread needs-you cues until the thread is unfollowed.
+    await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(1);
+    await page.evaluate(async (rootId) => {
+      await window.fixtureRelay
+        .snapshot()
+        .session.unread.follow("alpha", rootId, false);
+    }, root.id);
     await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(0);
   });
 
@@ -190,5 +197,41 @@ test.describe("thread activity", () => {
     await expect(
       alpha.locator('[data-channel-unread][data-priority="true"]'),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("rows past the card's window", () => {
+  const filler = Array.from(
+    { length: 10 },
+    (_, i) => `filler-${String(i).padStart(2, "0")}`,
+  );
+  test.use({
+    savedSidebar: false,
+    channelIds: ["alpha", ...filler, "zulu"],
+    historyCounts: { alpha: 1, zulu: 2 },
+    initialSidebarSort: { channels: "alpha" },
+  });
+
+  // An unread conversation past the card's edge still reaches the collapsed
+  // heading, whose :has() rule reads the same unread marker as visible rows.
+  test("an unread row past the card's edge reaches the collapsed heading", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const section = page.locator('[data-sidebar-section="channels"]');
+    const unread = section.locator(
+      "[data-channel-unread]:not([data-channel-muted])",
+    );
+    await expect(
+      section.locator('button[data-channel-id="filler-00"]'),
+    ).toBeVisible();
+    await expect(
+      section.locator('button[data-channel-id="zulu"]'),
+    ).toBeHidden();
+    await expect(unread).toHaveCount(1);
+    await section.locator("summary").click();
+    await expect(section.locator("details")).not.toHaveAttribute("open", "");
+    await expect(unread).toHaveCount(1);
   });
 });

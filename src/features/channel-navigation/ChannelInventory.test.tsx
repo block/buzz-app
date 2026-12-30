@@ -952,7 +952,7 @@ it("reads DM visibility after a confirmed open that a pending read predates", as
     lifecycle.dispose();
   }
 });
-it("keeps visibility recovery quiet, then offers the existing retry after exhaustion", async () => {
+it("keeps a transient visibility exhaustion quiet for session recovery", async () => {
   vi.useFakeTimers();
   const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   const { f, read, lifecycle } = visibilityFixture();
@@ -960,34 +960,44 @@ it("keeps visibility recovery quiet, then offers the existing retry after exhaus
     render(f.view("alpha"));
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(read).toHaveBeenCalledOnce();
-    expect(
-      screen.queryByText("Hidden conversations could not be refreshed."),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Retry hidden conversations" }),
-    ).not.toBeInTheDocument();
     f.commit();
     await act(() => vi.advanceTimersByTimeAsync(1000));
     f.commit();
     await act(() => vi.advanceTimersByTimeAsync(4250));
     expect(read).toHaveBeenCalledTimes(4);
-    expect(
-      screen.getByText("Hidden conversations could not be refreshed."),
-    ).toBeVisible();
-    read.mockResolvedValue([]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry hidden conversations" }),
-    );
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(read).toHaveBeenCalledTimes(5);
+    expect(lifecycle.capability.snapshot()).toMatchObject({
+      status: "error",
+      transient: true,
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Retry hidden conversations" }),
     ).not.toBeInTheDocument();
+    expect(document.querySelector('[data-channel-id="alpha"]')).not.toBeNull();
   } finally {
     cleanup();
     lifecycle.dispose();
     random.mockRestore();
     vi.useRealTimers();
+  }
+});
+it("announces a visibility failure recovery cannot fix without a sidebar retry", async () => {
+  const { f, read, lifecycle } = visibilityFixture();
+  read.mockRejectedValue(new ReadError("denied", "denied", 403));
+  try {
+    render(f.view("alpha"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Hidden conversations could not be refreshed.",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry hidden conversations" }),
+    ).not.toBeInTheDocument();
+    read.mockResolvedValue([]);
+    await act(() => lifecycle.capability.refreshVisibility());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    lifecycle.dispose();
   }
 });
 
@@ -1105,6 +1115,11 @@ it("while the relay's mutes decide, the row menu follows the relay and Mute reac
       throw new Error("unused");
     },
     subscribe: () => () => {},
+    messageScope: () => undefined,
+    eventsRevision: () => 0,
+    rowSeen: () => false,
+    messageSeen: () => false,
+    seenRevision: () => 0,
     muted: () => relayMutes,
     subscribeMuted: () => () => {},
     mute,
@@ -1468,7 +1483,9 @@ it("opens an Activity mention at its message, with no thread root", async () => 
     activity: (id) => snapshots.get(id) ?? unread.activity(id),
     // The same snapshot each read, as the real store keeps it.
     inbox: () => inbox,
+    rowInbox: () => inbox,
     subscribeInbox: () => () => {},
+    subscribeRowInbox: () => () => {},
     subscribeActivity: () => () => {},
   };
   // The sidebar reads back the attempt it started to hand off focus return.

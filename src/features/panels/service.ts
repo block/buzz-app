@@ -3,7 +3,7 @@ import { Service, type Context } from "@deepseek-ai/cordis";
 import type { ComponentType } from "react";
 import {
   PanelWorkspace,
-  usePanelTabTitle,
+  usePluginPanelTitle,
   type PanelWorkspaceProps as HostPanelWorkspaceProps,
   type PanelWorkspaceItem as HostPanelWorkspaceItem,
 } from "./PanelWorkspace";
@@ -16,6 +16,7 @@ import {
   type Contribution,
   type MatchOrder,
 } from "../../plugins/contributions";
+import { isBundledContribution } from "../../plugins/provenance";
 
 /** Plugin tab data; host opening, drag and menu lifetimes stay private. */
 export type PanelWorkspaceItem = Pick<
@@ -129,7 +130,14 @@ export type Panel = Readonly<{
   deferUntilShown?: boolean;
   component: ComponentType<PanelProps>;
 }>;
-export type RegisteredPanel = Contribution<Panel>;
+/** A panel this app ships, with what the plugin API leaves out. */
+export type BundledPanel = Panel &
+  Readonly<{
+    /** Names another panel's target to open in place of a matched one.
+     * Ignored on an installed plugin's panel. */
+    redirect?(opening: PanelOpening): string | undefined;
+  }>;
+export type RegisteredPanel = Contribution<BundledPanel>;
 export type PanelOpening = {
   /** The conversation it was opened in, where the panel acts. */
   channelId: string;
@@ -150,7 +158,13 @@ export const panelOpening = (
   rootId?: string,
 ): PanelOpening | undefined => {
   const panel = panels.resolve(target);
-  return panel && { channelId, ...(rootId && { rootId }), panel, target };
+  if (!panel) return undefined;
+  const opening = { channelId, ...(rootId && { rootId }), panel, target };
+  const instead = isBundledContribution(panel)
+    ? panel.redirect?.(opening)
+    : undefined;
+  const other = instead && panels.resolve(instead);
+  return other ? { ...opening, panel: other, target: instead } : opening;
 };
 /** `opening` as a tab beside `channelId`'s conversation, the one on screen.
  * A panel opened in a thread of another conversation, read inline over this
@@ -198,9 +212,12 @@ export type Panels = {
   ): () => void;
   /** React hook for a panel component: names its tab, in place of the static
    * `title`, while mounted, with an optional icon. Also works in a host workspace.
-   * Does nothing outside a tab. Absent on hosts
-   * that predate it, so feature-detect before calling. */
-  useTabTitle?: typeof usePanelTabTitle;
+   * In an inline reader only the label applies. Blank or unmounted content
+   * restores the registered title. This presentation grants no access.
+   * Does nothing outside a tab or inline reader. */
+  useTabTitle?: typeof usePluginPanelTitle;
+  /** Older hosts cannot scope useTabTitle to an inline reader. */
+  readonly supportsInlineTitle?: true;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -215,12 +232,13 @@ export class PanelsService extends Service implements Panels {
   private readonly panels;
   constructor(ctx: Context) {
     super(ctx, "panels");
-    this.panels = createContributions<Panel>(ctx);
+    this.panels = createContributions<BundledPanel>(ctx);
   }
   private readonly openHandlers = new Set<
     (request: PanelOpenRequest) => boolean
   >();
-  useTabTitle = usePanelTabTitle;
+  readonly supportsInlineTitle = true;
+  useTabTitle = usePluginPanelTitle;
   snapshot = () => this.panels.snapshot();
   subscribe = (listener: () => void) => this.panels.subscribe(listener);
   requestOpen = (request: PanelOpenRequest) => {

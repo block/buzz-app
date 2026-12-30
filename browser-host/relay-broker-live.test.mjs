@@ -302,6 +302,7 @@ test("POST replacement and a second stream share server cooldown without pacing 
     // WebKit must not wait for a later heartbeat to receive the last SSE frame.
     expect(first.response.headers.get("transfer-encoding")).toBeNull();
     expect(first.response.headers.get("connection")).toBe("close");
+    expect(first.response.headers.get("x-buzz-live-verified")).toBe("1");
     await until(() => h.requests.length === 4);
     const second = await h.post(["c", "d"]);
     expect(second.response.status).toBe(200);
@@ -965,6 +966,100 @@ test("channel recovery under broker backpressure invalidates owner activity typi
     );
     expect(owner.session.agentActivity.snapshot().typing[0].threadRootId).toBe(
       "a".repeat(64),
+    );
+  } finally {
+    release?.();
+    owner?.dispose();
+    vi.unstubAllGlobals();
+    await h.close();
+  }
+});
+
+test("observer-batch SSE delivers consecutive bursts in order and preserves typing after telemetry for a new agent", async () => {
+  const sseChunks = [];
+  const h = await harness(0, undefined, {
+    roster: true,
+    response(res) {
+      const write = res.write.bind(res);
+      res.write = (chunk, ...rest) => {
+        sseChunks.push(String(chunk));
+        return write(chunk, ...rest);
+      };
+    },
+  });
+  let owner, release;
+  try {
+    browserFetch(h.base);
+    owner = createRelaySession(await connectBrokerTransport(h.base), {
+      prepared: true,
+    });
+    await until(
+      () => owner.session.live.snapshot().roster.state === "verified",
+    );
+    release = owner.session.agentActivity.activate();
+    await until(
+      () => owner.session.agentActivity.snapshot().status === "listening",
+    );
+    const channel = h.requests.find((r) => r.filter["#h"]?.includes("a"));
+    const observer = h.requests.find((r) => r.filter.kinds.includes(24200));
+    const agent = generateSecretKey();
+    const viewer = getPublicKey(h.key);
+    const conv = nip44.v2.utils.getConversationKey(agent, viewer);
+    const telemetry = (seq) =>
+      finalizeEvent(
+        {
+          kind: 24200,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [
+            ["p", viewer],
+            ["agent", getPublicKey(agent)],
+            ["frame", "telemetry"],
+          ],
+          content: nip44.v2.encrypt(
+            JSON.stringify({
+              kind: "turn_liveness",
+              channelId: "a",
+              turnId: "batch-turn",
+              seq,
+              timestamp: new Date().toISOString(),
+            }),
+            conv,
+          ),
+        },
+        agent,
+      );
+    const typing = finalizeEvent(
+      {
+        kind: 20002,
+        content: "",
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [["h", "a"]],
+      },
+      agent,
+    );
+    // Single drain slice: telemetry -> typing -> telemetry for a brand-new agent.
+    void observer.socket.receive(["EVENT", observer.id, telemetry(1)]);
+    void channel.socket.receive(["EVENT", channel.id, typing]);
+    void observer.socket.receive(["EVENT", observer.id, telemetry(2)]);
+    await until(
+      () => owner.session.agentActivity.snapshot().records.length === 2,
+    );
+    await until(
+      () => owner.session.agentActivity.snapshot().typing.length === 1,
+    );
+    // Consecutive telemetry frames coalesce into an observer-batch SSE frame.
+    void observer.socket.receive(["EVENT", observer.id, telemetry(3)]);
+    void observer.socket.receive(["EVENT", observer.id, telemetry(4)]);
+    await until(
+      () => owner.session.agentActivity.snapshot().records.length === 4,
+    );
+    expect(
+      owner.session.agentActivity
+        .snapshot()
+        .records.map((record) => JSON.parse(record.plaintext).seq),
+    ).toEqual([1, 2, 3, 4]);
+    expect(sseChunks.join("").match(/^event: observer-batch$/gm)).toHaveLength(
+      3,
     );
   } finally {
     release?.();

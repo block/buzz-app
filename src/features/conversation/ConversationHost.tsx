@@ -10,8 +10,12 @@ import {
 } from "react";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { buzzLinkTarget } from "../navigation/buzz-links";
+import {
+  InlinePanelScope,
+  useInlinePanelTitle,
+} from "../panels/PanelWorkspace";
 import { PanelView } from "../panels/PanelView";
-import { panelOpening, type PanelOpening } from "../panels/service";
+import type { PanelOpening } from "../panels/service";
 import type { ThreadPanelProps } from "../messages/ThreadPanel";
 import { useConversationPresentation } from "./ConversationPresentation";
 import type { MediaReview } from "./Conversation";
@@ -46,6 +50,8 @@ type Overlay =
         | "initialTime"
         | "hasComments"
         | "initialAttachments"
+        | "branch"
+        | "replyBox"
       >;
       panel?: undefined;
     };
@@ -72,6 +78,9 @@ export function ConversationHost({
     host.panels.snapshot,
   );
   const [overlay, setOverlay] = useState<Overlay>();
+  const { label, namePanel } = useInlinePanelTitle(
+    overlay?.panel ? overlay.target : undefined,
+  );
   // A panel never outlives its contribution.
   if (overlay?.panel && !panels.includes(overlay.panel)) setOverlay(undefined);
   // Captured callbacks may run late: nothing acts after unmount, and a plugin
@@ -126,11 +135,16 @@ export function ConversationHost({
         void host.navigation.open(target);
         return true;
       }
-      const next = panelOpening(host.panels, channelId, url, rootId);
+      const panel = host.panels.resolve(url);
       // This host only has a dialog. Leave tab-only links to the normal URL fallback.
-      if (!next || next.panel.inline === false) return false;
+      if (!panel || panel.inline === false) return false;
       enter();
-      setOverlay(next);
+      setOverlay({
+        channelId,
+        ...(rootId && { rootId }),
+        panel,
+        target: url,
+      });
       return true;
     },
     [active, enter, host, channelId, viewer, relayUrl],
@@ -148,6 +162,8 @@ export function ConversationHost({
       initialTime,
       hasComments = false,
       initialAttachments,
+      branch,
+      replyBox,
     ) => {
       if (active()) {
         enter();
@@ -158,6 +174,8 @@ export function ConversationHost({
             initialTime,
             hasComments,
             initialAttachments,
+            branch,
+            replyBox,
           },
         });
       }
@@ -179,7 +197,7 @@ export function ConversationHost({
       {presented && overlay?.panel && (
         <Dialog
           open
-          title={overlay.panel.title}
+          title={label ?? overlay.panel.title}
           placement="right"
           height="stable"
           finalFocus={() =>
@@ -189,31 +207,33 @@ export function ConversationHost({
             if (!next) setOverlay(undefined);
           }}
         >
-          <PanelView
-            panel={overlay.panel}
-            opening={overlay}
-            target={overlay.target}
-            close={() => {
-              if (shown.current === overlay) setOverlay(undefined);
-            }}
-            channelContext={{
-              scope,
-              channelId,
-              channelName,
-              viewer,
-              relayUrl,
-              ...(threadId ? { threadId } : {}),
-            }}
-            context={{
-              channelId,
-              ...(overlay.rootId && { rootId: overlay.rootId }),
-              canOpen,
-              open: (target) =>
-                shown.current === overlay &&
-                host.panels.snapshot().includes(overlay.panel) &&
-                open(target, overlay.rootId),
-            }}
-          />
+          <InlinePanelScope title={namePanel}>
+            <PanelView
+              panel={overlay.panel}
+              opening={overlay}
+              target={overlay.target}
+              close={() => {
+                if (shown.current === overlay) setOverlay(undefined);
+              }}
+              channelContext={{
+                scope,
+                channelId,
+                channelName,
+                viewer,
+                relayUrl,
+                ...(threadId ? { threadId } : {}),
+              }}
+              context={{
+                channelId,
+                ...(overlay.rootId && { rootId: overlay.rootId }),
+                canOpen,
+                open: (target) =>
+                  shown.current === overlay &&
+                  host.panels.snapshot().includes(overlay.panel) &&
+                  open(target, overlay.rootId),
+              }}
+            />
+          </InlinePanelScope>
         </Dialog>
       )}
     </>

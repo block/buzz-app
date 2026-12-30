@@ -143,6 +143,7 @@ export async function uploadAttachment(req, relay, key, fetchUpstream, signal) {
       size,
       sha256,
       ...(typeof v.dim === "string" ? { dim: v.dim } : {}),
+      ...(typeof v.duration === "number" ? { duration: v.duration } : {}),
     };
   } finally {
     await spool.cleanup();

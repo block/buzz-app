@@ -34,7 +34,8 @@ import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import { channelIconClass } from "../../shared/inline-reference";
 import { PageIcon } from "./PageIcon";
 import { keepOrder, orderOf, type SearchOrder } from "./search-order";
-import type { SearchSort } from "./useSearchMessages";
+import type { DeviceMerge } from "../../features/search/device-merge";
+import type { FoundMessages, SearchSort } from "./useSearchMessages";
 import "./SearchChoices.css";
 
 /** Narrow windows have no room for the preview; SearchChoices.css stacks the
@@ -246,9 +247,9 @@ export type SearchViews = {
   place: SearchPlace;
 };
 
-/** A kept place in the results. `anchor` is the highlighted row, or the first
- * in view, and how far above the view's top it sat, so a list that changed
- * while closed reopens on the same rows rather than the same pixels. */
+/** A kept place in the results. `anchor` is the first row in view and how
+ * far above the view's top it sat, so a list whose order changed while
+ * closed reopens on the same rows rather than the same pixels. */
 export type SearchPlace = {
   top: number;
   key: string;
@@ -256,9 +257,10 @@ export type SearchPlace = {
   /** For typed text, the group shown whole and the order of the results. */
   scope?: string | undefined;
   order?: SearchOrder | undefined;
-  /** The message order chosen, and how many pages of messages were read. */
+  /** The message order chosen, and the messages listed. */
   sort?: SearchSort | undefined;
-  pages?: number | undefined;
+  found?: FoundMessages | undefined;
+  merge?: DeviceMerge | undefined;
 };
 
 const rowKeysOf = (elements: readonly Element[]) =>
@@ -545,8 +547,9 @@ export function SearchChoices({
     onChoose: (key) => {
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();
-      // A row clicked right after scrolling was never highlighted.
-      keepPlace(key);
+      // A row clicked right after scrolling was never highlighted, nor the
+      // scroll reported.
+      keepPlace();
       if (place) place.key = key;
       destinations.find((row) => row.key === key)?.run();
     },
@@ -626,21 +629,27 @@ export function SearchChoices({
       view.bottom - parseFloat(getComputedStyle(content).borderBottomWidth);
     return box.bottom > top && box.top < bottom;
   };
-  /** Keeps where a row sits in the view: `key`'s, or the first in view. */
-  const keepPlace = (key: string) => {
+  const keepPlace = () => {
     const content = resultsContent.current;
     if (!place || !content) return;
-    const visible = inView(key);
-    place.key = visible ? key : "";
+    place.top = content.scrollTop;
+    place.key = inView(selected) ? selected : "";
+    // Rows stack in order: find the first one reaching into the view.
     const top = content.getBoundingClientRect().top;
-    // A long list draws only some rows, so look among those.
-    const row = visible
-      ? key
-      : rowKeysOf([...content.querySelectorAll("[data-search-key]")]).find(
-          (drawn) => (rowBox(drawn)?.bottom ?? top) > top,
-        );
-    const box = row ? rowBox(row) : undefined;
-    place.anchor = row && box ? { key: row, offset: top - box.top } : undefined;
+    let low = 0;
+    let high = keys.length - 1;
+    let anchor: SearchPlace["anchor"];
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      const key = keys[middle];
+      const box = key ? rowBox(key) : undefined;
+      if (!key || !box) break;
+      if (box.bottom > top) {
+        anchor = { key, offset: top - box.top };
+        high = middle - 1;
+      } else low = middle + 1;
+    }
+    place.anchor = anchor;
   };
   useEffect(() => {
     input.current?.focus();
@@ -653,8 +662,8 @@ export function SearchChoices({
   >();
   // Peek's one group shown whole, when long, draws only the rows near the
   // view: each says where it sits, and the highlighted one stays drawn.
-  // Messages arrive in pages above and below the row someone is on, and only
-  // drawn rows have real heights to hold it in place by.
+  // Messages wrap to different heights, and only drawn rows have real ones to
+  // put a reopened search back in place by.
   const virtual =
     !!scoped &&
     scoped.tone !== "message" &&
@@ -672,32 +681,25 @@ export function SearchChoices({
           "aria-posinset": index + 1,
         });
   }
-  const rowKeys = destinations.map(({ key }) => key).join("\n");
   // A view returns to its kept position, waiting for late rows to make room
   // until the person scrolls or moves the highlight themselves.
   const restore = useRef(place?.top ?? 0);
-  /** Where to scroll for the kept row to sit where it was, once drawn. */
-  const anchorTop = (content: HTMLElement) => {
-    const anchor = place?.anchor;
-    const box = anchor && rowBox(anchor.key);
-    return anchor && box
-      ? content.scrollTop +
-          box.top -
-          content.getBoundingClientRect().top +
-          anchor.offset
-      : undefined;
-  };
-  const finishRestore = (content: HTMLElement, target: number) => {
-    // Rows still to come may land above these.
-    if (!arriving && Math.abs(content.scrollTop - target) <= 1)
-      restore.current = 0;
-  };
   const restoreScroll = () => {
     const content = resultsContent.current;
     if (!content || !restore.current) return;
-    const target = anchorTop(content) ?? restore.current;
+    const anchor = place?.anchor;
+    const box = anchor && rowBox(anchor.key);
+    const target =
+      anchor && box
+        ? content.scrollTop +
+          box.top -
+          content.getBoundingClientRect().top +
+          anchor.offset
+        : restore.current;
     content.scrollTop = target;
-    finishRestore(content, target);
+    // Rows still to come may land above these.
+    if (!arriving && Math.abs(content.scrollTop - target) <= 1)
+      restore.current = 0;
   };
   /** Once the kept place is back, a highlight left out of view is dropped,
    * so Enter never chooses a row nobody can see. */
@@ -707,31 +709,18 @@ export function SearchChoices({
     settling.current = false;
     if (selected && !inView(selected)) highlight.clear();
   };
-  // Rows joining the same search can land above the view, which is then put
-  // back as if reopened, unless it is at the top, where new rows show.
-  const grownFrom = useRef(query);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Only rows arriving move the view.
-  useLayoutEffect(() => {
-    if (grownFrom.current !== query) {
-      // Other text is another list, with no place to go back to.
-      grownFrom.current = query;
-      restore.current = 0;
-      if (place) place.anchor = undefined;
-    } else if (place?.anchor && !restore.current)
-      restore.current = resultsContent.current?.scrollTop ?? 0;
-  }, [query, rowKeys]);
   // Before paint, and again after the highlight reveals its first row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useLayoutEffect(() => {
     const target = restore.current;
     restoreScroll();
     restore.current = target;
-  }, [rowKeys, arriving]);
+  }, [destinations.length, arriving]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useEffect(() => {
     restoreScroll();
     settle();
-  }, [rowKeys, arriving]);
+  }, [destinations.length, arriving]);
   const shown = useRef(onRowsShown);
   shown.current = onRowsShown;
   const watching = !!onRowsShown;
@@ -760,6 +749,7 @@ export function SearchChoices({
       rowsObserver.current = undefined;
     };
   }, [watching]);
+  const rowKeys = destinations.map(({ key }) => key).join("\n");
   // Only rows not yet watched start watching, so a list that grows as it
   // scrolls doesn't observe its earlier rows again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: New rows need watching.
@@ -867,7 +857,7 @@ export function SearchChoices({
         aria-selected={hasControls ? selected === key : undefined}
         tabIndex={hasControls ? -1 : undefined}
         data-search-result={hasControls ? "" : undefined}
-        data-search-key={watching || place ? key : undefined}
+        data-search-key={watching ? key : undefined}
         data-highlighted={(hasControls && selected === key) || undefined}
         onKeyDown={
           hasControls
@@ -1302,16 +1292,11 @@ export function SearchChoices({
               onPointerDown={() => {
                 restore.current = 0;
               }}
-              onScroll={(event) => {
-                if (restore.current) {
-                  settle();
-                  return;
-                }
+              onScroll={() => {
+                if (restore.current) return;
                 // Enter never chooses a row scrolled out of sight.
                 if (selected && !inView(selected)) highlight.clear();
-                if (!place) return;
-                place.top = event.currentTarget.scrollTop;
-                keepPlace(selected);
+                keepPlace();
               }}
             >
               {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: Both grid and listbox support an accessible label. */}

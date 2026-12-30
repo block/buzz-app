@@ -361,7 +361,7 @@ it("calls Channels the best match again when no newest messages are found", asyn
 });
 
 /** A rerank favouring the runbook. Each call waits until the test answers. */
-it("reopens Messages on the same rows, with what arrived since below them", async () => {
+it("reopens Messages on the same rows without searching again", async () => {
   const { viewer, wire, known, stored, props, dispose } = await deviceSearch();
   const place: SearchPlace = { top: 0, key: "" };
   const openConversation = vi.fn();
@@ -394,25 +394,22 @@ it("reopens Messages on the same rows, with what arrived since below them", asyn
     stored.push(since);
     await act(() => props.session.read([{ ids: [since.id], limit: 1 }]));
 
-    // Closing again before the community answers loses no row's place.
-    search().unmount();
+    // All there at once, though most came from the community.
     search();
-    await settle();
-    await act(async () => wire.next().respond([since, ...hits, known]));
     expect(groups()).toEqual(["Messages"]);
-    expect(rows()).toEqual([
-      ...before,
-      expect.stringContaining("rollback rollback"),
-    ]);
+    expect(rows()).toEqual(before);
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
       opened ?? "",
     );
+    await settle();
+    expect(rows()).toEqual(before);
+    expect(wire.pending).toHaveLength(0);
   } finally {
     dispose();
   }
 });
 
-it("reopens on Most recent with as many messages, and opens only the row left highlighted", async () => {
+it("reopens on Most recent with every page read, and searches again once the text changes", async () => {
   const place: SearchPlace = { top: 0, key: "" };
   const views = { resultsLabel: "Search results", place };
   const { props, viewer, wire, openConversation, answer, dispose } =
@@ -421,11 +418,7 @@ it("reopens on Most recent with as many messages, and opens only the row left hi
     Array.from({ length: 20 }, (_, n) =>
       message(viewer, "crew", `rollback ${from + n}`, 1700000900 - from - n),
     );
-  // The relay's count includes a hit this person can't see.
-  const newer = [
-    ...page(0).slice(1),
-    message(viewer, "elsewhere", "rollback hidden", 1700000890),
-  ];
+  const newer = page(0);
   const older = page(20).slice(0, 1);
   try {
     await answer(newer);
@@ -437,39 +430,21 @@ it("reopens on Most recent with as many messages, and opens only the row left hi
     fireEvent.pointerMove(last, { clientX: 2, clientY: 2 });
     cleanup();
 
-    const reopen = () =>
-      render(
-        <SearchResults
-          {...props}
-          query="rollback"
-          openConversation={openConversation}
-          views={views}
-        />,
-      );
-    // Closed again before its row came back, it is still the one to find.
-    reopen();
-    await settle();
-    wire.next();
-    cleanup();
-    const view = reopen();
-    // Its row has not come back yet, so Enter opens nothing in its place.
-    press("Enter");
-    await settle();
-    const request = wire.next();
-    expect(request.filters[0]).toMatchObject({
-      search_sort: "newest",
-      limit: 40,
-    });
-    const since = message(viewer, "crew", "rollback since", 1700000950);
-    await act(async () => request.respond([since, ...newer, ...older]));
-    expect(rows()[0]).toContain("rollback since");
-    expect(openConversation).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS));
+    const view = render(
+      <SearchResults
+        {...props}
+        query="rollback"
+        openConversation={openConversation}
+        views={views}
+      />,
+    );
     press("Enter");
     expect(openConversation).toHaveBeenCalledExactlyOnceWith(
       "crew",
-      older.at(-1)?.id,
+      older[0]?.id,
     );
+    await settle();
+    expect(wire.pending).toHaveLength(0);
     // Text typed over it is a new search, by relevance.
     view.rerender(<SearchResults {...props} query="deploy" views={views} />);
     await settle();

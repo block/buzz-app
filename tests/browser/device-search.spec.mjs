@@ -42,15 +42,14 @@ test("searching this device shows its rows on the key and the relay's below them
   ).toHaveLength(1);
 });
 
-test("search reopens on the message just opened, and stays there as more arrive", async ({
+test("search reopens on the message just opened, with the same messages around it", async ({
   page,
   app,
 }) => {
   await page.goto(app.origin);
   await expect(page.locator("[data-message-id]").first()).toBeVisible();
   // Older than the open channel's newest, so only the relay finds them until
-  // their channel is opened. Rows of one and two lines, so their heights
-  // differ.
+  // their channel is opened. Rows of one and two lines differ in height.
   for (let n = 0; n < 90; n++)
     app.append(
       "primary",
@@ -63,11 +62,13 @@ test("search reopens on the message just opened, and stays there as more arrive"
       [],
       1600000000 + n * 60,
     );
-  /** While set, the relay's answers to searches wait for it. */
-  let held;
-  await page.route("**/api/relay/primary/query", async (route) => {
-    if (route.request().postData()?.includes('"search"')) await held;
-    await route.continue();
+  let searches = 0;
+  page.on("request", (request) => {
+    if (
+      request.url().endsWith("/api/relay/primary/query") &&
+      request.postData()?.includes('"search"')
+    )
+      searches++;
   });
   const search = page.getByRole("button", { name: "Search Buzz", exact: true });
   await search.click();
@@ -76,29 +77,20 @@ test("search reopens on the message just opened, and stays there as more arrive"
   const messages = page.getByRole("button", { name: /^Messages/ });
   await messages.click();
   const rows = page.locator("[data-search-result]");
-  await expect(rows.filter({ hasText: "quartz note" })).toHaveCount(20);
+  const notes = rows.filter({ hasText: "quartz note" });
   const more = rows.filter({ hasText: "Show more messages" });
-  for (let n = 0; n < 3; n++) {
+  for (const count of [20, 40, 60]) {
+    await expect(notes).toHaveCount(count);
     await more.click();
-    await expect(more).toBeVisible();
   }
+  await expect(notes).toHaveCount(80);
   const before = await rows.allInnerTexts();
-  const noteIn = (text) =>
-    rows.filter({
-      hasText: new RegExp(`${text.match(/quartz note \d+/)[0]}(?!\\d)`),
-    });
-  const top = async (row) => (await row.boundingBox())?.y;
-  /** Opens a message, and comes back to it before and after the relay's
-   * answer, touching nothing. */
-  const openAndReturn = async (opened) => {
+  const asked = searches;
+  // Near the top, then deep among messages this device had not received.
+  for (const index of [13, 70]) {
+    const opened = notes.nth(index);
     await opened.scrollIntoViewIfNeeded();
-    const at = await top(opened);
-    const stays = async () => {
-      await expect(opened).toHaveAttribute("aria-selected", "true");
-      await expect
-        .poll(async () => Math.abs((await top(opened)) - at))
-        .toBeLessThan(3);
-    };
+    const at = (await opened.boundingBox())?.y;
     await opened.click();
     await expect(input).toBeHidden();
     await expect(
@@ -107,26 +99,13 @@ test("search reopens on the message just opened, and stays there as more arrive"
         .filter({ hasText: "quartz note" })
         .first(),
     ).toBeVisible();
-    let release;
-    held = new Promise((resolve) => {
-      release = resolve;
-    });
     await search.click();
     await expect(messages).toHaveAttribute("aria-pressed", "true");
-    await stays();
-    const local = await rows.allInnerTexts();
-    release();
-    // Every page read before is back.
-    await expect.poll(() => rows.count()).toBeGreaterThan(60);
-    await stays();
-    return local;
-  };
-  const local = await openAndReturn(noteIn(before[13]));
-  expect(local.slice(0, 20)).toEqual(before.slice(0, 20));
-  // Again from the long list, whose rows above are not on this device.
-  await page.mouse.move(500, 500);
-  await page.mouse.wheel(0, 3000);
-  const deep = noteIn("quartz note 76");
-  await expect(deep).toBeInViewport();
-  await openAndReturn(deep);
+    await expect(opened).toHaveAttribute("aria-selected", "true");
+    expect(await rows.allInnerTexts()).toEqual(before);
+    await expect
+      .poll(async () => Math.abs((await opened.boundingBox())?.y - at))
+      .toBeLessThan(3);
+  }
+  expect(searches).toBe(asked);
 });

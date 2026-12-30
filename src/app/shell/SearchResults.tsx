@@ -129,7 +129,6 @@ import {
   useDeviceMessages,
 } from "../../features/search/device-index";
 import {
-  type DeviceMerge,
   mergedMessages,
   nextDeviceMerge,
 } from "../../features/search/device-merge";
@@ -227,9 +226,6 @@ const AUTHOR_ROWS = 12;
 const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
 const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
 const noMembers: readonly string[] = [];
-
-/** A reopened search reads at most this many pages of messages at once. */
-const MAX_KEPT_PAGES = 5;
 
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
  * neither is a result. */
@@ -741,11 +737,8 @@ export function SearchResults({
   const [savedSort] = useState<SearchSort>(messageSortPreference);
   const place = views?.place;
   const [chosenSort, setChosenSort] = useState(place?.sort);
-  // Reopened where it was left, the same text reads as many messages. Text
-  // typed over it is a new search, by relevance.
-  const [kept, setKept] = useState(
-    place && { query, sort: place.sort, pages: place.pages },
-  );
+  // Text typed over a reopened search is a new one, by relevance.
+  const [kept, setKept] = useState(place && { query, sort: place.sort });
   if (kept && kept.query !== query) {
     setKept(undefined);
     if (chosenSort === kept.sort && !query.startsWith(kept.query))
@@ -785,15 +778,13 @@ export function SearchResults({
     ),
     sort,
     rerankable ? RERANK_PAGES : 1,
-    Math.min(kept?.pages ?? 1, MAX_KEPT_PAGES),
+    place?.found,
   );
   useEffect(() => {
     if (!place) return;
-    const typed = !!query.trim();
-    place.sort = typed ? chosenSort : undefined;
-    if (!typed) place.pages = undefined;
-    else if (search.pages !== undefined) place.pages = search.pages;
-  }, [place, query, chosenSort, search.pages]);
+    place.sort = query.trim() ? chosenSort : undefined;
+    place.found = search.found;
+  });
   // Offline, asking, or with an `in:` that names no single conversation,
   // nothing is searched, so there is no order to choose.
   const sortable =
@@ -810,7 +801,10 @@ export function SearchResults({
   // The search whose results the person has started moving through: a
   // rerank that lands after that is dropped. Moving through one
   // conversation's hits doesn't hold the next search's.
-  const [movedFor, setMovedFor] = useState<string>();
+  // A reopened search starts with its messages, whose order is settled.
+  const [movedFor, setMovedFor] = useState(
+    search.reopened ? searchKey : undefined,
+  );
   if (movedFor !== undefined && movedFor !== searchKey) setMovedFor(undefined);
   // The search whose relay hits stopped waiting for a rerank.
   const releasedRef = useRef<string>(undefined);
@@ -856,7 +850,7 @@ export function SearchResults({
       deviceIndex ? searchDebounce(() => setAskedFor(searchKey)) : undefined,
     [deviceIndex, searchKey],
   );
-  const mergeRef = useRef<DeviceMerge>(undefined);
+  const mergeRef = useRef(search.reopened ? place?.merge : undefined);
   // Without the device index, or when sorted newest first, there is no merge.
   const nextMerge =
     deviceFirst &&
@@ -868,6 +862,7 @@ export function SearchResults({
     });
   useLayoutEffect(() => {
     mergeRef.current = nextMerge || undefined;
+    if (place) place.merge = mergeRef.current;
   });
   const messageHits = nextMerge
     ? mergedMessages(nextMerge, search.messages, (message) => {

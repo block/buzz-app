@@ -587,8 +587,8 @@ if that desktop app is up and running.
   community's messages, newest first, until you close search. The arrows are
   missing where the community's relay doesn't support sorting.
   Within five minutes of opening a result, search reopens as you left it: the
-  same text, group, order and highlighted result, with new matches below.
-  Press Escape, or type over the text, to start fresh.
+  same text, group, results and highlighted result. New messages show once you
+  change the search. Press Escape, or type over the text, to start fresh.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J

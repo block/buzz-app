@@ -144,10 +144,16 @@ type Result = {
   namedAuthor?: string;
   /** The resolved filter and the page that follows, while one may exist. */
   next?: { filter: ReadFilter; page: number };
-  /** Pages read. Hits left out make `messages` too few to tell. */
-  pages?: number;
   loadingMore?: boolean;
   moreError?: string;
+};
+
+/** A search's messages and the page that follows, for reopening it without
+ * asking again. They answer only the same search in the same session. */
+export type FoundMessages = {
+  session: RelaySession;
+  search: string;
+  result: Pick<Result, "messages" | "next">;
 };
 
 /** Returns the single non-empty channel tag on a searchable message kind. */
@@ -261,7 +267,8 @@ function appendPage(
 export const searchedText = (text: string) =>
   searchTextSyntax(text).fullText ? text : prefixSearchText(text);
 
-/** Finite, ranked results belong to this open palette, not a retained event view. */
+/** Finite, ranked results belong to this palette, which may keep them while it
+ * is closed, not to a retained event view. */
 export function useSearchMessages(
   session: RelaySession,
   query: string,
@@ -276,9 +283,8 @@ export function useSearchMessages(
   /** Pages the first relevance-ranked read asks for at once, so a reranker
    * sees more than one. Later pages are read one at a time. */
   rankedPages = 1,
-  /** Pages the first read asks for, in either order, when a search reopens
-   * after that many were read. */
-  keptPages = 1,
+  /** What this search found before it closed. Read once. */
+  kept?: FoundMessages,
 ) {
   const ordinaryChannel = useCallback(
     (id: string, includePending = false) => {
@@ -313,7 +319,6 @@ export function useSearchMessages(
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
     !channelId;
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<Result>();
   const authorKind =
     parsed.from && session.searchFrom
       ? parseAuthorKindFilter(parsed.from)
@@ -351,7 +356,7 @@ export function useSearchMessages(
   const newest = sort === "newest" && session.searchSort;
   // Without text the relay reads its ordinary newest-first history.
   const newestFirst = newest || !typed.text;
-  const firstPages = Math.max(newestFirst ? 1 : rankedPages, keptPages);
+  const firstPages = newestFirst ? 1 : rankedPages;
   // Only evidence consulted by this resolution can invalidate its results.
   // Other views verify unrelated people without resetting these pages.
   const verification = useMemo(() => {
@@ -426,8 +431,15 @@ export function useSearchMessages(
       firstPages,
     ],
   );
+  const asked = JSON.stringify([parsed, fullText, channelId ?? null, newest]);
+  const [result, setResult] = useState<Result | undefined>(() =>
+    kept?.session === session && kept.search === asked
+      ? { ...kept.result, owner }
+      : undefined,
+  );
+  const [keptOwner] = useState(result?.owner);
   // The copied result changes synchronously even if React has not committed it yet.
-  const copied = useRef<Result | undefined>(undefined);
+  const copied = useRef(result);
   // A page read belongs to the result it extends; a new search aborts it.
   const more = useRef<AbortController>(undefined);
   const replace = useCallback((next: Result | undefined) => {
@@ -452,13 +464,13 @@ export function useSearchMessages(
   );
   useEffect(() => {
     if (!canSearch || unresolvedChannel) return;
+    if (owner === keptOwner) return () => more.current?.abort();
     const controller = new AbortController();
     // Typeahead waits for a brief typing pause; cancellation also owns the delay.
     const cancel = searchDebounce(() => {
       void (async (): Promise<{
         messages: readonly SearchMessage[];
         next?: Result["next"];
-        pages?: number;
         ambiguousAuthor?: boolean;
         namedAuthor?: string;
       }> => {
@@ -653,7 +665,6 @@ export function useSearchMessages(
         // next is page n + 1.
         return {
           messages: page.messages,
-          pages,
           ...(namedAuthor ? { namedAuthor } : {}),
           ...(page.more
             ? {
@@ -665,13 +676,12 @@ export function useSearchMessages(
             : {}),
         };
       })()
-        .then(({ messages, next, pages, ambiguousAuthor, namedAuthor }) => {
+        .then(({ messages, next, ambiguousAuthor, namedAuthor }) => {
           if (controller.signal.aborted) return;
           replace({
             owner,
             messages,
             ...(next ? { next } : {}),
-            ...(pages ? { pages } : {}),
             ...(ambiguousAuthor ? { ambiguousAuthor } : {}),
             ...(namedAuthor ? { namedAuthor } : {}),
           });
@@ -698,6 +708,7 @@ export function useSearchMessages(
     channelId,
     unresolvedChannel,
     owner,
+    keptOwner,
     replace,
     scopedChannelId,
     agents,
@@ -722,7 +733,6 @@ export function useSearchMessages(
         replace({
           ...rest,
           messages: appendPage(previous.messages, next.messages, newestFirst),
-          pages: page,
           ...(next.more ? { next: { filter, page: page + 1 } } : {}),
         });
       })
@@ -739,6 +749,12 @@ export function useSearchMessages(
   // Typing a first short word after a filter asks nothing new, so the owner
   // stays, but its history doesn't answer that text.
   const current = canSearch && result?.owner === owner ? result : undefined;
+  // A typed name is resolved again: whose it is can change.
+  const keepable =
+    current &&
+    !current.error &&
+    !current.ambiguousAuthor &&
+    !current.namedAuthor;
   return {
     messages: (current?.messages ?? []).filter((message) =>
       ordinaryChannel(message.channelId),
@@ -755,8 +771,19 @@ export function useSearchMessages(
     namedAuthor: current?.namedAuthor,
     newestFirst,
     hasMore: !!current?.next,
-    /** How many pages the messages came from, once read. */
-    pages: current?.pages,
+    /** These are the messages kept from before it closed. */
+    reopened: owner === keptOwner,
+    /** What to keep for reopening this search, once it has answered. */
+    found: keepable
+      ? {
+          session,
+          search: asked,
+          result: {
+            messages: current.messages,
+            ...(current.next ? { next: current.next } : {}),
+          },
+        }
+      : undefined,
     loadingMore: !!current?.loadingMore,
     moreError: current?.moreError,
     loadMore,

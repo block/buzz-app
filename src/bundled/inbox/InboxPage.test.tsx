@@ -679,13 +679,28 @@ it("previews recent conversations and opens a row directly", async () => {
     scope: h.scope,
     channelId: "room",
     messageId: newest.messageId,
-    ...(newest.rootId && {
-      threadRootId: newest.rootId,
-      messageLink: "thread",
-    }),
+    ...(newest.rootId
+      ? { threadRootId: newest.rootId, messageLink: "thread" }
+      : { context: "channel" }),
+  });
+  // A top-level DM opens in the conversation's timeline, never as a thread.
+  const dm = h.session.unread
+    .inbox()
+    .items.find((item) => item.channelId === "dm-room");
+  const dmRow = previewRows().find((row) => row.dataset.previewRow === dm?.id);
+  const openDm = dmRow && within(dmRow).getAllByRole("button")[0];
+  if (!dm || !openDm) throw new Error("Missing DM preview row");
+  fireEvent.click(openDm);
+  expect(h.open).toHaveBeenLastCalledWith({
+    version: 1,
+    kind: "conversation",
+    scope: h.scope,
+    channelId: "dm-room",
+    messageId: dm.messageId,
+    context: "channel",
   });
   fireEvent.click(screen.getByRole("button", { name: "Open Activity" }));
-  expect(close).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledTimes(3);
   expect(h.open).toHaveBeenLastCalledWith(inboxTarget);
 });
 

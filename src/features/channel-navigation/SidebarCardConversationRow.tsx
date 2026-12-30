@@ -88,6 +88,7 @@ export type SidebarCardConversationHost = Readonly<{
   chatIcon?: ChatIcon["component"] | undefined;
   pendingClick?: RefObject<ReturnType<typeof setTimeout> | undefined>;
   onOpenThread?: (item: ThreadActivityItem) => void;
+  /** Opens a top-level message in the conversation's timeline. */
   onOpenMessage?: (channelId: string, messageId: string) => void;
   onOpenWorkingAgent?: (
     channelId: string,
@@ -871,6 +872,7 @@ export function SidebarCardConversationRow({
         kind: "conversation",
         channelId,
         messageId,
+        context: "channel",
         scope: navScope,
       });
   };

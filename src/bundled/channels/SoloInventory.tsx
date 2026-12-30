@@ -185,7 +185,7 @@ export function SoloInventory({
     [navigator, scope],
   );
   const openMessage = useCallback(
-    (channelId: string, messageId?: string) => {
+    (channelId: string, messageId?: string, context?: "channel") => {
       if (handoff && handoff.session !== session) return;
       const destination =
         messageId && session.viewer
@@ -197,7 +197,12 @@ export function SoloInventory({
               },
             )
           : conversationTarget(scope, channelId);
-      if (destination) void navigator.open(destination);
+      if (destination)
+        void navigator.open(
+          context && destination.kind === "conversation"
+            ? { ...destination, context }
+            : destination,
+        );
     },
     [handoff, session, navigator, scope],
   );
@@ -242,7 +247,8 @@ export function SoloInventory({
         onRename={rename}
         onOpenThread={(thread) => openMessage(thread.channelId, thread.rootId)}
         onOpenMention={(mention) =>
-          openMessage(mention.channelId, mention.messageId)
+          // Known to be top-level, so it opens in the timeline.
+          openMessage(mention.channelId, mention.messageId, "channel")
         }
         onOpenWorkingAgent={(id, _agent, messageId) => {
           if (messageId) openMessage(id, messageId);

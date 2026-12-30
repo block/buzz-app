@@ -270,6 +270,7 @@ function InboxPreviewCard({
             channelId: row.item.channelId,
             messageId: row.item.message.id,
             rootId: row.item.message.threadRootId,
+            rootUnknown: undefined,
           }
         : row.item;
     close();
@@ -279,11 +280,14 @@ function InboxPreviewCard({
       scope,
       channelId: item.channelId,
       messageId: item.messageId,
-      // A page may claim the thread, as it may a link to it.
-      ...(item.rootId && {
-        threadRootId: item.rootId,
-        messageLink: "thread" as const,
-      }),
+      // A page may claim the thread, as it may a link to it. A reply whose root
+      // is unknown is placed when it opens; a top-level message opens in the
+      // timeline, even before the conversation's rows are fresh.
+      ...(item.rootId
+        ? { threadRootId: item.rootId, messageLink: "thread" as const }
+        : item.rootUnknown
+          ? {}
+          : { context: "channel" as const }),
     });
   };
   return (

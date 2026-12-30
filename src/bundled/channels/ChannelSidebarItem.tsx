@@ -87,6 +87,7 @@ type ItemProps = {
     | RefObject<ReturnType<typeof setTimeout> | undefined>
     | undefined;
   onOpenThread: (item: ThreadActivityItem) => void;
+  /** Opens a top-level message in the conversation's timeline. */
   onOpenMessage: (channelId: string, messageId: string) => void;
   onOpenWorkingAgent?: (
     channelId: string,

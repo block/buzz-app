@@ -1449,7 +1449,7 @@ it("closes a removed DM's menu and focuses its neighbor before the exit ends", a
   expect(bob).toHaveFocus();
 });
 
-it("opens an Activity mention at its message, with no thread root", async () => {
+it("opens an Activity mention in the timeline, with no thread root", async () => {
   const message = "e".repeat(64);
   const h = fixture();
   const mention = {
@@ -1516,6 +1516,7 @@ it("opens an Activity mention at its message, with no thread root", async () => 
       kind: "conversation",
       channelId: "beta",
       messageId: message,
+      context: "channel",
     }),
   );
   expect(vi.mocked(h.navigator.open).mock.lastCall?.[0]).not.toHaveProperty(

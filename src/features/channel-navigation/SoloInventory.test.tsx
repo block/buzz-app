@@ -629,7 +629,7 @@ it("offers unread thread navigation and mark-read through the shared activity po
     }),
   );
 });
-it("opens an unread mention from the shared activity popover at its message, with no thread root", async () => {
+it("opens an unread mention from the shared activity popover in the timeline, with no thread root", async () => {
   const f = fixture();
   const user = userEvent.setup();
   const message = "e".repeat(64);
@@ -663,6 +663,7 @@ it("opens an unread mention from the shared activity popover at its message, wit
       kind: "conversation",
       channelId: id,
       messageId: message,
+      context: "channel",
     }),
   );
   expect(f.open.mock.lastCall?.[0]).not.toHaveProperty("threadRootId");

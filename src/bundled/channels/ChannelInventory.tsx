@@ -1450,6 +1450,7 @@ export function ChannelInventory({
       messageId: string | undefined,
       threadRootId?: string,
       revealReply?: string,
+      context?: "channel",
     ) => {
       if (!viewer || relay.snapshot().session !== queries) return;
       const trigger =
@@ -1469,6 +1470,7 @@ export function ChannelInventory({
               ...(revealReply ? { revealReply } : {}),
             }
           : {}),
+        ...(messageId && context ? { context } : {}),
         scope: {
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
@@ -1515,6 +1517,19 @@ export function ChannelInventory({
             item.rootId,
             item.latestMessageId,
           ),
+    [openActivityMessage],
+  );
+  // Known to be top-level, so it opens in the timeline even before the
+  // conversation's rows are fresh.
+  const openTopLevelMessage = useCallback(
+    (channelId: string, messageId: string) =>
+      openActivityMessage(
+        channelId,
+        messageId,
+        undefined,
+        undefined,
+        "channel",
+      ),
     [openActivityMessage],
   );
   const openWorkingAgent = useCallback(
@@ -2707,7 +2722,7 @@ export function ChannelInventory({
       chatIcon,
       pendingClick: pendingChatClick,
       onOpenThread: openActivityThread,
-      onOpenMessage: openActivityMessage,
+      onOpenMessage: openTopLevelMessage,
       onOpenWorkingAgent: openWorkingAgent,
       onOpenAgentActivity: openAgentActivity,
       menuItems: (channel, options) =>
@@ -2721,7 +2736,7 @@ export function ChannelInventory({
       workingChannels,
       chatIcon,
       openActivityThread,
-      openActivityMessage,
+      openTopLevelMessage,
       openWorkingAgent,
       openAgentActivity,
     ],
@@ -3152,7 +3167,7 @@ export function ChannelInventory({
       contextMenuClosed: handleContextMenuClosed,
       rowMenuFinalFocus,
       openActivityThread,
-      openActivityMessage,
+      openTopLevelMessage,
       openWorkingAgent,
       openAgentActivity,
     };
@@ -4057,7 +4072,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   contextMenuClosed,
   rowMenuFinalFocus,
   openActivityThread,
-  openActivityMessage,
+  openTopLevelMessage,
   openWorkingAgent,
   openAgentActivity,
 }: {
@@ -4126,7 +4141,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   contextMenuClosed: (channelId: string, sectionKey: string) => void;
   rowMenuFinalFocus: (channelId: string) => HTMLElement | false;
   openActivityThread: CardItemProps["onOpenThread"];
-  openActivityMessage: CardItemProps["onOpenMessage"];
+  openTopLevelMessage: CardItemProps["onOpenMessage"];
   openWorkingAgent: CardItemProps["onOpenWorkingAgent"];
   openAgentActivity: CardItemProps["onOpenAgentActivity"];
 }) {
@@ -4410,7 +4425,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
                     : undefined
                 }
                 onOpenThread={openActivityThread}
-                onOpenMessage={openActivityMessage}
+                onOpenMessage={openTopLevelMessage}
                 onOpenWorkingAgent={openWorkingAgent}
                 onOpenAgentActivity={openAgentActivity}
                 menuEnabled

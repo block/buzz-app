@@ -2882,6 +2882,7 @@ function ChannelWorkspace({
   const replacedThread = replacedInline(
     navigator?.snapshot().entry.target,
     (visits) => visitBeneath(navigator, visits),
+    hasThreadTab,
   );
   // The sheet stays mounted while its address moves from the link's message
   // to the root it read, so the thread isn't read or drawn again.

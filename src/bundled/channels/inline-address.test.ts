@@ -92,9 +92,13 @@ describe("inline address", () => {
   it("finds the thread a link in the sheet replaced, past what opened over this one", () => {
     const other = "d".repeat(64);
     // Newest first, as the visits beneath the one on screen.
+    const tabs = new Set<string>();
     const under = (current: OpenTarget, ...visits: OpenTarget[]) =>
-      replacedInline(current, (closes) =>
-        visits.map((target) => ({ target })).find((v) => !closes(v.target)),
+      replacedInline(
+        current,
+        (closes) =>
+          visits.map((target) => ({ target })).find((v) => !closes(v.target)),
+        (channelId, rootId) => tabs.has(`${channelId}:${rootId}`),
       )?.target;
     const first = { ...conversation, inline: other };
     expect(under(inline, first, conversation)).toBe(first);
@@ -108,6 +112,13 @@ describe("inline address", () => {
     expect(under(inline, elsewhere)).toBeUndefined();
     expect(under(inline, { ...elsewhere, inline: other })).toBeUndefined();
     expect(under(conversation, first)).toBeUndefined();
+    // Since opened in a tab, in its own channel.
+    const away = { ...first, inlineChannel: "elsewhere" };
+    tabs.add(`${conversation.channelId}:${other}`);
+    expect(under(inline, first)).toBeUndefined();
+    expect(under(inline, away)).toBe(away);
+    tabs.add(`elsewhere:${other}`);
+    expect(under(inline, away)).toBeUndefined();
   });
 
   it("keeps the visits of tabs opened beside the inline thread when it closes or moves", () => {

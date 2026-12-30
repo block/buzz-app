@@ -288,39 +288,115 @@ export function providerHint(name: string | undefined) {
     ?.toLowerCase();
 }
 
-type Policy = "anyone" | "owner_only" | "nobody" | "unknown";
+export type AddPolicy = "anyone" | "owner_only" | "nobody";
+type Policy = AddPolicy | "unset" | "unknown";
+type PolicyEvent = Readonly<{
+  pubkey: string;
+  kind: number;
+  content: string;
+  created_at: number;
+}>;
+
+function policyOf(event: PolicyEvent | undefined): Policy {
+  if (!event) return "unset";
+  try {
+    const policy = JSON.parse(event.content).channel_add_policy;
+    if (policy === "anyone" || policy === "owner_only" || policy === "nobody")
+      return policy;
+  } catch {}
+  return "unknown";
+}
+
+/** Rejects when the relay can't be read. */
+export async function readAddPolicy(
+  session: Pick<Session, "readRemote">,
+  agent: string,
+  consistency?: "strong",
+) {
+  const events = await session.readRemote([
+    {
+      kinds: [10100],
+      authors: [agent],
+      limit: 1,
+      ...(consistency && { consistency }),
+    },
+  ]);
+  return policyOf(
+    events.find((event) => event.pubkey === agent && event.kind === 10100),
+  );
+}
 
 /** A hint for the selected source only. The relay decides on the actual add. */
-export function useAddPolicy(session: Session, agent: string | undefined) {
+export function useAddPolicy(
+  session: Session,
+  agent: string | undefined,
+  revision = 0,
+) {
   const [read, setRead] = useState<{ agent: string; policy: Policy }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision reads again.
   useEffect(() => {
     if (!agent) return;
     let live = true;
     const finish = (policy: Policy) => {
       if (live) setRead({ agent, policy });
     };
-    session.readRemote([{ kinds: [10100], authors: [agent], limit: 1 }]).then(
-      (events) => {
-        const event = events.find(
-          (item) => item.pubkey === agent && item.kind === 10100,
-        );
-        if (!event) return finish("anyone");
-        try {
-          const policy = JSON.parse(event.content).channel_add_policy;
+    readAddPolicy(session, agent).then(finish, () => finish("unknown"));
+    return () => {
+      live = false;
+    };
+  }, [session, agent, revision]);
+  return read?.agent === agent ? read?.policy : undefined;
+}
+
+/** Senders whose owner offers them for reuse: only an explicit "anyone"
+ * counts, since the relay also lets anyone add a sender that set nothing.
+ * Undefined while reading; null when the relay can't say. */
+export function useReusable(
+  session: Session,
+  agents: readonly string[] | undefined,
+) {
+  const key = agents && sortedKey(agents);
+  const [read, setRead] = useState<{
+    key: string;
+    reusable: ReadonlySet<string> | null;
+  }>();
+  useEffect(() => {
+    if (key === undefined) return;
+    let live = true;
+    const wanted = key ? key.split(",") : [];
+    const pages: string[][] = [];
+    for (let at = 0; at < wanted.length; at += PAGE)
+      pages.push(wanted.slice(at, at + PAGE));
+    Promise.all(
+      pages.map((authors) =>
+        session.readRemote([
+          { kinds: [10100], authors, limit: authors.length },
+        ]),
+      ),
+    ).then(
+      (found) => {
+        if (!live) return;
+        const latest = new Map<string, PolicyEvent>();
+        for (const event of found.flat())
           if (
-            policy === "anyone" ||
-            policy === "owner_only" ||
-            policy === "nobody"
+            event.kind === 10100 &&
+            (latest.get(event.pubkey)?.created_at ?? -1) < event.created_at
           )
-            return finish(policy);
-        } catch {}
-        finish("unknown");
+            latest.set(event.pubkey, event);
+        setRead({
+          key,
+          reusable: new Set(
+            wanted.filter((agent) => policyOf(latest.get(agent)) === "anyone"),
+          ),
+        });
       },
-      () => finish("unknown"),
+      () => live && setRead({ key, reusable: null }),
     );
     return () => {
       live = false;
     };
-  }, [session, agent]);
-  return read?.agent === agent ? read?.policy : undefined;
+  }, [session, key]);
+  // Keep the last answer while the directory changes, so an open picker
+  // doesn't fall back to loading.
+  return read?.reusable;
 }

@@ -23,6 +23,7 @@ import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Combobox } from "../../shared/design-system/ui/Combobox";
@@ -40,6 +41,7 @@ import {
   useIdentities,
   useIntegrations,
   useAddPolicy,
+  useReusable,
   providerHint,
   managedProvider,
 } from "./integrations";
@@ -176,6 +178,11 @@ function IntegrationPicker({
   useEffect(() => {
     void archives?.refresh();
   }, [archives]);
+  const [showAll, setShowAll] = useState(false);
+  const reusable = useReusable(
+    session,
+    integrations?.map(({ agent }) => agent),
+  );
 
   const archiveError =
     archiveState?.status === "error" && archiveState.readAt === undefined;
@@ -196,6 +203,7 @@ function IntegrationPicker({
     );
   if (
     !integrations ||
+    reusable === undefined ||
     (archiveState?.readAt === undefined &&
       (archiveState?.status === "idle" || archiveState?.status === "loading"))
   )
@@ -210,7 +218,7 @@ function IntegrationPicker({
     ...(archiveState?.archived ?? []),
   ]);
   const nameCounts = new Map<string, number>();
-  const options = integrations
+  const available = integrations
     .filter(({ agent }) => agent === selected || !unavailable.has(agent))
     .map((entry) => {
       const source = identity(entry.agent, entry.name, true);
@@ -228,6 +236,18 @@ function IntegrationPicker({
           Number(!!a.entry.owner && a.entry.owner === session.viewer) ||
         a.source.name.localeCompare(b.source.name),
     );
+  // If the relay can't say what is reusable, list everything rather than
+  // hide integrations that are.
+  const suggested = reusable
+    ? available.filter(
+        ({ key, entry }) =>
+          key === selected ||
+          reusable.has(key) ||
+          (!!entry.owner && entry.owner === session.viewer) ||
+          managedProvider(session, key) !== undefined,
+      )
+    : available;
+  const options = showAll ? available : suggested;
   const picked = options.find((item) => item.key === selected);
   function optionRow(item: (typeof options)[number], compact = false) {
     return (
@@ -246,7 +266,7 @@ function IntegrationPicker({
       />
     );
   }
-  if (!options.length)
+  if (!available.length)
     return (
       <p className={styles.help}>
         {subscriptions.length
@@ -254,7 +274,7 @@ function IntegrationPicker({
           : "No integrations yet. Connect a service on the Integrations page first."}
       </p>
     );
-  return (
+  const picker = (
     <Combobox.Root
       items={options}
       value={picked ?? null}
@@ -285,6 +305,26 @@ function IntegrationPicker({
         </Combobox.List>
       </Combobox.Popup>
     </Combobox.Root>
+  );
+  return (
+    <>
+      {options.length ? (
+        picker
+      ) : (
+        <p className={styles.help}>
+          No other integrations here are shared for reuse.
+        </p>
+      )}
+      {suggested.length < available.length && (
+        <Checkbox
+          label="Show all integrations"
+          description="Includes ones their owners haven’t shared for reuse. Check with the owner before adding one."
+          checked={showAll}
+          disabled={disabled}
+          onCheckedChange={setShowAll}
+        />
+      )}
+    </>
   );
 }
 

@@ -38,6 +38,7 @@ import {
 import { ErrorText, message } from "./fields";
 import { MessageDataPreview } from "./MessageDataPreview";
 import { ExpressionFields } from "./ExpressionFields";
+import { ReuseSwitch } from "./ReuseSwitch";
 import {
   configureBody,
   type DeliveryMode,
@@ -750,6 +751,7 @@ function Form({
   const agentName = name.trim();
   const [providerId, setProviderId] = useState(first?.id ?? "");
   const [mode, setMode] = useState<DeliveryMode>("channel_subscriptions");
+  const [reusable, setReusable] = useState(false);
   const [behaviour, setBehaviour] = useState<UpdateBehaviour>(
     preset?.behaviour ?? "new_message",
   );
@@ -829,7 +831,14 @@ function Form({
       if (!pending.attested) {
         const authorization = await authorize(agent, signal);
         live();
-        await keys.attest(agent, authorization, community);
+        // Channel filters don't apply when the caller picks the channel, so
+        // there's nothing for other channels to reuse.
+        await keys.attest(
+          agent,
+          authorization,
+          community,
+          reusable && mode === "channel_subscriptions" ? "anyone" : undefined,
+        );
         live();
         pending.attested = true;
       }
@@ -946,11 +955,7 @@ function Form({
           <Radio
             value="you"
             label="You"
-            description={
-              mode === "channel_subscriptions"
-                ? "You manage settings, secrets, and deletion. Anyone can still add it to their channel."
-                : "You manage settings, secrets, and deletion."
-            }
+            description="You manage settings, secrets, and deletion."
           />
           <Radio
             value="group"
@@ -960,6 +965,15 @@ function Form({
           />
         </RadioGroup>
       </Field>
+      {mode === "channel_subscriptions" && (
+        <Checkbox
+          label="Let other channels use this"
+          description="Lists it for everyone who adds an integration to a channel. Otherwise people see it only under Show all integrations."
+          checked={reusable}
+          disabled={bound}
+          onCheckedChange={setReusable}
+        />
+      )}
       <details
         className={styles.section}
         open={advanced}
@@ -1115,6 +1129,8 @@ function IntegrationDetail({
   relay,
   integration,
   copyText,
+  authorize,
+  keys,
   requestDelete,
   onSaved,
   reload,
@@ -1135,6 +1151,8 @@ function IntegrationDetail({
     settings?: unknown;
   }>;
   copyText: Services["host"]["writeClipboardText"];
+  authorize: Services["host"]["prepareRemoteAgentAuthorization"];
+  keys: AgentKeys;
   requestDelete: ((target: DeleteTarget) => void) | undefined;
   onSaved: (settings: unknown) => void;
   reload: () => Promise<IntegrationSettings>;
@@ -1255,6 +1273,18 @@ function IntegrationDetail({
           )}
         </section>
       )}
+      {owned &&
+        authorize &&
+        settings?.mode === "channel_subscriptions" &&
+        integration.owner === session.viewer && (
+          <ReuseSwitch
+            session={session}
+            relay={relay}
+            agent={integration.agent}
+            authorize={authorize}
+            keys={keys}
+          />
+        )}
       {channelTest && (
         <TestChannel
           session={session}
@@ -1711,6 +1741,8 @@ function Webhooks({
           onSaved={(saved) => updateSettings(current.id, saved)}
           reload={() => reloadSettings(current.id)}
           copyText={host.writeClipboardText}
+          authorize={host.prepareRemoteAgentAuthorization}
+          keys={keys}
           requestDelete={listed.has(current.agent) ? requestDelete : undefined}
         />
       )}

@@ -122,6 +122,7 @@ async function setup({
   reads = {},
   origin = "wss://relay.example.org",
   creating = true,
+  savesPolicy = true,
 }: {
   status?: string;
   gateway?: boolean;
@@ -134,8 +135,10 @@ async function setup({
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
+  savesPolicy?: boolean;
 } = {}) {
   const requests: AuthenticatedRequest[] = [];
+  const addPolicies = new Map<string, string>();
   const replies: Record<string, object> = {
     [REGISTER]: { agent_pubkey: AGENT },
     [ATTEST]: { status: "ACTIVE" },
@@ -143,6 +146,11 @@ async function setup({
   const identity = {
     request: vi.fn(async (request: AuthenticatedRequest) => {
       requests.push(request);
+      const { agent_pubkey, channel_add_policy } = JSON.parse(
+        request.body ?? "{}",
+      );
+      if (savesPolicy && request.path === ATTEST && channel_add_policy)
+        addPolicies.set(agent_pubkey, channel_add_policy);
       return {
         status: 200,
         headers: {},
@@ -286,7 +294,21 @@ async function setup({
     },
     memberAdministration,
     readRemote: vi.fn(async ([filter]: Record<string, unknown>[]) => {
-      const { kinds, artifact } = must(filter);
+      const { kinds, artifact, authors } = must(filter);
+      if ((kinds as number[])[0] === 10100)
+        return (authors as string[]).flatMap((pubkey) => {
+          const policy = addPolicies.get(pubkey);
+          return policy
+            ? [
+                {
+                  kind: 10100,
+                  pubkey,
+                  created_at: 1,
+                  content: JSON.stringify({ channel_add_policy: policy }),
+                },
+              ]
+            : [];
+        });
       if ((kinds as number[])[0] !== 0)
         return artifact === "current" ? subscriptions : [];
       if (!(await step("sources"))) throw new Error("Source read failed");
@@ -2191,4 +2213,93 @@ it("deletes the registration without archiving a shared source", async () => {
     expect(webhookGateway.deleteIntegration).toHaveBeenCalledTimes(1),
   );
   expect(session.archives.request).not.toHaveBeenCalled();
+});
+
+const reuse = () =>
+  screen.findByRole("switch", { name: "Let other channels use this" });
+const policiesSent = (requests: readonly AuthenticatedRequest[]) =>
+  requests
+    .filter((request) => request.path === ATTEST)
+    .map((request) => JSON.parse(request.body ?? "").channel_add_policy);
+const subscribing = {
+  revision: 1,
+  config: { ...savedConfig, delivery_mode: "channel_subscriptions" },
+};
+
+it("shares a new integration only when asked, and never one whose caller picks the channel", async () => {
+  const { requests } = await setup();
+  await ready();
+  const share = () =>
+    screen.queryByRole("checkbox", { name: /Let other channels use this/ });
+  fireEvent.click(must(share()));
+  toggleRouting();
+  expect(share()).toBeNull();
+  toggleRouting();
+  create();
+  await waitFor(() => expect(delivery()).toContain("Integration created"));
+  expect(policiesSent(requests)).toEqual(["anyone"]);
+});
+
+it("lets the owner share an existing integration and stop sharing it", async () => {
+  const { requests } = await setup({
+    creating: false,
+    profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+    registrations: [
+      { ...registration("pagerduty", AGENT), settings: subscribing },
+    ],
+  });
+  const control = await reuse();
+  await waitFor(() => expect(disabled(control)).toBe(false));
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(control);
+  await screen.findByText(/Everyone sees it/);
+  await waitFor(() => expect(disabled(control)).toBe(false));
+  expect(control.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(control);
+  await screen.findByText(/Only you can add it to more channels/);
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
+});
+
+it("doesn't claim an integration is shared when the sign-in server ignores the setting", async () => {
+  await setup({
+    creating: false,
+    savesPolicy: false,
+    profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+    registrations: [
+      { ...registration("pagerduty", AGENT), settings: subscribing },
+    ],
+  });
+  const control = await reuse();
+  await waitFor(() => expect(disabled(control)).toBe(false));
+  fireEvent.click(control);
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /didn’t save it/,
+  );
+  expect(control.getAttribute("aria-checked")).toBe("false");
+});
+
+it("doesn't offer sharing for someone else's sender or a caller-routed one", async () => {
+  await setup({
+    creating: false,
+    profiles: [
+      profile(AGENT, "Caller routed", VIEWER),
+      profile(SHARED, "Shared sender", OTHER_OWNER),
+    ],
+    registrations: [
+      {
+        ...registration("caller", AGENT),
+        settings: { revision: 1, config: savedConfig },
+      },
+      { ...registration("shared", SHARED), settings: subscribing },
+    ],
+  });
+  for (const name of [/Caller routed/, /Shared sender/]) {
+    fireEvent.click(
+      await within(integrations()).findByRole("button", { name }),
+    );
+    const detail = screen.getByRole("region", { name: "Integration detail" });
+    within(detail).getByRole("heading", { name });
+    expect(within(detail).queryByRole("switch")).toBeNull();
+  }
 });

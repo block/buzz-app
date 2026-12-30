@@ -162,6 +162,85 @@ const CANCELLABLE_READS = new Set([
   "/gifs/search",
 ]);
 
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const verifiedResponses = new WeakSet<Response>();
+
+export function isNativeResponseVerified(response: Response): boolean {
+  return verifiedResponses.has(response);
+}
+
+type LegacyRelayResponse = {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+};
+
+function decodeNativeRelayResponse(result: unknown): {
+  response: Response;
+  verified: boolean;
+} {
+  // Tauri's custom-protocol IPC returns ArrayBuffer/Uint8Array, while its
+  // postMessage fallback JSON-serializes Vec<u8> as number[].
+  const bytes =
+    result instanceof Uint8Array
+      ? result
+      : result instanceof ArrayBuffer
+        ? new Uint8Array(result)
+        : Array.isArray(result) &&
+            result.every(
+              (byte) =>
+                typeof byte === "number" &&
+                Number.isInteger(byte) &&
+                byte >= 0 &&
+                byte <= 255,
+            )
+          ? Uint8Array.from(result)
+          : undefined;
+  if (bytes) {
+    if (bytes.byteLength < 4)
+      throw new Error("Malformed native relay response frame");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const metaLen = view.getUint32(0, false);
+    if (4 + metaLen > bytes.byteLength)
+      throw new Error("Malformed native relay response frame");
+    const meta: unknown = JSON.parse(
+      UTF8_DECODER.decode(bytes.subarray(4, 4 + metaLen)),
+    );
+    if (!meta || typeof meta !== "object" || Array.isArray(meta))
+      throw new Error("Malformed native relay response metadata");
+    const { status, headers, verified } = meta as {
+      status?: unknown;
+      headers?: Record<string, string>;
+      verified?: unknown;
+    };
+    if (typeof status !== "number")
+      throw new Error("Malformed native relay response metadata");
+    const body = [204, 205, 304].includes(status)
+      ? null
+      : (bytes.subarray(4 + metaLen) as Uint8Array<ArrayBuffer>);
+    const response = new Response(body, {
+      status,
+      headers: headers ?? {},
+    });
+    return {
+      response,
+      verified: verified === true && status === 200,
+    };
+  }
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    typeof (result as LegacyRelayResponse).status !== "number" ||
+    typeof (result as LegacyRelayResponse).body !== "string"
+  )
+    throw new Error("Malformed native relay response");
+  return {
+    response: nativeResponse(result as LegacyRelayResponse),
+    verified: false,
+  };
+}
+
 /** Cancellation stops a native read at once; a dispatched native write may
  * still complete, so it only fences the JS result. */
 export async function nativeRelayRequest(
@@ -169,6 +248,7 @@ export async function nativeRelayRequest(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
+  verifyEvents = false,
 ): Promise<Response> {
   const bounded = AbortSignal.any([
     ...(signal ? [signal] : []),
@@ -186,21 +266,19 @@ export async function nativeRelayRequest(
   };
   if (id) bounded.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await invoke<{
-      status: number;
-      headers: Record<string, string>;
-      body: string;
-    }>("relay_http", {
+    const result = await invoke<unknown>("relay_http", {
       community: communityDestination(community).url,
       path,
       method: body === undefined ? "GET" : "POST",
       body: body === undefined ? null : JSON.stringify(body),
       ...(id ? { id } : {}),
+      ...(verifyEvents ? { verifyEvents: true } : {}),
     });
     // The shared admission slot stays held until native work settles: at
     // once for a cancelled read, otherwise within its timeout.
     bounded.throwIfAborted();
-    const response = nativeResponse(result);
+    const { response, verified } = decodeNativeRelayResponse(result);
+    if (verifyEvents && verified) verifiedResponses.add(response);
     // Only a signed request speaks for the session, as native decides
     // (`signed_http` in relay.rs): every POST and the viewer's own activity
     // read. A refused unsigned GET says nothing about it.
@@ -443,7 +521,7 @@ export function nativeRelaySigner(community: string): Signer {
         }),
       );
     },
-    request(url, body, signal) {
+    request(url, body, signal, verifyEvents) {
       const target = new URL(url);
       if (target.origin !== origin || target.search || target.hash)
         throw new Error("Relay request changed community");
@@ -452,8 +530,10 @@ export function nativeRelaySigner(community: string): Signer {
         target.pathname,
         JSON.parse(body),
         signal,
+        verifyEvents,
       );
     },
+    isResponseVerified: isNativeResponseVerified,
     upload: (file, signal, progress, usage) =>
       nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,

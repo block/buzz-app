@@ -2737,3 +2737,99 @@ it("a relay /buzz/v1 refusal keeps its status and code natively; a rate limit pa
   await expect(read()).rejects.toBeInstanceOf(ApiPaused);
   expect(requests).toHaveLength(sent);
 });
+
+function encodeRelayFrame(
+  meta: { status: number; headers: Record<string, string>; verified: boolean },
+  body: string,
+): ArrayBuffer {
+  const enc = new TextEncoder();
+  const metaBytes = enc.encode(JSON.stringify(meta));
+  const bodyBytes = enc.encode(body);
+  const frame = new Uint8Array(4 + metaBytes.length + bodyBytes.length);
+  new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+  frame.set(metaBytes, 4);
+  frame.set(bodyBytes, 4 + metaBytes.length);
+  return frame.buffer;
+}
+
+it("decodes binary and postMessage array frames, skips verify IPC when pre-verified, and falls back when unverified", async () => {
+  const binaryCommunity = "wss://binary-query.test";
+  const transport = await connectNativeTransport(binaryCommunity);
+  const validEvent = signed(viewer, {
+    kind: 9,
+    created_at: 1700000000,
+    tags: [["h", "chan-1"]],
+    content: "hello binary query",
+  });
+  let verifyEventsCalls = 0;
+  let verifySignaturesCalls = 0;
+  let nextResult: unknown = encodeRelayFrame(
+    { status: 200, headers: {}, verified: true },
+    JSON.stringify([validEvent]),
+  );
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_verify_events") {
+      verifyEventsCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_verify_signatures") {
+      verifySignaturesCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_http") {
+      if ((args as { path?: string }).path === "/query")
+        expect((args as { verifyEvents?: boolean }).verifyEvents).toBe(true);
+      return nextResult;
+    }
+    return original?.(command, args);
+  });
+
+  // 1. Pre-verified binary frame: zero follow-up verify IPC calls, admitted & frozen.
+  const admitted = await transport.query([{ kinds: [9], limit: 10 }]);
+  expect(admitted).toHaveLength(1);
+  expect(admitted[0]?.id).toBe(validEvent.id);
+  expect(Object.isFrozen(admitted[0])).toBe(true);
+  expect(verifyEventsCalls).toBe(0);
+  expect(verifySignaturesCalls).toBe(0);
+
+  // 2. Tauri postMessage fallback serializes Vec<u8> as number[]: preserves non-200 status, headers, body.
+  nextResult = Array.from(
+    new Uint8Array(
+      encodeRelayFrame(
+        { status: 503, headers: { "retry-after": "7" }, verified: false },
+        JSON.stringify({ error: "busy" }),
+      ),
+    ),
+  );
+  const fallback = await nativeRelayRequest(binaryCommunity, "/");
+  expect(fallback.status).toBe(503);
+  expect(fallback.headers.get("retry-after")).toBe("7");
+  expect(await fallback.json()).toEqual({ error: "busy" });
+
+  // Malformed non-frame payloads reject rather than defaulting to empty 200.
+  nextResult = { unexpected: true };
+  await expect(nativeRelayRequest(binaryCommunity, "/")).rejects.toThrow(
+    /Malformed native relay response/,
+  );
+
+  // 3. Unverified binary frame (even with spoofed header) falls back to relay_verify_events and rejects bad events.
+  const freshBad = {
+    ...signed(viewer, {
+      kind: 9,
+      created_at: 1700000001,
+      tags: [["h", "chan-1"]],
+      content: "fresh event",
+    }),
+    content: "tampered fresh event",
+  };
+  nextResult = encodeRelayFrame(
+    { status: 200, headers: { "x-buzz-verified": "1" }, verified: false },
+    JSON.stringify([freshBad]),
+  );
+  await expect(transport.query([{ kinds: [9], limit: 10 }])).rejects.toThrow(
+    /malformed or invalidly signed/i,
+  );
+  expect(verifyEventsCalls).toBe(1);
+});

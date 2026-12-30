@@ -3849,13 +3849,18 @@ function nativeRelay(
     if (command === "relay_verify_events") return nativeEventChecks(args);
     if (command !== "relay_http")
       throw new Error(`Unexpected command ${command}`);
-    // A read's cancel id is fresh per request; calls record what was sent.
-    const { id: _, ...request } = args as {
+    // Cancel ids and local verify flags are host options; calls record what was sent.
+    const {
+      id: _,
+      verifyEvents: _verifyEvents,
+      ...request
+    } = args as {
       community: string;
       path: string;
       method: string;
       body: string | null;
       id?: string;
+      verifyEvents?: boolean;
     };
     const body: unknown = request.body ? JSON.parse(request.body) : null;
     calls.push({ ...request, body });

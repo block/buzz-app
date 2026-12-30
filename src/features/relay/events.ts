@@ -121,6 +121,7 @@ export function createEventVerifier(
   signatures: SignatureVerifier,
   entries = 8192,
   verifyEvents?: FullEventVerifier,
+  isResponseVerified?: (response: Response) => boolean,
 ): EventVerifier {
   // Idle sessions periodically re-read the same events. An LRU smaller than that
   // working set misses on every in-order re-read, so keep it well above it.
@@ -231,7 +232,18 @@ export function createEventVerifier(
       event[verifiedSymbol] = true;
       return admit(event as VerifiedEvent);
     });
-  return { prepare, settle, admitVerified };
+  const admitPreVerified = (
+    response: Response,
+    events: readonly PreparedEvent[],
+  ): RelayEvent[] => {
+    if (!offloadsHash || !isResponseVerified?.(response)) throw invalidEvent();
+    return events.map((event) => {
+      remember(event);
+      event[verifiedSymbol] = true;
+      return admit(event as VerifiedEvent);
+    });
+  };
+  return { prepare, settle, admitVerified, admitPreVerified };
 }
 
 declare const prepared: unique symbol;
@@ -249,6 +261,13 @@ export type EventVerifier = Readonly<{
   /** Admits events whose BIP-340 signature was already checked by the same-origin
    * local host after verifying wire shape and NIP-01 SHA-256 ID locally. */
   admitVerified(events: readonly PreparedEvent[]): RelayEvent[];
+  /** Admits events from a native-attested Response whose wire shape was checked
+   * locally via `prepare` and whose NIP-01 SHA-256 ID + BIP-340 signature were
+   * already verified in-process by the native host before crossing IPC. */
+  admitPreVerified(
+    response: Response,
+    events: readonly PreparedEvent[],
+  ): RelayEvent[];
 }>;
 
 const invalidEvent = () =>

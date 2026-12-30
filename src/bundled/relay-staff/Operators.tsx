@@ -16,10 +16,10 @@ import {
   pendingAnswer,
   proposal,
   useCommands,
-  useProposed,
+  usePending,
 } from "./Approvals";
 import { LastWrite } from "./recovery";
-import { useRead, useSession, useWrite } from "./session";
+import { describe, useRead, useSession, useWrite } from "./session";
 import { NamesSource, Person, PeopleScope, usePeople } from "./people";
 import { containsSecretKey, Loaded, SECRET_KEY_WARNING } from "./ui";
 
@@ -61,31 +61,37 @@ export function Operators() {
   const [list, reload] = useRead({ route: "listOperators" }, [context]);
   const [input, setInput] = useState("");
   const [role, setRole] = useState<StaffRole>("moderator");
-  /** Form validation only; a write's failure comes from the held write. */
+  /** Form validation, or a settled write's refusal shown once. */
   const [error, setError] = useState("");
   const commands = useCommands();
   /**
    * A change to your own entry re-checks your role. Under dual control the
    * relay holds the change for a second operator instead of applying it.
    */
-  const write = useWrite<OperatorWrite>("operators", (outcome, change) => {
-    if (!outcome.ok) {
-      if (change.route === "proposeCommand") {
-        commands.recheck(outcome.failure);
-        reload();
+  const write = useWrite<OperatorWrite>(
+    "operators",
+    (outcome, change, held) => {
+      if (!outcome.ok) {
+        if (!held) setError(`${what(change)}: ${describe(outcome.failure)}`);
+        if (change.route === "proposeCommand") {
+          commands.recheck(outcome.failure);
+          reload();
+        }
+        return;
       }
-      return;
-    }
-    const adds =
-      change.route === "putOperator" ||
-      (change.route === "proposeCommand" &&
-        change.command.kind === "operator_upsert");
-    if (adds) setInput("");
-    if (pendingAnswer({ outcome }) === null) reload();
-    else commands.reload();
-    if (target(change) === context.signer) staff.reprobe(context);
-  });
-  const proposed = useProposed(commands.list, pendingAnswer(write.held));
+      const adds =
+        change.route === "putOperator" ||
+        (change.route === "proposeCommand" &&
+          change.command.kind === "operator_upsert");
+      if (adds) setInput("");
+      if (pendingAnswer({ outcome }) === null) reload();
+      else commands.reload();
+      if (target(change) === context.signer) staff.reprobe(context);
+    },
+  );
+  const pending = usePending();
+  const answered = pendingAnswer(write.held);
+  const proposed = answered && pending.has(answered) ? answered : null;
   // Once the proposal is over, its result is on the roster.
   const [shownProposal, setShownProposal] = useState(proposed);
   useEffect(() => {
@@ -112,6 +118,8 @@ export function Operators() {
     ...(write.held?.sent ? [target(write.held.sent)] : []),
   ];
   const names = usePeople(keys);
+  const what = (sent: OperatorWrite) =>
+    `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${names.text(target(sent))}`;
 
   const after = (change: Change) => {
     setError("");
@@ -140,18 +148,13 @@ export function Operators() {
 
   return (
     <div className="flex flex-col gap-4">
-      <LastWrite
-        write={write}
-        what={(sent) =>
-          `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${names.text(target(sent))}`
-        }
-      />
+      <LastWrite write={write} what={what} heldOnly />
       {proposed && (
         <p className="text-body-sm" role="status">
           {AWAITING}
         </p>
       )}
-      {error && (
+      {error && !write.frozen && (
         <p className="text-body-sm text-danger" role="alert">
           {error}
         </p>

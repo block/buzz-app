@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -15,7 +15,7 @@ import {
   type StaffFailure,
   type StaffRequest,
 } from "../../features/relay-staff/contract";
-import { useRead, useSession, useWrite, type Tracked } from "./session";
+import { describe, useRead, useSession, useWrite } from "./session";
 import { LastWrite } from "./recovery";
 import { NamesSource, Person, PeopleScope, usePeople } from "./people";
 import { Loaded, time } from "./ui";
@@ -88,23 +88,10 @@ export function useCommands() {
   return { list, reload, recheck, viaCommands, refused, resolving };
 }
 
-/**
- * The command `accepted` names while it may still wait for approval: until a
- * list read that finished after its acceptance no longer has it. A failed
- * read, or the earlier list a reload keeps on screen, proves nothing.
- */
-export function useProposed(
-  list: Tracked<{ commands: CommandDto[] }>,
-  accepted: string | null,
-) {
-  const since = useRef<{ id: string; settled: number } | null>(null);
-  if (accepted && since.current?.id !== accepted)
-    since.current = { id: accepted, settled: list.settled };
-  const over =
-    list.state === "ok" &&
-    list.settled > (since.current?.settled ?? 0) &&
-    !list.value.commands.some((command) => command.id === accepted);
-  return accepted && !over ? accepted : null;
+/** The commands known to be pending in this context, as they change. */
+export function usePending() {
+  const { pending } = useSession();
+  return useSyncExternalStore(pending.subscribe, pending.commands);
 }
 
 /** The command a proposal write's last answer left pending, if any. */
@@ -119,14 +106,40 @@ export const pendingAnswer = (
 export function Approvals() {
   const { context, staff, canMutate } = useSession();
   const { list, reload, refused } = useCommands();
-  const write = useWrite<Decision, string>("commands", (outcome) => {
-    reload();
-    if (
-      outcome.ok &&
-      normalizedPubkey(outcome.value.intent?.pubkey) === context.signer
-    )
-      staff.reprobe(context);
-  });
+  /** A settled decision's result, shown once; a held one is `LastWrite`'s. */
+  const [result, setResult] = useState<{ text: string; failed: boolean }>();
+  const write = useWrite<Decision, string>(
+    "commands",
+    (outcome, sent, held) => {
+      reload();
+      if (held) return;
+      const named = what(sent, write.held?.meta);
+      if (!outcome.ok)
+        setResult({
+          text: `${named}: ${describe(outcome.failure)}`,
+          failed: true,
+        });
+      else {
+        const receipt = startReceipt(outcome.value);
+        setResult(
+          receipt?.outcome === "failed"
+            ? {
+                text: `${named}: approved, but the start failed${receipt.detail ? `: ${receipt.detail}` : "."}`,
+                failed: true,
+              }
+            : {
+                text: `${named}: ${sent.route === "approveCommand" ? "approved and run." : "cancelled."}`,
+                failed: false,
+              },
+        );
+      }
+      if (
+        outcome.ok &&
+        normalizedPubkey(outcome.value.intent?.pubkey) === context.signer
+      )
+        staff.reprobe(context);
+    },
+  );
   // A held decision blocks every other one: a fresh decision would replace it.
   const busy = write.busy || write.frozen !== null;
   const keys =
@@ -138,6 +151,7 @@ export function Approvals() {
       : [];
   const names = usePeople(keys);
   const decide = (route: Decision["route"], command: CommandDto) => {
+    setResult(undefined);
     write.freeze(
       { route, id: command.id },
       commandSummary(command, names.name),
@@ -161,29 +175,15 @@ export function Approvals() {
   return (
     <div className="flex flex-col gap-4">
       {/* Outside the list, so a reload that drops the command keeps it. */}
-      <LastWrite
-        write={write}
-        what={what}
-        success={(value, sent, recovery) => {
-          const receipt = startReceipt(value as CommandDto);
-          const failed = receipt?.outcome === "failed";
-          return (
-            <div className="flex flex-wrap items-center gap-2">
-              <p
-                className={`text-body-sm ${failed ? "text-danger" : ""}`}
-                role={failed ? "alert" : "status"}
-              >
-                {failed
-                  ? `${what(sent, write.held?.meta)}: approved, but the start failed${receipt.detail ? `: ${receipt.detail}` : "."}`
-                  : sent.route === "approveCommand"
-                    ? "Approved and run."
-                    : "Cancelled."}
-              </p>
-              {recovery}
-            </div>
-          );
-        }}
-      />
+      <LastWrite write={write} what={what} heldOnly />
+      {result && !write.frozen && (
+        <p
+          className={`text-body-sm ${result.failed ? "text-danger" : ""}`}
+          role={result.failed ? "alert" : "status"}
+        >
+          {result.text}
+        </p>
+      )}
       <Loaded
         read={list}
         onRetry={reload}

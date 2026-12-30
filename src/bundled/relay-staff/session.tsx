@@ -10,6 +10,7 @@ import {
 } from "react";
 import type {
   AttachmentRef,
+  CommandDto,
   SaveResult,
   StaffContext,
   StaffFailure,
@@ -18,6 +19,7 @@ import type {
   StaffResults,
   StaffRole,
 } from "../../features/relay-staff/contract";
+import type { Pending } from "./pending";
 import type { Staff } from "./staff";
 import type { Held, Writes } from "./writes";
 import { retryRead } from "../../features/relay/read-retry";
@@ -82,6 +84,8 @@ export type Session = {
   isOperator: boolean;
   /** Writes for this context; see `Staff.writes`. */
   writes: Writes;
+  /** Commands known to be pending in this context; see `createPending`. */
+  pending: Pending;
   request<R extends StaffRequest>(
     request: R,
   ): Promise<StaffOutcome<StaffResults[R["route"]]>>;
@@ -98,6 +102,25 @@ export function useSession() {
   return session;
 }
 
+/** Applies a successful command answer to the pending record as it lands. */
+function track(
+  pending: Pending,
+  request: StaffRequest,
+  value: unknown,
+  read: number,
+) {
+  if (request.route === "listCommands")
+    pending.listed(read, (value as { commands: CommandDto[] }).commands);
+  else if (request.route === "proposeCommand") {
+    const command = value as CommandDto;
+    if (command.status === "pending") pending.proposed(command);
+  } else if (
+    request.route === "approveCommand" ||
+    request.route === "cancelCommand"
+  )
+    pending.decided(request.id);
+}
+
 /**
  * Every signed operation goes through here, so a 401 or 403 from any of them
  * re-checks the role in the background while Settings is open (see
@@ -111,15 +134,19 @@ export function createSession(
   const checked = (failure: StaffFailure | null) => {
     if (failure?.authLost) staff.reprobe(context);
   };
+  const pending = staff.pending(context);
   return {
     staff,
     context,
     writes: staff.writes(context),
+    pending,
     canMutate: role !== null,
     isOperator: role === "operator",
     async request(request) {
+      const read = request.route === "listCommands" ? pending.send() : 0;
       const outcome = await staff.backend.request(context, request);
       checked(outcome.ok ? null : outcome.failure);
+      if (outcome.ok) track(pending, request, outcome.value, read);
       return outcome;
     },
     async attachment(ref) {
@@ -227,12 +254,17 @@ export function describe(failure: StaffFailure) {
  * request, `sending` state and last outcome live in the store, so a view
  * opened while the write is in flight, or after it settled, shows the truth.
  * `onDone` runs in whichever view is open when an attempt finishes (or the
- * next one to open), exactly once per attempt, unless a matching Cancel has
+ * next one to open), exactly once per attempt, with `held` true while the
+ * write stays unconfirmed, unless a matching Cancel has
  * already released the operation, in which case it never runs for that attempt.
  */
 export function useWrite<R extends StaffRequest, M = unknown>(
   key: string,
-  onDone?: (outcome: StaffOutcome<StaffResults[R["route"]]>, sent: R) => void,
+  onDone?: (
+    outcome: StaffOutcome<StaffResults[R["route"]]>,
+    sent: R,
+    held: boolean,
+  ) => void,
 ) {
   const { request: send, writes } = useSession();
   const held = useSyncExternalStore(writes.subscribe, () =>
@@ -247,6 +279,7 @@ export function useWrite<R extends StaffRequest, M = unknown>(
       done.current(
         seen.outcome as StaffOutcome<StaffResults[R["route"]]>,
         seen.sent,
+        seen.request !== null,
       );
   }, [held, key, writes]);
   return {

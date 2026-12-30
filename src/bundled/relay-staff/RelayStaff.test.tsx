@@ -1962,7 +1962,7 @@ it("approving a backfill start whose receipt failed reports the failure", async 
       /approved, but the start failed: capture timed out/,
     ),
   ).toBeInTheDocument();
-  expect(screen.queryByText("Approved and run.")).toBeNull();
+  expect(screen.queryByText(/approved and run/)).toBeNull();
 });
 
 it("Approvals lists pending commands; only another operator's can be approved", async () => {
@@ -1989,7 +1989,7 @@ it("Approvals lists pending commands; only another operator's can be approved", 
   fireEvent.click(
     screen.getByRole("button", { name: "Approve Start backfill notes" }),
   );
-  await screen.findByText("Approved and run.");
+  await screen.findByText(/approved and run\./);
   expect(sent("approveCommand")).toEqual([
     { route: "approveCommand", id: theirs.id },
   ]);
@@ -2089,7 +2089,8 @@ it("an operator result finished while closed is delivered once on next mount", a
   reopen();
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
   await screen.findByText("No staff configured.");
-  expect(screen.queryByText("Finished while closed")).toBeNull();
+  expect(screen.queryByText(/Finished while closed/)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("only the original context claims a finished operator attempt", async () => {
@@ -2107,7 +2108,7 @@ it("only the original context claims a finished operator attempt", async () => {
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
   await screen.findByText("No staff configured.");
   await late.release(fail({ message: "Original context only" }));
-  expect(screen.queryByText("Original context only")).toBeNull();
+  expect(screen.queryByText(/Original context only/)).toBeNull();
   await select({ signer });
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
   expect(await screen.findByText(/Original context only/)).toBeVisible();
@@ -4660,7 +4661,7 @@ describe("operator commands", () => {
         name: "Cancel Start backfill notes",
       }),
     );
-    await screen.findByText("Cancelled.");
+    await screen.findByText(/\): cancelled\./);
     expect(sent("cancelCommand")).toEqual([
       { route: "cancelCommand", id: command.id },
     ]);
@@ -4714,7 +4715,7 @@ describe("operator commands", () => {
     ).toBeDisabled();
     routes.approveCommand = () => ok({ ...first, status: "executed" });
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-    await screen.findByText("Approved and run.");
+    await screen.findByText(/approved and run\./);
     expect(sent("approveCommand")).toEqual([
       { route: "approveCommand", id: first.id },
       { route: "approveCommand", id: first.id },

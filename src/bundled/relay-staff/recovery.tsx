@@ -14,17 +14,20 @@ type Write<R extends StaffRequest, M> = ReturnType<typeof useWrite<R, M>>;
  * leaving the screen. A held one (unconfirmed, or awaiting its verdict) gets
  * Send again, which resends the same request, and Discard. While Send again
  * is in flight the attempt it repeats stays shown, so focus stays on the
- * button. A success renders through `success`, if at all.
+ * button. A success renders through `success`, if at all. With `heldOnly`,
+ * a settled answer is left to the view's `onDone`, so it shows once.
  */
 export function LastWrite<R extends StaffRequest, M = unknown>({
   write,
   what,
   success,
+  heldOnly,
 }: {
   write: Write<R, M>;
   /** Names the write, from what was sent and what the view saved with it. */
   what(sent: R, meta: M | undefined): string;
   success?(value: unknown, sent: R, recovery: ReactNode): ReactNode;
+  heldOnly?: boolean;
 }) {
   const { held, busy, frozen } = write;
   const last = useRef<{
@@ -49,7 +52,7 @@ export function LastWrite<R extends StaffRequest, M = unknown>({
     : held;
   const outcome = shown?.outcome;
   const sent = shown?.sent;
-  if (!outcome || !sent) return null;
+  if (!outcome || !sent || (heldOnly && !frozen)) return null;
   const recovery = frozen && (
     <>
       <Button size="sm" loading={busy} onClick={() => write.run()}>

@@ -53,7 +53,13 @@ import { ImageReviewStage } from "./ImageReviewStage";
 import type { MediaBranch, MediaReplyBox } from "./ThreadPanel";
 import { useThreadSeed } from "./thread-seed";
 import { useAgentIdentities } from "../agents/use-known";
-import { threadDraftKey, useReplyTarget } from "./reply-target";
+import {
+  retireReplyTarget,
+  setReplyTarget,
+  threadDraftKey,
+  useReplyTarget,
+} from "./reply-target";
+import { ReplyTargetContext } from "./ReplyTargetContext";
 import { ComposerDefaultScope } from "./reply-hold";
 import type { ComposerSeed } from "./MessageComposer";
 import { replyTree } from "./reply-tree";
@@ -216,21 +222,19 @@ function ResolvedReview({
     channelId,
     (channel) => channel?.channelType,
   );
-  const replyParent = useReplyTarget(
-    session,
-    props.scope,
+  const targetKey =
     snapshot?.root &&
-      threadDraftKey(
-        channelId,
-        snapshot.root.id,
-        branch ? snapshot.root.threadRootId : undefined,
-      ),
-  );
+    threadDraftKey(
+      channelId,
+      snapshot.root.id,
+      branch ? snapshot.root.threadRootId : undefined,
+    );
+  const replyParent = useReplyTarget(session, props.scope, targetKey);
   const seed = useThreadSeed(session, snapshot, replyParent, agentIdentities);
-  const threadSeed =
-    props.replyBox && channelType !== "dm" && channelType !== "solo"
-      ? seed
-      : undefined;
+  // A DM's or Solo chat's picture comments stay as the viewer sends them.
+  const matchesThread =
+    !!props.replyBox && channelType !== "dm" && channelType !== "solo";
+  const threadSeed = matchesThread ? seed : undefined;
   // The first page may not prove a deep reply belongs to this branch.
   // Recheck the exact target once with the ancestry the gallery loads.
   const [checking, setChecking] = useState<ThreadView>();
@@ -347,6 +351,16 @@ function ResolvedReview({
       sourceRootId={props.branch ? snapshot.root.threadRootId : undefined}
       editMessages={threadRows}
       threadSeed={threadSeed}
+      replyBox={matchesThread ? props.replyBox : undefined}
+      aim={
+        matchesThread && replyParent && targetKey
+          ? {
+              id: replyParent,
+              key: targetKey,
+              row: snapshot.replies.find((row) => row.id === replyParent),
+            }
+          : undefined
+      }
       replies={replies}
       limited={snapshot.limited}
       timecodesSeekable={props.attachment.kind === "video"}
@@ -374,6 +388,7 @@ function ReviewShell({
   editMessages = [],
   threadSeed,
   replyBox,
+  aim,
   limited = false,
   timecodesSeekable = false,
   loading = false,
@@ -389,6 +404,10 @@ function ReviewShell({
   sourceRootId?: string | undefined;
   editMessages?: readonly ChannelMessage[];
   threadSeed?: ComposerSeed | undefined;
+  /** The message the thread's shared draft answers ("Replying to …"). */
+  aim?:
+    | { id: string; key: string; row: ChannelMessage | undefined }
+    | undefined;
   replies?: ReturnType<ThreadView["snapshot"]>["replies"];
   limited?: boolean;
   timecodesSeekable?: boolean;
@@ -679,8 +698,28 @@ function ReviewShell({
                       editMessages={editMessages}
                       threadSeed={threadSeed}
                       sourceRootId={sourceRootId}
-                      replyParentId={sourceRootId ? rootId : undefined}
-                      onSend={onSend}
+                      replyParentId={
+                        aim?.id ?? (sourceRootId ? rootId : undefined)
+                      }
+                      disabled={!!aim && !aim.row}
+                      replyContext={
+                        aim && (
+                          <ReplyTargetContext
+                            session={session}
+                            channelId={channelId}
+                            profiles={profiles}
+                            target={aim.row}
+                            onCancel={() =>
+                              setReplyTarget(session, scope, aim.key, undefined)
+                            }
+                          />
+                        )
+                      }
+                      onSend={() => {
+                        onSend();
+                        if (aim)
+                          retireReplyTarget(session, scope, aim.key, aim.id);
+                      }}
                       {...(attachment.kind === "video" && includeTime
                         ? {
                             mediaTimeSeconds: currentTime,

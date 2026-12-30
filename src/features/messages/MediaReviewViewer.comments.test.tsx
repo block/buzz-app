@@ -80,6 +80,8 @@ type ReviewFixtureOptions = {
   /** The thread is a workspace's main reader, whose `composerDefault` is the
    * typing agent. */
   workspaceAgent?: boolean;
+  /** Extra channel metadata, such as a DM's type. */
+  channelTags?: string[][];
   attachmentInReply?: boolean;
   inBranch?: boolean;
   openThreadTab?: () => boolean;
@@ -106,6 +108,7 @@ async function setupReview({
   fromThread = false,
   beneath = false,
   workspaceAgent = false,
+  channelTags = [],
   attachmentInReply = false,
   inBranch = false,
   openThreadTab,
@@ -219,7 +222,7 @@ async function setupReview({
                 viewer.pubkey,
                 ...(typingAgent ? [typingAgent.pubkey] : []),
               ]),
-              metadata(relay, "one", "One"),
+              metadata(relay, "one", "One", undefined, channelTags),
               ...(forwardSource
                 ? [
                     roster(relay, "private-source", [viewer.pubkey]),
@@ -1250,45 +1253,65 @@ it.each(["history", "workspace"] as const)(
   },
 );
 
-it("keeps the tag of the reply the shared draft is aimed at", async () => {
-  const agent = keypair();
-  let replyId = "";
-  const { user, owner, root, publish } = await setupReview({
-    kind: "image",
-    fromThread: true,
-    beneath: true,
-    typingAgent: agent,
-    replies: (_viewer, root) => {
-      const reply = message(agent, "one", "Done", 2, [
-        ["e", root.id, "", "reply"],
-      ]);
-      replyId = reply.id;
-      return [reply];
-    },
-  });
-  await screen.findByText("Done");
-  await act(() => owner.session.agentLibrary.refresh());
-  act(() =>
-    setReplyTarget(
-      owner.session,
-      "review-image",
-      threadDraftKey("one", root.id),
-      replyId,
-    ),
-  );
-  const threadBox = screen.getByRole("textbox", { name: "Reply to thread" });
-  await waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
-  await user.type(threadBox, "once more");
-  await user.click(screen.getByRole("link", { name: "Open image attachment" }));
-  const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
-  const box = within(dialog).getByRole("textbox", { name: "Reply to thread" });
-  await user.type(box, " please");
-  expect(box).toHaveTextContent("@Comment agent");
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(publish).toHaveBeenCalled());
-  const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
-  expect(event?.tags).toContainEqual(["p", agent.pubkey]);
-});
+it.each(["tagged", "removed"] as const)(
+  "answers the draft's chosen reply as the thread box would (%s)",
+  async (tag) => {
+    const agent = keypair();
+    let replyId = "";
+    const { user, owner, root, publish } = await setupReview({
+      kind: "image",
+      fromThread: true,
+      beneath: true,
+      typingAgent: agent,
+      replies: (_viewer, root) => {
+        const reply = message(agent, "one", "Done", 2, [
+          ["e", root.id, "", "reply"],
+        ]);
+        replyId = reply.id;
+        return [reply];
+      },
+    });
+    await screen.findByText("Done");
+    await act(() => owner.session.agentLibrary.refresh());
+    act(() =>
+      setReplyTarget(
+        owner.session,
+        "review-image",
+        threadDraftKey("one", root.id),
+        replyId,
+      ),
+    );
+    const threadBox = screen.getByRole("textbox", { name: "Reply to thread" });
+    await waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
+    await user.type(threadBox, "once more");
+    if (tag === "removed")
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /^Remove (mention|agent) Comment agent/,
+        })[0] as HTMLElement,
+      );
+    await user.click(
+      screen.getByRole("link", { name: "Open image attachment" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    const box = within(dialog).getByRole("textbox", {
+      name: "Reply to thread",
+    });
+    await user.type(box, " please");
+    expect(box.textContent?.includes("@Comment agent")).toBe(tag === "tagged");
+    const cancel = () =>
+      within(dialog).queryByRole("button", { name: "Cancel reply target" });
+    expect(cancel()).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
+    expect(event?.tags.some((t) => t[0] === "p" && t[1] === agent.pubkey)).toBe(
+      tag === "tagged",
+    );
+    expect(event?.tags).toContainEqual(["e", replyId, "", "reply"]);
+    await waitFor(() => expect(cancel()).toBeNull());
+  },
+);
 
 it.each([
   ["viewer", "history"],
@@ -1317,6 +1340,38 @@ it.each([
       screen.getByRole("textbox", { name: "Reply to thread" }),
     ).not.toHaveTextContent("@Comment agent");
     box = await openViewer();
+    expect(box).not.toHaveTextContent("@Comment agent");
+  },
+);
+
+it.each([
+  [[["t", "dm"]]],
+  [[["t", "stream"], ["private"], ["t", "buzz.solo"]]],
+])(
+  "adds no workspace default to a picture comment in a DM or Solo chat (%j)",
+  async (channelTags) => {
+    const agent = keypair();
+    const { user, owner } = await setupReview({
+      kind: "image",
+      fromThread: true,
+      beneath: true,
+      typingAgent: agent,
+      workspaceAgent: true,
+      channelTags,
+    });
+    await act(() => owner.session.agentLibrary.refresh());
+    await act(() =>
+      owner.session.profiles.ensure([agent.pubkey], "foreground"),
+    );
+    await user.click(
+      await screen.findByRole("link", { name: "Open image attachment" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    const show = screen.queryByRole("button", { name: "Show comments" });
+    if (show) await user.click(show);
+    const box = await within(dialog).findByRole("textbox", {
+      name: "Reply to thread",
+    });
     expect(box).not.toHaveTextContent("@Comment agent");
   },
 );

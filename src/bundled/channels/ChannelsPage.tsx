@@ -1966,6 +1966,7 @@ function ChannelWorkspace({
     attachment: Attachment;
     initialAttachments?: readonly Attachment[] | undefined;
     branch?: MediaReview["branch"];
+    replyBox?: MediaReview["replyBox"];
     initialTime: number;
     hasComments: boolean;
     entryId?: string | undefined;
@@ -3147,6 +3148,7 @@ function ChannelWorkspace({
       hasComments = false,
       initialAttachments?: readonly Attachment[],
       branch?: MediaReview["branch"],
+      replyBox?: MediaReview["replyBox"],
     ) => {
       const { current, navigation } = destination.current;
       if (!current) return;
@@ -3163,6 +3165,7 @@ function ChannelWorkspace({
         hasComments,
         initialAttachments,
         branch,
+        replyBox,
         ...(navigation ? { entryId: navigation.entryId } : {}),
       });
     },

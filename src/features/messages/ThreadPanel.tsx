@@ -29,6 +29,7 @@ import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
 import { MessageLoading } from "./MessageLoading";
+import { ReplyTargetContext } from "./ReplyTargetContext";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
@@ -41,8 +42,6 @@ import { ThreadReplyList } from "./ThreadReplyList";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
-import { avatarMedia } from "../../shared/avatar-source";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
@@ -82,8 +81,7 @@ import {
   type ThreadView,
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
-import { diffPreview, rowsProfileIds } from "../relay/membership";
-import { plainText } from "../markdown/plain-text";
+import { rowsProfileIds } from "../relay/membership";
 import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
@@ -3065,20 +3063,6 @@ function ThreadMessages({
     !selectedParent &&
     (snapshot.status === "ready" || snapshot.status === "error") &&
     !snapshot.resumed;
-  // The banner's one line about its target. `plainText` flattens CommonMark,
-  // replaces control characters and cuts the result at 200 characters; GFM
-  // that the row renders (strikethrough, tables, task-list boxes) still
-  // reaches the banner as source. A diff's content is a raw patch, never
-  // Markdown, so it gets the sidebar's summary instead. `diffPreview` prints
-  // the diff's file and description tags as sent: no length bound and no
-  // control-character cleanup.
-  const selectedParentText = useMemo(
-    () =>
-      selectedParent?.diff
-        ? diffPreview(selectedParent.diff)
-        : plainText(selectedParent?.content ?? ""),
-    [selectedParent?.diff, selectedParent?.content],
-  );
   const loadOlder = () => {
     const element = scroller.current;
     if (
@@ -3774,37 +3758,14 @@ function ThreadMessages({
               (!!replyParent && !selectedParent)
             }
             replyContext={
-              targetMissing ? (
-                <div className={styles.replyContext}>
-                  <span>Reply target is no longer available.</span>
-                  <Button size="sm" onClick={focusReply}>
-                    Cancel reply target
-                  </Button>
-                </div>
-              ) : (
-                selectedParent && (
-                  <div className={styles.replyContext}>
-                    <Avatar
-                      src={avatarMedia(
-                        profiles.get(selectedParent.authorId)?.picture,
-                        session.media,
-                      )}
-                      alt=""
-                      fallback={senderName(selectedParent)}
-                      size="default"
-                    />
-                    <div>
-                      <span>Replying to {senderName(selectedParent)}</span>
-                      {selectedParentText && <p>{selectedParentText}</p>}
-                    </div>
-                    <IconButton
-                      size="sm"
-                      aria-label="Cancel reply target"
-                      onClick={focusReply}
-                      icon={<XIcon size={16} aria-hidden="true" />}
-                    />
-                  </div>
-                )
+              (targetMissing || selectedParent) && (
+                <ReplyTargetContext
+                  session={session}
+                  channelId={channelId}
+                  profiles={profiles}
+                  target={selectedParent}
+                  onCancel={focusReply}
+                />
               )
             }
             editMessages={rows}

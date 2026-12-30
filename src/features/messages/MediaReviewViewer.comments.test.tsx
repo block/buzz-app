@@ -1301,7 +1301,7 @@ it.each(["tagged", "removed", "removed from an empty draft"] as const)(
       await open();
     }
     const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
-    const box = within(dialog).getByRole("textbox", {
+    const box = await within(dialog).findByRole("textbox", {
       name: "Reply to thread",
     });
     await user.type(box, " please");

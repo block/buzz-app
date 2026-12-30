@@ -46,7 +46,9 @@ export function IdentityRow({
   const npub = npubEncode(pubkey);
   const content = (
     <span ref={anchor} className="inline-flex max-w-full align-middle">
+      {/* `responsive` caps the text column so a long name truncates in place. */}
       <ChoiceRow
+        responsive
         leading={
           <Avatar
             alt=""

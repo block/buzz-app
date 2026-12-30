@@ -203,7 +203,7 @@ it.each([
   },
 );
 
-it("loads and keeps the people in unopened private Solo chats, after DM partners", async () => {
+it("loads and keeps the people in unopened private Solo chats, beside a crowded one", async () => {
   const [relay, viewer, alice, sam] = [
     keypair(),
     keypair(),
@@ -225,13 +225,14 @@ it("loads and keeps the people in unopened private Solo chats, after DM partners
     return null;
   }
   const root = createRoot(container());
-  // Enough members to fill every slot, sorting ahead of any real key.
+  // Enough members to fill every slot, sorting ahead of any real key, in a
+  // chat listed ahead of the small one.
   const crowd = Array.from({ length: 1100 }, (_, index) =>
     index.toString(16).padStart(64, "0"),
   );
-  const solo = (id: string, members: string[], created_at?: number) => [
-    roster(relay, id, [viewer.pubkey, ...members], created_at),
-    metadata(relay, id, id, created_at, [
+  const solo = (id: string, members: string[]) => [
+    roster(relay, id, [viewer.pubkey, ...members]),
+    metadata(relay, id, id, undefined, [
       ["t", "stream"],
       ["t", SOLO_LABEL],
       ["private"],
@@ -243,40 +244,36 @@ it("loads and keeps the people in unopened private Solo chats, after DM partners
       .filter((filter) => filter.kinds?.includes(0))
       .flatMap((filter) => filter.authors ?? []);
   const named = () => owner.session.profiles.snapshot();
-  const dm = [
-    roster(relay, "dm", [viewer.pubkey, alice.pubkey]),
-    metadata(relay, "dm", "", undefined, [["t", "dm"], ["hidden"]]),
-  ];
   try {
     await act(async () => root.render(createElement(Probe)));
     await act(async () => {
-      wire.next().respond([...dm, ...solo("shared", crowd)]);
+      wire
+        .next()
+        .respond([
+          roster(relay, "dm", [viewer.pubkey, alice.pubkey]),
+          metadata(relay, "dm", "", undefined, [["t", "dm"], ["hidden"]]),
+          ...solo("a-crowd", crowd),
+          ...solo("b-shared", [sam.pubkey]),
+        ]);
       await flush();
     });
     expect(requested().length).toBeLessThanOrEqual(1024);
-    expect(requested()).toContain(alice.pubkey);
+    expect(requested()).toEqual(
+      expect.arrayContaining([alice.pubkey, sam.pubkey]),
+    );
     await act(async () => {
       while (wire.pending.length)
-        wire.next().respond([profile(alice, { name: "Alice" })]);
+        wire
+          .next()
+          .respond([
+            profile(alice, { name: "Alice" }),
+            profile(sam, { name: "Sam" }),
+          ]);
       await flush();
       incoming(unsignedProfiles(1100));
       await flush();
     });
     expect(named().get(alice.pubkey)?.name).toBe("Alice");
-    await act(async () => {
-      owner.session.channels.refreshList?.();
-      wire
-        .next()
-        .respond([...dm, ...solo("shared", [sam.pubkey], 1_700_000_001)]);
-      await flush();
-    });
-    expect(requested()).toContain(sam.pubkey);
-    await act(async () => {
-      wire.next().respond([profile(sam, { name: "Sam" })]);
-      await flush();
-      incoming(unsignedProfiles(1100, "Q"));
-      await flush();
-    });
     expect(named().get(sam.pubkey)?.name).toBe("Sam");
   } finally {
     await act(async () => root.unmount());

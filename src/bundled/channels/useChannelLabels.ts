@@ -44,7 +44,7 @@ export function useChannelLabels(
   // chats never cost a DM its name. Only those rows' marks read the members.
   const wantedKey = useMemo(
     () =>
-      [...new Set([...ids, ...privateSoloMembers(channels).sort()])]
+      [...new Set([...ids, ...privateSoloMembers(channels)])]
         .slice(0, 1024)
         .join(":"),
     [ids, channels],

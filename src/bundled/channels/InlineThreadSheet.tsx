@@ -19,8 +19,7 @@ import {
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import {
   ComposerScopeProvider,
-  composerHost,
-  useComposerDock,
+  useComposerHost,
   useComposerScope,
 } from "../../features/messages/composer-overlay";
 import { ComposerSheet } from "../../features/messages/ComposerSheet";
@@ -130,6 +129,7 @@ export function InlineThreadSheet({
   close,
   leavesFocus,
   moveToTab,
+  handover,
   onResolvedRoot,
 }: {
   session: RelaySession;
@@ -165,12 +165,13 @@ export function InlineThreadSheet({
   leavesFocus?: (() => boolean) | undefined;
   /** Moves the thread to a side-pane tab. */
   moveToTab(): void;
+  handover?: ThreadPanelProps["handover"];
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
 }) {
   const view = useComposerScope();
-  const dock = useComposerDock(view?.handle);
+  const host = useComposerHost(view?.handle);
   // Decided once per thread opening; a thread closed mid-intro shows it again.
   const [intro, setIntro] = useState<InlineThreadIntroStep | undefined>(() =>
     introducesInlineThreads(seen) ? 1 : undefined,
@@ -224,7 +225,6 @@ export function InlineThreadSheet({
         onSettled={release}
       />
     );
-  const host = dock ? composerHost(view?.handle) : null;
   if (!host) return null;
   return (
     <>
@@ -297,6 +297,7 @@ export function InlineThreadSheet({
                     composerOpening={composerOpening}
                     opening={opening}
                     focusRequest={focusRequest}
+                    handover={handover}
                     onResolvedRoot={onResolvedRoot}
                     threadRootId={rootId}
                   />

@@ -2178,3 +2178,14 @@ test("during a hold, a launcher or a tab chosen counts as a choice, and an agent
   expect(h.result.current.sideDrawer).toBe(drawer);
   expect(h.result.current.mainSelected).toBe("thread:alpha:first");
 });
+
+test("returning to a saved visit while the side pane is empty keeps the tab state snapshot unchanged", () => {
+  const session = tabSession();
+  const h = renderHook(() => useChannelTabState(session, "alpha"));
+  act(() => h.result.current.enterVisit("first:channel"));
+  act(() => h.result.current.enterVisit("second:channel"));
+  const before = h.result.current;
+  act(() => h.result.current.enterVisit("first:channel"));
+  expect(h.result.current).toBe(before);
+  expect(h.result.current.paneOpen).toBe(true);
+});

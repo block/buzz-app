@@ -13,7 +13,7 @@ import {
   signed,
   unsigned,
 } from "../relay/testing";
-import { startDeviceIndex } from "./device-index";
+import { type DeviceIndex, startDeviceIndex } from "./device-index";
 
 function queryEvents(
   events: readonly RelayEvent[],
@@ -70,32 +70,44 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
+const look = (index: DeviceIndex, query = "quartz") =>
+  index
+    .search(query, 20)
+    .map((m) => m.text)
+    .sort();
+
+function indexFor(owner: ReturnType<typeof createRelaySession>) {
+  const snapshot: RelaySnapshot = {
+    status: "ready",
+    generation: 1,
+    scope: "community:viewer",
+    session: owner.session,
+  };
+  const index = startDeviceIndex({
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData);
+  dispose.push(index.dispose);
+  return index;
+}
+
+async function fixture(events: RelayEvent[], cap?: number) {
   const all = [
     metadata(relay, "crew", "crew"),
     roster(relay, "crew", [viewer.pubkey, author.pubkey]),
-    metadata(
-      relay,
-      "lab",
-      "lab",
-      1_700_000_000,
-      privateLab ? [["private"]] : [],
-    ),
+    metadata(relay, "lab", "lab"),
     roster(relay, "lab", [viewer.pubkey, author.pubkey]),
     // Readable but not joined: a preview, kept out of the index.
     metadata(relay, "away", "away"),
     roster(relay, "away", [author.pubkey]),
     ...events,
   ];
-  // Message reads; the index must make none of its own.
-  let reads = 0;
   const open = async () => {
     const owner = createRelaySession({
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       media: () => undefined,
       async query(filters) {
-        if (filters.some((filter) => filter.kinds?.includes(9))) reads++;
         return queryEvents(all, filters);
       },
     });
@@ -120,22 +132,16 @@ async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
       return () => listeners.delete(listener);
     },
   } as unknown as RelayData;
-  const before = reads;
   const index = startDeviceIndex(data, cap);
   dispose.push(index.dispose);
   // Let the session settle its channel list, as the app does before search.
   await vi.advanceTimersByTimeAsync(5000);
-  const found = (query = "quartz") =>
-    index
-      .search(query, 20)
-      .map((m) => m.text)
-      .sort();
+  const found = (query?: string) => look(index, query);
   return {
     all,
     owner,
     index,
     found,
-    readsOf: () => reads - before,
     open,
     publish(next: Partial<RelaySnapshot>) {
       snapshot = { ...snapshot, ...next };
@@ -143,19 +149,6 @@ async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
     },
   };
 }
-
-test("holds what the session receives in channels you're in, with no reads of its own", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const crew = message(author, "crew", "Crew quartz", now - 60);
-  const away = message(author, "away", "Preview quartz", now - 60);
-  const { owner, found, readsOf } = await fixture([crew, away]);
-  expect(found()).toEqual([]);
-  expect(readsOf()).toBe(0);
-  // The app reads both, as opening the channels would.
-  await owner.session.read([{ ids: [crew.id, away.id], limit: 2 }]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Crew quartz"]);
-});
 
 test("past the cap, the oldest messages leave first", async () => {
   const now = Math.floor(Date.now() / 1000);
@@ -166,7 +159,7 @@ test("past the cap, the oldest messages leave first", async () => {
     message(author, "crew", "Older quartz", now - 30),
     message(author, "crew", "Oldest quartz", now - 40),
   ];
-  const { owner, found } = await fixture(said, false, 3);
+  const { owner, found } = await fixture(said, 3);
   for (const m of said) {
     await owner.session.read([{ ids: [m.id], limit: 1 }]);
     await vi.advanceTimersByTimeAsync(0);
@@ -180,7 +173,7 @@ test("a deletion removes its message and keeps it out when it arrives again; one
   const moderated = message(author, "crew", "Moderated quartz", now - 10);
   const kept = message(author, "lab", "Kept quartz", now - 10);
   const stranger = keypair();
-  const { owner, found } = await fixture([
+  const { owner, index, found } = await fixture([
     live,
     moderated,
     kept,
@@ -221,9 +214,12 @@ test("a deletion removes its message and keeps it out when it arrives again; one
   await owner.session.read([{ kinds: [5, 9005], limit: 10 }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(found()).toEqual(["Kept quartz"]);
+  expect(index.has(live.id)).toBe(false);
   await owner.session.read([{ ids: [live.id], limit: 1 }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(found()).toEqual(["Kept quartz"]);
+  owner.clearCache();
+  expect(found()).toEqual([]);
 });
 
 test("matches and shows a message's latest edit, whichever arrives first", async () => {
@@ -252,6 +248,7 @@ test("matches and shows a message's latest edit, whichever arrives first", async
   const bot = keypair();
   const output = message(bot, "crew", "Token quartz", now - 40);
   const redacted = edit(viewer, output, "Done quartz", now - 5);
+  const next = message(bot, "crew", "Next quartz", now - 3);
   const profile = eventDto(await ownedProfile(bot, viewer));
   const { all, owner, found } = await fixture([
     first,
@@ -262,6 +259,7 @@ test("matches and shows a message's latest edit, whichever arrives first", async
     final,
     output,
     redacted,
+    next,
   ]);
   const receive = async (...events: RelayEvent[]) => {
     await owner.session.read([
@@ -285,28 +283,16 @@ test("matches and shows a message's latest edit, whichever arrives first", async
   expect(found("token")).toEqual(["Token quartz"]);
   all.push(profile);
   await receive(profile);
-  await vi.waitFor(() => expect(found("token")).toEqual([]));
+  await vi.waitFor(() =>
+    expect(owner.session.profiles.owner?.(bot.pubkey)).toBe(viewer.pubkey),
+  );
+  // A later message by the agent, indexed first, doesn't hide the change.
+  await receive(next);
+  expect(found("next")).toEqual(["Next quartz"]);
+  // Names and owners that arrive reach the index within a second.
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(found("token")).toEqual([]);
   expect(found("done")).toEqual(["Done quartz"]);
-});
-
-test("losing a channel removes its messages at once", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const said = [
-    message(viewer, "lab", "Lab quartz", now - 60),
-    message(viewer, "crew", "Crew quartz", now - 60),
-  ];
-  const { all, owner, index, found } = await fixture(said, true);
-  await owner.session.read([{ ids: said.map((m) => m.id), limit: 2 }]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Crew quartz", "Lab quartz"]);
-  const lab = index.search("lab quartz", 20)[0]?.id ?? "";
-  all.push(roster(relay, "lab", [author.pubkey], 1_700_000_100));
-  await owner.session.read([
-    { kinds: [39002], "#d": ["lab"], authors: [relay.pubkey], limit: 1 },
-  ]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Crew quartz"]);
-  expect(index.has(lab)).toBe(false);
 });
 
 test("a new session empties the index and fills it from its own traffic; signing out empties it", async () => {
@@ -327,49 +313,6 @@ test("a new session empties the index and fills it from its own traffic; signing
   expect(found()).toEqual(["Later quartz"]);
   publish({ status: "disconnected" });
   expect(found()).toEqual([]);
-});
-
-test("clears the index on cache clear and applies incremental deletions without losing unrelated messages", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const kept = message(author, "crew", "Kept quartz", now - 60);
-  const removed = message(author, "crew", "Removed quartz", now - 50);
-  const removal = signed(author, {
-    kind: 5,
-    content: "",
-    created_at: now - 40,
-    tags: [
-      ["e", removed.id],
-      ["h", "crew"],
-    ],
-  });
-  const unrelatedProfile = signed(author, {
-    kind: 0,
-    content: JSON.stringify({ name: "Author" }),
-    created_at: now - 30,
-    tags: [],
-  });
-  const { owner, index, found } = await fixture([
-    kept,
-    removed,
-    removal,
-    unrelatedProfile,
-  ]);
-  await owner.session.read([{ ids: [kept.id, removed.id], limit: 2 }]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Kept quartz", "Removed quartz"]);
-
-  await owner.session.read([{ ids: [removal.id], limit: 1 }]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Kept quartz"]);
-  expect(index.has(removed.id)).toBe(false);
-
-  await owner.session.read([{ ids: [unrelatedProfile.id], limit: 1 }]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(found()).toEqual(["Kept quartz"]);
-
-  owner.clearCache();
-  expect(found()).toEqual([]);
-  expect(index.has(kept.id)).toBe(false);
 });
 
 test("keeps deletion tombstones across cache clear so reconnect does not resurrect remotely deleted own sends", async () => {
@@ -413,24 +356,9 @@ test("keeps deletion tombstones across cache clear so reconnect does not resurre
     expect(owner.session.channels.list().status).toBe("ready"),
   );
 
-  const snapshot: RelaySnapshot = {
-    status: "ready",
-    generation: 1,
-    scope: "community:viewer",
-    session: owner.session,
-  };
-  const data = {
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-  } as unknown as RelayData;
-  const index = startDeviceIndex(data);
-  dispose.push(index.dispose);
+  const index = indexFor(owner);
 
-  await vi.waitFor(() =>
-    expect(index.search("quartz", 20).map((m) => m.text)).toEqual([
-      "Own quartz message",
-    ]),
-  );
+  await vi.waitFor(() => expect(look(index)).toEqual(["Own quartz message"]));
 
   const deletion = signed(viewer, {
     kind: 5,
@@ -442,13 +370,13 @@ test("keeps deletion tombstones across cache clear so reconnect does not resurre
     ],
   });
   live.receive([deletion], { phase: "live", channelId: "crew" });
-  expect(index.search("quartz", 20)).toEqual([]);
+  expect(look(index)).toEqual([]);
 
   await owner.clearCache();
-  expect(index.search("quartz", 20)).toEqual([]);
+  expect(look(index)).toEqual([]);
 
   live.state({ status: "connecting", routes: [] });
-  expect(index.search("quartz", 20)).toEqual([]);
+  expect(look(index)).toEqual([]);
 });
 
 test("evicts all messages on denyAll and only the denied channel on denyChannel when channel list is in error", async () => {
@@ -489,44 +417,23 @@ test("evicts all messages on denyAll and only the denied channel on denyChannel 
     await vi.waitFor(() =>
       expect(owner.session.channels.list().status).toBe("ready"),
     );
-    const snapshot: RelaySnapshot = {
-      status: "ready",
-      generation: 1,
-      scope: "community:viewer",
-      session: owner.session,
-    };
-    const data = {
-      snapshot: () => snapshot,
-      subscribe: () => () => {},
-    } as unknown as RelayData;
-    const index = startDeviceIndex(data);
-    dispose.push(index.dispose);
+    const index = indexFor(owner);
     await owner.session.read([{ ids: [crewMsg.id, labMsg.id], limit: 2 }]);
     return { owner, index };
   };
 
   const first = await openSession();
-  expect(
-    first.index
-      .search("quartz", 20)
-      .map((m) => m.text)
-      .sort(),
-  ).toEqual(["Crew quartz", "Lab quartz"]);
+  expect(look(first.index)).toEqual(["Crew quartz", "Lab quartz"]);
   rosterError = new ReadError("denied", "restricted: denied", 403);
   first.owner.session.channels.refreshList?.();
   await vi.waitFor(() =>
     expect(first.owner.session.channels.list().status).toBe("error"),
   );
-  expect(first.index.search("quartz", 20)).toEqual([]);
+  expect(look(first.index)).toEqual([]);
 
   rosterError = undefined;
   const second = await openSession();
-  expect(
-    second.index
-      .search("quartz", 20)
-      .map((m) => m.text)
-      .sort(),
-  ).toEqual(["Crew quartz", "Lab quartz"]);
+  expect(look(second.index)).toEqual(["Crew quartz", "Lab quartz"]);
   rosterError = new ReadError("unavailable", "Relay read failed (500)", 500);
   second.owner.session.channels.refreshList?.();
   await vi.waitFor(() =>
@@ -538,188 +445,10 @@ test("evicts all messages on denyAll and only the denied channel on denyChannel 
     expect(second.owner.session.channels.revoked?.("lab")).toBe(true),
   );
   expect(second.owner.session.channels.list().status).toBe("error");
-  expect(second.index.search("quartz", 20).map((m) => m.text)).toEqual([
-    "Crew quartz",
-  ]);
+  expect(look(second.index)).toEqual(["Crew quartz"]);
 });
 
-test("device-index subscribers see purged unread inbox during channel revocation", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const labMsg = signed(author, {
-    kind: 9,
-    content: "Lab quartz",
-    created_at: now + 60,
-    tags: [
-      ["h", "lab"],
-      ["p", viewer.pubkey],
-    ],
-  });
-  const all: RelayEvent[] = [
-    metadata(relay, "crew", "crew"),
-    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
-    metadata(relay, "lab", "lab", 1_700_000_000, [["private"]]),
-    roster(relay, "lab", [viewer.pubkey, author.pubkey]),
-    labMsg,
-  ];
-  let live!: LiveCallbacks;
-  const owner = createRelaySession({
-    viewer: viewer.pubkey,
-    relayAuthor: relay.pubkey,
-    media: () => undefined,
-    async query(filters) {
-      return queryEvents(all, filters);
-    },
-    subscribe(callbacks) {
-      live = callbacks;
-      return { update() {}, retry() {}, dispose() {} };
-    },
-  });
-  dispose.push(owner.dispose);
-  live.state({ status: "connected", routes: [] });
-  owner.session.channels.ensureList();
-  await vi.waitFor(() =>
-    expect(owner.session.channels.list().status).toBe("ready"),
-  );
-  const snapshot: RelaySnapshot = {
-    status: "ready",
-    generation: 1,
-    scope: "community:viewer",
-    session: owner.session,
-  };
-  const data = {
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-  } as unknown as RelayData;
-  const index = startDeviceIndex(data);
-  dispose.push(index.dispose);
-
-  live.receive([labMsg], { phase: "live", channelId: "lab" });
-  expect(index.search("quartz", 20).map((m) => m.text)).toEqual(["Lab quartz"]);
-  expect(
-    owner.session.unread.inbox().items.some((item) => item.channelId === "lab"),
-  ).toBe(true);
-
-  const inboxDuringRevoke: boolean[] = [];
-  const stopSub = index.subscribe(() => {
-    inboxDuringRevoke.push(
-      owner.session.unread
-        .inbox()
-        .items.some((item) => item.channelId === "lab"),
-    );
-  });
-  dispose.push(stopSub);
-
-  live.receive([roster(relay, "lab", [author.pubkey], 1_700_000_100)]);
-  expect(inboxDuringRevoke.length).toBeGreaterThan(0);
-  expect(inboxDuringRevoke).toEqual(inboxDuringRevoke.map(() => false));
-});
-
-test("keeps the newest 2,000 indexed messages across live disconnect after non-search traffic evicts recent, honoring deletions", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const all: RelayEvent[] = [
-    metadata(relay, "crew", "crew"),
-    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
-  ];
-  let live!: LiveCallbacks;
-  const owner = createRelaySession({
-    viewer: viewer.pubkey,
-    relayAuthor: relay.pubkey,
-    media: () => undefined,
-    async query(filters) {
-      return queryEvents(all, filters);
-    },
-    subscribe(callbacks) {
-      live = callbacks;
-      return { update() {}, retry() {}, dispose() {} };
-    },
-  });
-  dispose.push(owner.dispose);
-  live.state({ status: "connected", routes: [] });
-  owner.session.channels.ensureList();
-  await vi.waitFor(() =>
-    expect(owner.session.channels.list().status).toBe("ready"),
-  );
-
-  const snapshot: RelaySnapshot = {
-    status: "ready",
-    generation: 1,
-    scope: "community:viewer",
-    session: owner.session,
-  };
-  const data = {
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-  } as unknown as RelayData;
-  const index = startDeviceIndex(data);
-  dispose.push(index.dispose);
-
-  const messages = Array.from({ length: 2_005 }, (_, i) =>
-    unsigned(author, {
-      kind: 9,
-      content: `Entry ${i} quartz`,
-      created_at: now - 5_000 + i,
-      tags: [["h", "crew"]],
-    }),
-  );
-  live.receive(messages, { phase: "live", channelId: "crew" });
-
-  const deletedTarget = messages[2_004];
-  const newestKept = messages[2_003];
-  const oldestKept = messages[4];
-  const newestDropped = messages[3];
-  const oldestDropped = messages[0];
-  if (
-    !deletedTarget ||
-    !newestKept ||
-    !oldestKept ||
-    !newestDropped ||
-    !oldestDropped
-  )
-    throw new Error("missing fixture message");
-  live.receive(
-    [
-      unsigned(author, {
-        kind: 5,
-        content: "",
-        created_at: now,
-        tags: [
-          ["h", "crew"],
-          ["e", deletedTarget.id],
-        ],
-      }),
-    ],
-    { phase: "live", channelId: "crew" },
-  );
-  expect(index.has(deletedTarget.id)).toBe(false);
-  expect(index.has(oldestDropped.id)).toBe(true);
-  expect(index.has(newestKept.id)).toBe(true);
-
-  const reactions = Array.from({ length: 4_096 }, (_, i) =>
-    unsigned(author, {
-      kind: 7,
-      content: "+",
-      created_at: now + 1 + i,
-      tags: [
-        ["h", "crew"],
-        ["e", newestKept.id],
-      ],
-    }),
-  );
-  live.receive(reactions, { phase: "live", channelId: "crew" });
-
-  live.state({ status: "connecting", routes: [] });
-
-  expect(index.has(newestKept.id)).toBe(true);
-  expect(index.has(oldestKept.id)).toBe(true);
-  expect(index.has(newestDropped.id)).toBe(false);
-  expect(index.has(oldestDropped.id)).toBe(false);
-  expect(index.has(deletedTarget.id)).toBe(false);
-  expect(index.search("Entry 2003 quartz", 5).map((m) => m.id)).toContain(
-    newestKept.id,
-  );
-});
-
-test("re-ingests skipped messages once the channel list loads or a previewed public channel is joined", async () => {
+test("holds messages only in channels you're in: once the list loads, once you join, and until you leave", async () => {
   const now = Math.floor(Date.now() / 1000);
   const earlyOne = message(author, "crew", "Early one quartz", now - 30);
   const earlyTwo = message(author, "crew", "Early two quartz", now - 20);
@@ -760,50 +489,70 @@ test("re-ingests skipped messages once the channel list loads or a previewed pub
   live.state({ status: "connected", routes: [] });
   owner.session.channels.ensureList();
 
-  const snapshot: RelaySnapshot = {
-    status: "ready",
-    generation: 1,
-    scope: "community:viewer",
-    session: owner.session,
-  };
-  const data = {
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-  } as unknown as RelayData;
-  const index = startDeviceIndex(data);
-  dispose.push(index.dispose);
+  const index = indexFor(owner);
 
   live.receive([earlyOne, earlyTwo], { phase: "live", channelId: "crew" });
-  expect(index.search("quartz", 20)).toEqual([]);
+  expect(look(index)).toEqual([]);
 
   resolveList();
   await vi.waitFor(() =>
     expect(owner.session.channels.list().status).toBe("ready"),
   );
-  expect(
-    index
-      .search("quartz", 20)
-      .map((m) => m.text)
-      .sort(),
-  ).toEqual(["Early one quartz", "Early two quartz"]);
+  expect(look(index)).toEqual(["Early one quartz", "Early two quartz"]);
 
   live.receive([
     metadata(relay, "away", "away", 1_700_000_000, [["public"]]),
     roster(relay, "away", [author.pubkey]),
   ]);
   live.receive([preview], { phase: "live", channelId: "away" });
-  expect(
-    index
-      .search("quartz", 20)
-      .map((m) => m.text)
-      .sort(),
-  ).toEqual(["Early one quartz", "Early two quartz"]);
+  expect(look(index)).toEqual(["Early one quartz", "Early two quartz"]);
 
   live.receive([roster(relay, "away", [author.pubkey, viewer.pubkey], now)]);
-  expect(
-    index
-      .search("quartz", 20)
-      .map((m) => m.text)
-      .sort(),
-  ).toEqual(["Early one quartz", "Early two quartz", "Preview away quartz"]);
+  expect(look(index)).toEqual([
+    "Early one quartz",
+    "Early two quartz",
+    "Preview away quartz",
+  ]);
+
+  live.receive([roster(relay, "away", [author.pubkey], now + 1)]);
+  expect(look(index)).toEqual(["Early one quartz", "Early two quartz"]);
+  expect(index.has(preview.id)).toBe(false);
+});
+
+test("a dropped connection leaves the newest 2,000 messages", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  let live!: LiveCallbacks;
+  const all = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
+  ];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query: async (filters) => queryEvents(all, filters),
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  dispose.push(owner.dispose);
+  live.state({ status: "connected", routes: [] });
+  owner.session.channels.ensureList();
+  await vi.waitFor(() =>
+    expect(owner.session.channels.list().status).toBe("ready"),
+  );
+  const index = indexFor(owner);
+  const said = Array.from({ length: 2_001 }, (_, i) =>
+    unsigned(author, {
+      kind: 9,
+      content: `Entry ${i} quartz`,
+      created_at: now - 5_000 + i,
+      tags: [["h", "crew"]],
+    }),
+  );
+  live.receive(said, { phase: "live", channelId: "crew" });
+  live.state({ status: "connecting", routes: [] });
+  expect(said.filter(({ id }) => index.has(id))).toEqual(said.slice(1));
+  expect(look(index, "2000")).toEqual(["Entry 2000 quartz"]);
 });

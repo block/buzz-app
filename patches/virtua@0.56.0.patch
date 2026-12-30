@@ -91,7 +91,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -52,32 +98,81 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +98,83 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          T: () => 0 !== v,
          o: () => $,
          k: () => p,
@@ -153,7 +153,9 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
 +                // mode awaits them from here.
 +                wheelShift && (wheelShift = !1, shiftPending() && (z = 2));
 +                // A wheel's released hold is pending even if the direction is idle.
-+                w && (d |= 1);
++                // The scroller stops at its start: past it, the rows would render for
++                // an offset the jump cannot reach, with no scroll event to redraw them.
++                w && (d |= 1, w = Math.max(-Math.max(0, m), w));
 +                // Keep shift policy while mounted rows the shift prepended are
 +                // unmeasured; the batch that measures them ends it below.
 +                2 === z && shiftPending() ? shiftIdle = !0 : (z = 0, shiftEnd = 0, shiftIdle = !1);
@@ -181,7 +183,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
                  }
                  break;
  
-@@ -88,8 +183,30 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +185,30 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
@@ -213,7 +215,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
                      } else i(n);
                      d = 1;
                  }
-@@ -104,11 +221,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -104,11 +223,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
@@ -229,7 +231,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -126,10 +245,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +247,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
      }
      return s;
@@ -248,7 +250,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
      const i = [ 0 ], c = e => {
          const t = l.length + 1;
          for (let o = e; o < t; o++) {
-@@ -171,7 +297,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -171,7 +299,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          S: () => e,
          v: (t, o) => {
              const n = t - e;
@@ -257,7 +259,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
          },
          I: () => s,
          A: () => [ l.slice(), n ]
-@@ -415,26 +541,64 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +543,64 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -329,7 +331,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +610,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +612,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -385,7 +387,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
              }
              return o;
          },
-@@ -488,7 +681,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +683,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -414,7 +416,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +715,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +717,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -429,7 +431,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +729,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +731,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -439,7 +441,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +832,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +834,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -449,7 +451,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -678,10 +899,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -678,10 +901,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          return N(e, t), t;
      })(e);
      return [ e => o[e], o.length ];
@@ -464,7 +466,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
          return [ o, t, G(o, t, e), e ];
      });
      L.h(5, R, s), L.h(7, h);
-@@ -713,7 +936,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -713,7 +938,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -473,7 +475,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1268,4 +1491,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1493,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

@@ -1345,15 +1345,15 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
   const original = dispatch.getMockImplementation();
   let observerCalls = 0;
   dispatch.mockImplementation(async (command, args) => {
-    if (command === "relay_agent_observer") {
-      if (++observerCalls === 1) return decoded.promise;
-      const event = (args as { event: VerifiedEvent }).event;
-      return {
+    if (command === "relay_agent_observer_batch") {
+      if (++observerCalls === 1) return [await decoded.promise];
+      const events = (args as { events: VerifiedEvent[] }).events;
+      return events.map((event) => ({
         id: event.id,
         agent: event.pubkey,
         createdAt: event.created_at,
         plaintext: "{}",
-      };
+      }));
     }
     return original?.(command, args);
   });
@@ -1399,7 +1399,7 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     await old.receive(["EVENT", route[1], frame]);
     expect(
       dispatch.mock.calls.some(
-        ([command]) => command === "relay_agent_observer",
+        ([command]) => command === "relay_agent_observer_batch",
       ),
     ).toBe(true);
     old.onclose?.();
@@ -1432,7 +1432,7 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     });
     await current.receive(["EVENT", nextRoute[1], fresh]);
     await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(1));
-    expect(observer.mock.calls[0]?.[0].id).toBe(fresh.id);
+    expect(observer.mock.calls[0]?.[0][0].frame.id).toBe(fresh.id);
   } finally {
     traffic.dispose();
     random.mockRestore();
@@ -1476,9 +1476,9 @@ it("decodes observer frames in parallel while delivering them in arrival order",
   const pending = [first, second, third, fourth];
   let started = 0;
   dispatch.mockImplementation(async (command, args) => {
-    if (command === "relay_agent_observer") {
+    if (command === "relay_agent_observer_batch") {
       const next = pending[started++];
-      if (next) return next.promise;
+      if (next) return [await next.promise];
     }
     return original?.(command, args);
   });
@@ -1562,17 +1562,187 @@ it("decodes observer frames in parallel while delivering them in arrival order",
       plaintext: '{"seq":1}',
     });
     await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
-    expect(observer.mock.calls.map(([frame]) => frame.id)).toEqual([
-      frameA.id,
-      frameB.id,
-    ]);
+    expect(
+      observer.mock.calls.flatMap(([items]) =>
+        items.map((item: { frame: { id: string } }) => item.frame.id),
+      ),
+    ).toEqual([frameA.id, frameB.id]);
     rejectThird(new Error("invalid envelope"));
     await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(3));
-    expect(observer.mock.calls.map(([frame]) => frame.id)).toEqual([
-      frameA.id,
-      frameB.id,
-      frameD.id,
+    expect(
+      observer.mock.calls.flatMap(([items]) =>
+        items.map((item: { frame: { id: string } }) => item.frame.id),
+      ),
+    ).toEqual([frameA.id, frameB.id, frameD.id]);
+  } finally {
+    traffic.dispose();
+  }
+});
+
+it("coalesces interleaved observer telemetry into one batch IPC call and isolates invalid slots", async () => {
+  const sockets: Socket[] = [];
+  class Socket {
+    readyState = 1;
+    onopen?: (event: Event) => unknown;
+    onmessage?: (event: { data: string }) => Promise<void>;
+    onclose?: () => void;
+    sent: unknown[][] = [];
+    constructor() {
+      sockets.push(this);
+    }
+    send(raw: string) {
+      this.sent.push(JSON.parse(raw));
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+    receiveSync(value: unknown) {
+      void this.onmessage?.({ data: JSON.stringify(value) });
+    }
+    async receive(value: unknown) {
+      await this.onmessage?.({ data: JSON.stringify(value) });
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  const batchSizes: number[] = [];
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_agent_observer_batch") {
+      const events = (args as { events: VerifiedEvent[] }).events;
+      batchSizes.push(events.length);
+      return events.map((event, idx) =>
+        idx === 1
+          ? null
+          : {
+              id: event.id,
+              agent: event.pubkey,
+              createdAt: event.created_at,
+              plaintext: JSON.stringify({ seq: idx + 1 }),
+            },
+      );
+    }
+    return original?.(command, args);
+  });
+  const transport = await connectNativeTransport(community);
+  const observer = vi.fn();
+  const traffic = transport.subscribe?.({
+    receive: vi.fn(),
+    state: vi.fn(),
+    established: vi.fn(),
+    denied: vi.fn(),
+    observer,
+  });
+  assert.exists(traffic);
+  try {
+    traffic.observe?.(1);
+    traffic.update(["ch-1"]);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0];
+    assert.exists(socket);
+    socket.onopen?.(new Event("open"));
+    await socket.receive(["AUTH", "nonce"]);
+    const proof = socket.sent.find(
+      ([kind]) => kind === "AUTH",
+    )?.[1] as VerifiedEvent;
+    await socket.receive(["OK", proof.id, true]);
+    const observerRoute = socket.sent.find(
+      ([kind, , filter]) =>
+        kind === "REQ" &&
+        (filter as { kinds?: number[] }).kinds?.includes(24200),
+    );
+    const channelRoute = socket.sent.find(
+      ([kind, , filter]) =>
+        kind === "REQ" &&
+        (filter as { "#h"?: string[] })["#h"]?.includes("ch-1"),
+    );
+    assert.exists(observerRoute);
+    assert.exists(channelRoute);
+    await socket.receive(["EOSE", observerRoute[1]]);
+    await socket.receive(["EOSE", channelRoute[1]]);
+    const now = Math.floor(Date.now() / 1000);
+    const frames = [0, 1, 2, 3].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: idx === 2 ? now - 10 : now,
+        tags: [["p", viewer.pubkey]],
+        content: `cipher-${idx}`,
+      }),
+    );
+    // Signed event with a lone UTF-16 surrogate must be skipped before Rust IPC
+    // so serde_json cannot reject valid sibling frames.
+    const loneSurrogate = signed(keypair(), {
+      kind: 24200,
+      created_at: now,
+      tags: [
+        ["p", viewer.pubkey],
+        ["x", "a\ud800b"],
+      ],
+      content: "cipher-bad-utf16",
+    });
+    const typing = signed(keypair(), {
+      kind: 20002,
+      created_at: now,
+      tags: [["h", "ch-1"]],
+      content: "",
+    });
+    // Interleave typing and a lone-surrogate frame between observer frames in one burst.
+    socket.receiveSync(["EVENT", observerRoute[1], frames[0]]);
+    socket.receiveSync(["EVENT", channelRoute[1], typing]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[1]]);
+    socket.receiveSync(["EVENT", observerRoute[1], loneSurrogate]);
+    socket.receiveSync(["EVENT", channelRoute[1], typing]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[2]]);
+    socket.receiveSync(["EVENT", observerRoute[1], frames[3]]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(1));
+    expect(batchSizes).toEqual([4]);
+    const delivered = observer.mock.calls[0]?.[0] as {
+      frame: { id: string };
+      stale: boolean;
+    }[];
+    expect(
+      delivered.map((item) => ({ id: item.frame.id, stale: item.stale })),
+    ).toEqual([
+      { id: frames[0]?.id, stale: false },
+      { id: frames[2]?.id, stale: true },
+      { id: frames[3]?.id, stale: false },
     ]);
+
+    // A burst exceeding the 2 MiB Rust batch byte budget chunks instead of dropping neighbors.
+    batchSizes.length = 0;
+    observer.mockClear();
+    const largeContent = "a".repeat(900 * 1024);
+    const largeFrames = [0, 1, 2].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: now,
+        tags: [["p", viewer.pubkey]],
+        content: `${largeContent}-${idx}`,
+      }),
+    );
+    for (const frame of largeFrames)
+      socket.receiveSync(["EVENT", observerRoute[1], frame]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
+    expect(batchSizes).toEqual([2, 1]);
+
+    // A throwing observer callback must not stall subsequent observer deliveries.
+    observer.mockClear();
+    observer.mockImplementationOnce(() => {
+      throw new Error("subscriber failure");
+    });
+    const afterThrow = [0, 1].map((idx) =>
+      signed(keypair(), {
+        kind: 24200,
+        created_at: now,
+        tags: [["p", viewer.pubkey]],
+        content: `after-throw-${idx}`,
+      }),
+    );
+    await socket.receive(["EVENT", observerRoute[1], afterThrow[0]]);
+    await socket.receive(["EVENT", observerRoute[1], afterThrow[1]]);
+    await vi.waitFor(() => expect(observer).toHaveBeenCalledTimes(2));
+    expect(observer.mock.calls[1]?.[0][0].frame.id).toBe(afterThrow[1]?.id);
   } finally {
     traffic.dispose();
   }
@@ -2736,4 +2906,100 @@ it("a relay /buzz/v1 refusal keeps its status and code natively; a rate limit pa
   const sent = requests.length;
   await expect(read()).rejects.toBeInstanceOf(ApiPaused);
   expect(requests).toHaveLength(sent);
+});
+
+function encodeRelayFrame(
+  meta: { status: number; headers: Record<string, string>; verified: boolean },
+  body: string,
+): ArrayBuffer {
+  const enc = new TextEncoder();
+  const metaBytes = enc.encode(JSON.stringify(meta));
+  const bodyBytes = enc.encode(body);
+  const frame = new Uint8Array(4 + metaBytes.length + bodyBytes.length);
+  new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+  frame.set(metaBytes, 4);
+  frame.set(bodyBytes, 4 + metaBytes.length);
+  return frame.buffer;
+}
+
+it("decodes binary and postMessage array frames, skips verify IPC when pre-verified, and falls back when unverified", async () => {
+  const binaryCommunity = "wss://binary-query.test";
+  const transport = await connectNativeTransport(binaryCommunity);
+  const validEvent = signed(viewer, {
+    kind: 9,
+    created_at: 1700000000,
+    tags: [["h", "chan-1"]],
+    content: "hello binary query",
+  });
+  let verifyEventsCalls = 0;
+  let verifySignaturesCalls = 0;
+  let nextResult: unknown = encodeRelayFrame(
+    { status: 200, headers: {}, verified: true },
+    JSON.stringify([validEvent]),
+  );
+  const dispatch = vi.mocked(invoke);
+  const original = dispatch.getMockImplementation();
+  dispatch.mockImplementation(async (command, args) => {
+    if (command === "relay_verify_events") {
+      verifyEventsCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_verify_signatures") {
+      verifySignaturesCalls++;
+      return original?.(command, args);
+    }
+    if (command === "relay_http") {
+      if ((args as { path?: string }).path === "/query")
+        expect((args as { verifyEvents?: boolean }).verifyEvents).toBe(true);
+      return nextResult;
+    }
+    return original?.(command, args);
+  });
+
+  // 1. Pre-verified binary frame: zero follow-up verify IPC calls, admitted & frozen.
+  const admitted = await transport.query([{ kinds: [9], limit: 10 }]);
+  expect(admitted).toHaveLength(1);
+  expect(admitted[0]?.id).toBe(validEvent.id);
+  expect(Object.isFrozen(admitted[0])).toBe(true);
+  expect(verifyEventsCalls).toBe(0);
+  expect(verifySignaturesCalls).toBe(0);
+
+  // 2. Tauri postMessage fallback serializes Vec<u8> as number[]: preserves non-200 status, headers, body.
+  nextResult = Array.from(
+    new Uint8Array(
+      encodeRelayFrame(
+        { status: 503, headers: { "retry-after": "7" }, verified: false },
+        JSON.stringify({ error: "busy" }),
+      ),
+    ),
+  );
+  const fallback = await nativeRelayRequest(binaryCommunity, "/");
+  expect(fallback.status).toBe(503);
+  expect(fallback.headers.get("retry-after")).toBe("7");
+  expect(await fallback.json()).toEqual({ error: "busy" });
+
+  // Malformed non-frame payloads reject rather than defaulting to empty 200.
+  nextResult = { unexpected: true };
+  await expect(nativeRelayRequest(binaryCommunity, "/")).rejects.toThrow(
+    /Malformed native relay response/,
+  );
+
+  // 3. Unverified binary frame (even with spoofed header) falls back to relay_verify_events and rejects bad events.
+  const freshBad = {
+    ...signed(viewer, {
+      kind: 9,
+      created_at: 1700000001,
+      tags: [["h", "chan-1"]],
+      content: "fresh event",
+    }),
+    content: "tampered fresh event",
+  };
+  nextResult = encodeRelayFrame(
+    { status: 200, headers: { "x-buzz-verified": "1" }, verified: false },
+    JSON.stringify([freshBad]),
+  );
+  await expect(transport.query([{ kinds: [9], limit: 10 }])).rejects.toThrow(
+    /malformed or invalidly signed/i,
+  );
+  expect(verifyEventsCalls).toBe(1);
 });

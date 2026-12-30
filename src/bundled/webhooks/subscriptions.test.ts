@@ -44,6 +44,14 @@ it.each([false, true])(
       ).rejects.toThrow("This subscription was removed.");
       expect(send).not.toHaveBeenCalled();
     }
+    if (!deleted) {
+      await expect(
+        ensureSubscription(session, "channel", "agent", "false", {
+          expectedId: "older",
+        }),
+      ).rejects.toThrow(/changed/);
+      expect(send).not.toHaveBeenCalled();
+    }
     await ensureSubscription(session, "channel", "agent", "false", {
       adding: deleted,
     });

@@ -1,5 +1,23 @@
 import { Field } from "../../shared/design-system/ui/Field";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
+import styles from "./Webhooks.module.css";
+
+export const message = (reason: unknown) =>
+  reason instanceof Error ? reason.message : String(reason);
+
+export function ErrorText({
+  children,
+}: {
+  children: string | false | undefined;
+}) {
+  return (
+    children && (
+      <p role="alert" className={styles.error}>
+        {children}
+      </p>
+    )
+  );
+}
 
 export function choices(options: readonly (readonly [string, string])[]) {
   return [

@@ -65,6 +65,8 @@ type ConversationTabProps = {
   close(): void;
   /** The current route's request, only for the thread it addresses. */
   navigation?: PageNavigation | undefined;
+  /** An open thread this tab takes over as it mounts. */
+  continues?: ThreadPanelProps["continues"];
   /** Host navigator for conversation-level actions such as forwarding. */
   navigator?: Navigation | undefined;
   onRetryNavigation?: (() => void) | undefined;
@@ -97,6 +99,7 @@ export function ConversationTab({
   openThread,
   close,
   navigation,
+  continues,
   navigator,
   onRetryNavigation,
   onResolvedRoot,
@@ -215,6 +218,7 @@ export function ConversationTab({
                   sourceThreadId={subthreadId ? tab.rootId : undefined}
                   threadRootId={rootOfTab(tab)}
                   navigation={navigation}
+                  continues={continues}
                   retainThread
                   tabbed
                   onRetryNavigation={onRetryNavigation}

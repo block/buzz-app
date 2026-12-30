@@ -65,7 +65,6 @@ import {
   workflowReference,
 } from "../workflows/protocol";
 import {
-  LARGE_READ_DEADLINE_MS,
   createRelayReader,
   type Priority,
   type ReadOptions,
@@ -430,8 +429,8 @@ export function createRelaySession(
     AbortController,
     readonly ReadFilter[] | undefined
   >();
-  /** Only the initial query uses session backoff. Target and overlay reads
-   * keep their finite retries even after a background start. */
+  /** A background read is one of session recovery's ticks, which own the
+   * backoff: retrying it here too would multiply its attempts. */
   const recovering = (settings: ReadOptions | undefined) =>
     settings?.priority === "background";
   function finiteRead<T>(
@@ -989,7 +988,7 @@ export function createRelaySession(
       commit();
       unread.purge();
       localEpoch++;
-      inboxFeed.purge();
+      inboxFeed.clear();
       for (const reset of [...acceptedResets]) reset(false);
     });
   }
@@ -1128,26 +1127,17 @@ export function createRelaySession(
     filters: readonly ReadFilter[],
     settings: ReadOptions | undefined,
     channelTraffic: true,
-    beforeInbox: undefined,
     page: { withRelayCount: true },
   ): Promise<{ events: readonly RelayEvent[]; relayCount: number }>;
   function readVerified(
     filters: readonly ReadFilter[],
     settings?: ReadOptions,
     channelTraffic?: boolean,
-    beforeInbox?: (
-      events: readonly RelayEvent[],
-      raw: readonly RelayEvent[],
-    ) => void,
   ): Promise<readonly RelayEvent[]>;
   async function readVerified(
     filters: readonly ReadFilter[],
     settings?: ReadOptions,
     channelTraffic = true,
-    beforeInbox?: (
-      events: readonly RelayEvent[],
-      raw: readonly RelayEvent[],
-    ) => void,
     page?: { withRelayCount: true },
   ) {
     // A null session can never acquire a transport; retrying it cannot recover.
@@ -1262,7 +1252,7 @@ export function createRelaySession(
     const visible = accept(
       events,
       channelTraffic,
-      beforeInbox,
+      undefined,
       settings?.signal,
       undefined,
       broad,
@@ -2768,59 +2758,46 @@ export function createRelaySession(
       relayMuteIds = ids;
     return relayMuteIds;
   };
+  const activityReader = (
+    recovers: (filters: readonly ReadFilter[]) => boolean,
+  ): RelayReader => ({
+    read: (filters, settings) =>
+      finiteRead(
+        filters,
+        settings,
+        (signal) => relayRead(filters, { ...settings, signal }),
+        recovering(settings) && recovers(filters),
+      ),
+  });
   const inboxFeed = createInboxFeed({
-    reactionReader: {
-      read: (filters, settings) =>
-        finiteRead(
-          filters,
-          settings,
-          (signal) => relayRead(filters, { ...settings, signal }),
-          recovering(settings) && !!filters[0]?.["#p"],
-        ),
-    },
+    reader: activityReader(() => true),
+    // Only the first reaction read uses session backoff. Target and overlay
+    // reads keep their finite retries even after a background start.
+    reactionReader: activityReader((filters) => !!filters[0]?.["#p"]),
     relayAuthor: transport?.relayAuthor,
     signingAuthority: transport?.archiveAuthority,
-    // A withheld auxiliary event is not proof of an exhausted history page.
+    // A withheld auxiliary event is not proof of settled history.
     // Fail closed at raw/admitted admission; do not relax reference visibility.
-    reader: {
-      read: (filters, settings) =>
-        finiteRead(filters, settings, (signal) =>
-          readVerified(
-            filters,
-            { ...settings, signal },
-            true,
-            (visible, raw) => {
-              const admitted = new Set(visible.map((event) => event.id));
-              if (
-                raw.some(
-                  (event) =>
-                    [40003, 5, 9005].includes(event.kind) &&
-                    !admitted.has(event.id),
-                )
-              )
-                throw new Error(
-                  "Inbox message updates could not be verified for current access. Retry inbox.",
-                );
-            },
-          ),
-        ),
-    },
-    retainedEvent: unread.event,
-    retainedEditIds: unread.retainedEditIds,
-    addressedRead: (filter, signal, prepare, priority) => {
-      const settings: ReadOptions = {
+    admit: (events, signal) =>
+      void accept(
+        events,
+        true,
+        (visible, raw) => {
+          const admitted = new Set(visible.map((event) => event.id));
+          if (
+            raw.some(
+              (event) =>
+                [40003, 5, 9005].includes(event.kind) &&
+                !admitted.has(event.id),
+            )
+          )
+            throw new Error(
+              "Inbox message updates could not be verified for current access. Retry inbox.",
+            );
+        },
         signal,
-        deadlineMs: LARGE_READ_DEADLINE_MS,
-        ...(priority && { priority }),
-      };
-      return finiteRead(
-        [filter],
-        settings,
-        (signal) =>
-          readVerified([filter], { ...settings, signal }, true, prepare),
-        recovering(settings),
-      );
-    },
+      ),
+    retainedEditIds: unread.retainedEditIds,
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
     // Startup failures stay on Retry for the first reconnect refresh, which
@@ -5278,6 +5255,8 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** Show the replies left under a deleted root. */
+        deletedRoot?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
          * `ThreadSnapshot.earlierOwn`. */
@@ -5360,6 +5339,7 @@ export function createRelaySession(
           options?.reading && !options.localOnly && recovery && !storeCachedOnly
             ? () => threadRecovery()
             : undefined,
+        deletedRoots: options?.deletedRoot ? unread : undefined,
       });
       if (recheck) thread.invalidateDiscovery();
       threads.add(thread);
@@ -5518,7 +5498,7 @@ export function createRelaySession(
         filters,
         settings,
         (signal) =>
-          readVerified(filters, { ...settings, signal }, true, undefined, {
+          readVerified(filters, { ...settings, signal }, true, {
             withRelayCount: true,
           }),
       );
@@ -6703,8 +6683,7 @@ export function createRelaySession(
     }
   }
   traffic = transport?.subscribe?.({
-    observer: (frame, generation, stale) =>
-      activity.receive(frame, generation, stale),
+    observer: (items, generation) => activity.receiveBatch(items, generation),
     control(event) {
       if (closed) return;
       const to = event.tags.filter(([name]) => name === "p");
@@ -6811,8 +6790,10 @@ export function createRelaySession(
           liveSnapshot.status === "connected"
         )
           channelActivity.accept(visible);
-        if (!closed && epoch === accessEpoch && generation === liveGeneration)
+        if (!closed && epoch === accessEpoch && generation === liveGeneration) {
+          inboxFeed.receive(events);
           inboxFeed.reactions.receive(events, provenance?.phase);
+        }
         return visible;
       });
       const replay = provenance?.phase === "replay";

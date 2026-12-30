@@ -1,14 +1,13 @@
 // An agent's Activity tab over the sessions its type lists: the conversation
 // it was opened from, recent ones, and one's transcript. Types supply the
 // rows, their live state and the transcript itself.
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { useClockFormat } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { Button } from "../../shared/design-system/ui/Button";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import type { ChannelLabel } from "../channels/channel-icon";
-import { PanelSubview } from "../panels/PanelSubview";
 import styles from "./ActivityLayout.module.css";
 import { CONVERSATION_LIMIT } from "./activity-transcript";
 import {
@@ -18,6 +17,12 @@ import {
   useOpenTranscript,
 } from "./OpenedConversation";
 import type { AgentViewProps } from "./service";
+import {
+  OpenTranscriptTab,
+  rowAt,
+  TranscriptSubview,
+  TranscriptTab,
+} from "./transcript-tab";
 
 export type ConversationRow = Readonly<
   Partial<ChannelLabel> & {
@@ -85,19 +90,53 @@ export function AgentConversations<T extends ConversationRow>({
   transcript(row: T): ReactNode;
 }) {
   useClockFormat();
+  const tab = useContext(TranscriptTab);
+  const openTab = useContext(OpenTranscriptTab);
   const { open, show, back } = useOpenTranscript(
     conversation,
     label,
-    initialTranscript && { initial: here, searching, ...initialTranscript },
+    tab
+      ? undefined
+      : initialTranscript && { initial: here, searching, ...initialTranscript },
     close,
   );
+  const view = (row: T) => {
+    if (!openTab(row)) show(row);
+  };
   // The open transcript follows its conversation's current row.
-  const shown =
-    open &&
-    ([...rows, ...standalone, ...(here ? [here] : [])].find(
-      (row) => row.key === open.key,
-    ) ??
-      open);
+  const listed = [...rows, ...standalone, ...(here ? [here] : [])];
+  // A tab may show a thread's session kept for its channel, where threads
+  // have none of their own, never one of another place.
+  const near =
+    here &&
+    (!conversation?.invocation || here.root === tab?.address.rootId) &&
+    (here.community ? undefined : here.channelId) === tab?.address.channelId
+      ? here
+      : undefined;
+  const shown = tab
+    ? (rowAt(listed, tab.address) ?? near)
+    : open && (listed.find((row) => row.key === open.key) ?? open);
+  const opened = shown && (
+    <TranscriptSubview
+      key={shown.key}
+      title={label(shown)}
+      backLabel="Back to profile"
+      onBack={back}
+    >
+      {transcript(shown)}
+    </TranscriptSubview>
+  );
+  if (tab)
+    return (
+      opened ||
+      pending || (
+        <p className="m-0 text-body-sm text-subtle">
+          {searching
+            ? "Loading transcript…"
+            : error || "This transcript isn't available here right now."}
+        </p>
+      )
+    );
   // Newest first, the opened conversation's channel above the rest.
   const order = (a: T, b: T) =>
     Number(b.channelId === conversation?.channelId) -
@@ -122,7 +161,7 @@ export function AgentConversations<T extends ConversationRow>({
           error={error}
           status={here && status(here)}
           detail={here && detail?.(here)}
-          onView={() => here && show(here)}
+          onView={() => here && view(here)}
         />
       )}
       <section className={styles.section}>
@@ -168,7 +207,7 @@ export function AgentConversations<T extends ConversationRow>({
                         variant="subtle"
                         size="sm"
                         aria-label={`View transcript: ${label(row)}`}
-                        onClick={() => show(row)}
+                        onClick={() => view(row)}
                       >
                         View transcript
                       </Button>
@@ -183,16 +222,7 @@ export function AgentConversations<T extends ConversationRow>({
           {note}
         </SettingsGroup>
       </section>
-      {shown && (
-        <PanelSubview
-          key={shown.key}
-          title={label(shown)}
-          backLabel="Back to profile"
-          onBack={back}
-        >
-          {transcript(shown)}
-        </PanelSubview>
-      )}
+      {opened}
     </div>
   );
 }

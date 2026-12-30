@@ -597,9 +597,13 @@ html[data-keyboard-navigation] .attention-disclosure:focus-visible {
   }
   /* The first column is the icon's width, so the second line aligns with the name.
      The padding keeps the old centred row's air: the status pill sits space-2
-     from the top edge and the second line space-2 from the divider. */
+     from the top edge and the second line space-2 from the divider. The status
+     column keeps the wide layout's 5.5rem cap, so "Delivery uncertain" wraps
+     instead of squeezing the name. */
   .attention-table-row {
-    grid-template-columns: var(--space-4) auto minmax(0, 1fr) auto;
+    grid-template-columns: var(--space-4) auto minmax(0, 1fr) fit-content(
+        5.5rem
+      );
     padding-block: var(--space-1) var(--space-2);
   }
   .attention-heading {

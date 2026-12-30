@@ -65,7 +65,6 @@ import {
   workflowReference,
 } from "../workflows/protocol";
 import {
-  LARGE_READ_DEADLINE_MS,
   createRelayReader,
   type Priority,
   type ReadOptions,
@@ -986,7 +985,7 @@ export function createRelaySession(
       commit();
       unread.purge();
       localEpoch++;
-      inboxFeed.purge();
+      inboxFeed.clear();
       for (const reset of [...acceptedResets]) reset(false);
     });
   }
@@ -1125,26 +1124,17 @@ export function createRelaySession(
     filters: readonly ReadFilter[],
     settings: ReadOptions | undefined,
     channelTraffic: true,
-    beforeInbox: undefined,
     page: { withRelayCount: true },
   ): Promise<{ events: readonly RelayEvent[]; relayCount: number }>;
   function readVerified(
     filters: readonly ReadFilter[],
     settings?: ReadOptions,
     channelTraffic?: boolean,
-    beforeInbox?: (
-      events: readonly RelayEvent[],
-      raw: readonly RelayEvent[],
-    ) => void,
   ): Promise<readonly RelayEvent[]>;
   async function readVerified(
     filters: readonly ReadFilter[],
     settings?: ReadOptions,
     channelTraffic = true,
-    beforeInbox?: (
-      events: readonly RelayEvent[],
-      raw: readonly RelayEvent[],
-    ) => void,
     page?: { withRelayCount: true },
   ) {
     // A null session can never acquire a transport; retrying it cannot recover.
@@ -1259,7 +1249,7 @@ export function createRelaySession(
     const visible = accept(
       events,
       channelTraffic,
-      beforeInbox,
+      undefined,
       settings?.signal,
       undefined,
       broad,
@@ -2766,7 +2756,7 @@ export function createRelaySession(
     return relayMuteIds;
   };
   const inboxFeed = createInboxFeed({
-    reactionReader: {
+    reader: {
       read: (filters, settings) =>
         finiteRead(
           filters,
@@ -2777,47 +2767,28 @@ export function createRelaySession(
     },
     relayAuthor: transport?.relayAuthor,
     signingAuthority: transport?.archiveAuthority,
-    // A withheld auxiliary event is not proof of an exhausted history page.
+    // A withheld auxiliary event is not proof of settled history.
     // Fail closed at raw/admitted admission; do not relax reference visibility.
-    reader: {
-      read: (filters, settings) =>
-        finiteRead(filters, settings, (signal) =>
-          readVerified(
-            filters,
-            { ...settings, signal },
-            true,
-            (visible, raw) => {
-              const admitted = new Set(visible.map((event) => event.id));
-              if (
-                raw.some(
-                  (event) =>
-                    [40003, 5, 9005].includes(event.kind) &&
-                    !admitted.has(event.id),
-                )
-              )
-                throw new Error(
-                  "Inbox message updates could not be verified for current access. Retry inbox.",
-                );
-            },
-          ),
-        ),
-    },
-    retainedEvent: unread.event,
-    retainedEditIds: unread.retainedEditIds,
-    addressedRead: (filter, signal, prepare, priority) => {
-      const settings: ReadOptions = {
+    admit: (events, signal) =>
+      void accept(
+        events,
+        true,
+        (visible, raw) => {
+          const admitted = new Set(visible.map((event) => event.id));
+          if (
+            raw.some(
+              (event) =>
+                [40003, 5, 9005].includes(event.kind) &&
+                !admitted.has(event.id),
+            )
+          )
+            throw new Error(
+              "Inbox message updates could not be verified for current access. Retry inbox.",
+            );
+        },
         signal,
-        deadlineMs: LARGE_READ_DEADLINE_MS,
-        ...(priority && { priority }),
-      };
-      return finiteRead(
-        [filter],
-        settings,
-        (signal) =>
-          readVerified([filter], { ...settings, signal }, true, prepare),
-        recovering(settings),
-      );
-    },
+      ),
+    retainedEditIds: unread.retainedEditIds,
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
     // Startup failures stay on Retry for the first reconnect refresh, which
@@ -5503,7 +5474,7 @@ export function createRelaySession(
         filters,
         settings,
         (signal) =>
-          readVerified(filters, { ...settings, signal }, true, undefined, {
+          readVerified(filters, { ...settings, signal }, true, {
             withRelayCount: true,
           }),
       );
@@ -6792,8 +6763,10 @@ export function createRelaySession(
           liveSnapshot.status === "connected"
         )
           channelActivity.accept(visible);
-        if (!closed && epoch === accessEpoch && generation === liveGeneration)
+        if (!closed && epoch === accessEpoch && generation === liveGeneration) {
+          inboxFeed.receive(events);
           inboxFeed.reactions.receive(events, provenance?.phase);
+        }
         return visible;
       });
       const replay = provenance?.phase === "replay";

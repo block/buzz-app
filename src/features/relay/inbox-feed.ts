@@ -2,16 +2,16 @@ import { createInboxReactions } from "./inbox-reactions";
 import { viewerMember } from "./membership";
 import { listByteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
-import type { RelayEvent, ReadFilter } from "./events";
+import type { RelayEvent } from "./events";
 import {
   LARGE_READ_DEADLINE_MS,
   type Priority,
   type RelayReader,
 } from "./reader";
-import { freezeArray } from "../../shared/freeze-array.ts";
 import { isTransientFailure, RelayReadTooLarge } from "./errors";
 
 const mentionKinds = [9, 40002];
+const updateKinds = [40003, 5, 9005];
 /** DMs and agents' replies tag the viewer too, so a small page fills with them
  * and an older mention never reaches Activity. */
 const MENTION_LIMIT = 500;
@@ -19,6 +19,9 @@ const MENTION_LIMIT = 500;
 const UPDATE_IDS = 250;
 /** Reads over a size budget are halved until they ask for this few. */
 const SMALLEST_READ = 50;
+/** Updates admitted with one group, so they fit the unread evidence bounds. */
+const UPDATE_EVENTS = 2000;
+const UPDATE_BYTES = 4 * 1024 * 1024;
 class UpdatesTooLarge extends Error {
   constructor() {
     super("Inbox message updates exceed the read budget. Retry inbox.");
@@ -28,6 +31,8 @@ const cursorOf = (event: RelayEvent) => ({
   until: event.created_at,
   before_id: event.id,
 });
+const newestFirst = (a: RelayEvent, b: RelayEvent) =>
+  b.created_at - a.created_at || a.id.localeCompare(b.id);
 const older = (event: RelayEvent, cursor: ReturnType<typeof cursorOf>) =>
   event.created_at < cursor.until ||
   (event.created_at === cursor.until && event.id > cursor.before_id);
@@ -36,48 +41,41 @@ export type InboxFeedSnapshot = Readonly<{
   error?: string | undefined;
   /** The error is one session recovery retries (see loadState). */
   transient?: true | undefined;
-  /** Exact addressed targets whose stored edits/deletions are not settled. */
-  incomplete: readonly string[];
 }>;
 
 /** The session owns finite, verified, viewer-addressed history. No new live route,
- * polling, or parallel channel store. Current membership gates completeness targets. */
+ * polling, or parallel channel store. Mentions are read outside the session and
+ * admitted together with their settled edits and deletions, so Activity never
+ * shows an old or deleted body, and rows it already shows keep their preview. */
 export function createInboxFeed({
   viewer,
-  reactionReader,
   relayAuthor,
   signingAuthority,
   channels,
   reader,
-  addressedRead,
-  retainedEvent,
+  admit,
   retainedEditIds,
   recoverable = () => true,
   notify = (listener) => listener(),
 }: {
   viewer: string;
-  reactionReader?: RelayReader;
   relayAuthor?: string | undefined;
   signingAuthority?: string | undefined;
   channels: ChannelQueries;
+  /** Verified relay answers that nothing in the session has admitted. */
   reader: RelayReader;
-  /** Private lookups in the existing bounded unread evidence owner. */
-  retainedEvent: (id: string) => RelayEvent | undefined;
+  /** Admits one settled group in a single batch. Throws, admitting nothing,
+   * when an update is withheld or `signal` or access has moved on. */
+  admit: (events: readonly RelayEvent[], signal: AbortSignal) => void;
+  /** Private lookup in the existing bounded unread evidence owner. */
   retainedEditIds: (ids: readonly string[]) => readonly string[];
-  /** Verified session admission calls prepare before publishing unread evidence. */
-  addressedRead: (
-    filter: ReadFilter,
-    signal: AbortSignal,
-    prepare: (events: readonly RelayEvent[]) => void,
-    priority?: Priority,
-  ) => Promise<readonly RelayEvent[]>;
   /** Whether a failure now may be left to session recovery; one before the
    * first reconnect refresh is left to that refresh. */
   recoverable?: () => boolean;
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
-    reader: reactionReader ?? reader,
+    reader,
     viewer,
     channels,
     relayAuthor,
@@ -92,10 +90,12 @@ export function createInboxFeed({
   let requested = false;
   // Kept once reduced, so a reconnect does not fetch an oversized page again.
   let mentionLimit = MENTION_LIMIT;
-  let snapshot: InboxFeedSnapshot = Object.freeze({
-    status: "idle",
-    incomplete: [],
-  });
+  /** Live updates of what the running refresh has read but not admitted: the
+   * session drops an update whose target it does not hold. */
+  let arrivals:
+    | { targets: Set<string>; updates: Map<string, RelayEvent> }
+    | undefined;
+  let snapshot: InboxFeedSnapshot = Object.freeze({ status: "idle" });
   const listeners = new Set<() => void>();
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
@@ -117,13 +117,6 @@ export function createInboxFeed({
           ))
     );
   };
-  function project(events: readonly RelayEvent[]) {
-    return freezeArray(
-      events.filter(
-        (event) => mentionKinds.includes(event.kind) && admitted(event),
-      ),
-    );
-  }
   function publish(patch: Partial<InboxFeedSnapshot>) {
     if (closed) return;
     snapshot = Object.freeze({
@@ -132,55 +125,106 @@ export function createInboxFeed({
     });
     for (const listener of listeners) notify(listener);
   }
-  /** Settles the stored updates of `ids`, halving a group that is too large.
-   * One that still fails joins `failed` without holding up the others;
-   * resolves to the first such error. */
+  /** Reads the stored updates of `mentions` into `settled`, halving a group
+   * that is too large. One that still fails is left out without holding up the
+   * others; resolves to the first such error. */
   async function settle(
-    ids: readonly string[],
-    failed: string[],
+    mentions: readonly RelayEvent[],
+    settled: RelayEvent[][],
     signal: AbortSignal,
     priority: Priority,
   ): Promise<unknown> {
-    if (!ids.length) return;
-    if (ids.length <= UPDATE_IDS)
+    if (!mentions.length) return;
+    if (mentions.length <= UPDATE_IDS)
       try {
-        const found = await walk(ids, [40003, 5, 9005], signal, priority);
-        // Read after the walk, so edits that arrived live meanwhile count.
-        const edits = [...new Set([...retainedEditIds(ids), ...found])];
-        for (let at = 0; at < edits.length; at += UPDATE_IDS)
-          await walk(
-            edits.slice(at, at + UPDATE_IDS),
-            [5, 9005],
-            signal,
-            priority,
-          );
+        const updates = await readUpdates(mentions, signal, priority);
+        settled.push([...mentions, ...updates]);
         return;
       } catch (error) {
         if (signal.aborted || isTransientFailure(error)) throw error;
         if (
-          ids.length <= SMALLEST_READ ||
+          mentions.length <= SMALLEST_READ ||
           !(
             error instanceof UpdatesTooLarge ||
             error instanceof RelayReadTooLarge
           )
-        ) {
-          failed.push(...ids);
+        )
           return error;
-        }
       }
-    const middle = Math.ceil(ids.length / 2);
-    const first = await settle(ids.slice(0, middle), failed, signal, priority);
-    const second = await settle(ids.slice(middle), failed, signal, priority);
+    const middle = Math.ceil(mentions.length / 2);
+    const first = await settle(
+      mentions.slice(0, middle),
+      settled,
+      signal,
+      priority,
+    );
+    const second = await settle(
+      mentions.slice(middle),
+      settled,
+      signal,
+      priority,
+    );
     return first ?? second;
   }
-  /** Admits every stored update of `ids`; resolves to the edits' ids. */
-  async function walk(
-    ids: readonly string[],
-    kinds: readonly number[],
+  /** Every edit and deletion of `mentions`, and every deletion of those edits. */
+  async function readUpdates(
+    mentions: readonly RelayEvent[],
     signal: AbortSignal,
     priority: Priority,
   ) {
-    const collected: RelayEvent[] = [];
+    const found = new Map<string, RelayEvent>();
+    const collect = (events: readonly RelayEvent[]) => {
+      for (const event of events)
+        if (updateKinds.includes(event.kind)) found.set(event.id, event);
+      if (
+        found.size > UPDATE_EVENTS ||
+        listByteSize([...found.values()]) > UPDATE_BYTES
+      )
+        throw new UpdatesTooLarge();
+    };
+    const ids = mentions.map((event) => event.id);
+    await walk(ids, updateKinds, collect, signal, priority);
+    // Read after the walk, so edits that arrived live meanwhile count.
+    collect(arrived(ids));
+    const edits = [
+      ...new Set([
+        ...retainedEditIds(ids),
+        ...[...found.values()]
+          .filter((event) => event.kind === 40003)
+          .map((event) => event.id),
+      ]),
+    ];
+    for (const id of edits) arrivals?.targets.add(id);
+    for (let at = 0; at < edits.length; at += UPDATE_IDS)
+      await walk(
+        edits.slice(at, at + UPDATE_IDS),
+        [5, 9005],
+        collect,
+        signal,
+        priority,
+      );
+    return [...found.values()];
+  }
+  /** Live updates of `ids`, and of the edits among those updates. */
+  function arrived(ids: readonly string[]) {
+    const targets = new Set(ids);
+    // Oldest arrival first, so an edit comes before what deletes it.
+    return [...(arrivals?.updates.values() ?? [])].filter((event) => {
+      if (!names(event, targets)) return false;
+      if (event.kind === 40003) targets.add(event.id);
+      return true;
+    });
+  }
+  const names = (event: RelayEvent, targets: ReadonlySet<string>) =>
+    event.tags.some(([name, id]) => name === "e" && id && targets.has(id));
+  /** Collects every stored update of `ids`, page by page. */
+  async function walk(
+    ids: readonly string[],
+    kinds: readonly number[],
+    collect: (events: readonly RelayEvent[]) => void,
+    signal: AbortSignal,
+    priority: Priority,
+  ) {
     let cursor: ReturnType<typeof cursorOf> | undefined;
     for (;;) {
       const page = [
@@ -195,18 +239,13 @@ export function createInboxFeed({
           ],
           { signal, priority, deadlineMs: LARGE_READ_DEADLINE_MS },
         )),
-      ].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+      ].sort(newestFirst);
       const previous = cursor;
       if (previous && page.some((event) => !older(event, previous)))
         throw new Error("Inbox message updates did not advance. Retry inbox.");
-      collected.push(...page);
-      if (collected.length > 2000 || listByteSize(collected) > 4 * 1024 * 1024)
-        throw new UpdatesTooLarge();
+      collect(page);
       const last = page.at(-1);
-      if (!last)
-        return collected
-          .filter((event) => event.kind === 40003)
-          .map((event) => event.id);
+      if (!last) return;
       cursor = cursorOf(last);
       // Authorized responses can have short pages. Only empty ends the walk.
     }
@@ -218,35 +257,21 @@ export function createInboxFeed({
     const generation = epoch;
     const owned = new AbortController();
     controller = owned;
-    // Do not clear incomplete targets on retry: the new first read can re-admit
-    // the old body before its stored overlays are checked again.
     let initial = true;
-    /** What stays incomplete when only some groups failed. */
-    let unsettled: readonly string[] | undefined;
     work = (async () => {
       try {
         // Bounded addressed chat history; nonchat and approvals belong elsewhere.
-        const readMentions = (limit: number) =>
-          addressedRead(
-            { kinds: mentionKinds, "#p": [viewer], limit },
-            owned.signal,
-            (events) => {
-              if (closed || generation !== epoch || owned.signal.aborted)
-                return;
-              const ids = project(events).map((event) => event.id);
-              if (ids.length)
-                publish({
-                  incomplete: freezeArray([
-                    ...new Set([...snapshot.incomplete, ...ids]),
-                  ]),
-                });
-            },
-            priority,
-          );
-        let mentions: readonly RelayEvent[] | undefined;
-        while (!mentions)
+        let page: readonly RelayEvent[] | undefined;
+        while (!page)
           try {
-            mentions = await readMentions(mentionLimit);
+            page = await reader.read(
+              [{ kinds: mentionKinds, "#p": [viewer], limit: mentionLimit }],
+              {
+                signal: owned.signal,
+                priority,
+                deadlineMs: LARGE_READ_DEADLINE_MS,
+              },
+            );
           } catch (error) {
             if (
               !(error instanceof RelayReadTooLarge) ||
@@ -258,32 +283,42 @@ export function createInboxFeed({
           }
         if (closed || generation !== epoch) return;
         initial = false;
-        // Retry older failed targets even when newer addressed rows pushed them
-        // beyond the latest page; never clear an unchecked exact ID.
-        const targets = [
-          ...new Set([
-            ...snapshot.incomplete,
-            ...project(mentions).map((event) => event.id),
-          ]),
-        ];
-        const failed: string[] = [];
-        const failure = await settle(targets, failed, owned.signal, priority);
-        if (failure) {
-          unsettled = freezeArray(failed);
-          throw failure;
-        }
+        const mentions = page
+          .filter(
+            (event) => mentionKinds.includes(event.kind) && admitted(event),
+          )
+          .sort(newestFirst);
+        arrivals = {
+          targets: new Set(mentions.map((event) => event.id)),
+          updates: new Map(),
+        };
+        const settled: RelayEvent[][] = [];
+        let failure = await settle(
+          mentions,
+          settled,
+          owned.signal,
+          priority,
+        ).catch((error: unknown) => error);
         if (closed || generation !== epoch) return;
-        publish({
-          status: "ready",
-          incomplete: [],
-          error: undefined,
-          transient: undefined,
-        });
+        // Together, so Activity changes once. Oldest first: unread evidence
+        // makes room for a group by dropping others, so the newest go in last.
+        for (const group of settled.reverse())
+          try {
+            const late = arrived(group.map((event) => event.id));
+            const events = [...group, ...late].map(
+              (event) => [event.id, event] as const,
+            );
+            admit([...new Map(events).values()], owned.signal);
+          } catch (error) {
+            failure ??= error;
+          }
+        if (failure) throw failure;
+        if (closed || generation !== epoch) return;
+        publish({ status: "ready", error: undefined, transient: undefined });
       } catch (error) {
         if (closed || generation !== epoch || owned.signal.aborted) return;
         publish({
           status: "error",
-          ...(unsettled && { incomplete: unsettled }),
           error:
             error instanceof Error
               ? error.message
@@ -296,10 +331,7 @@ export function createInboxFeed({
         });
       }
     })().finally(() => {
-      if (controller === owned) {
-        controller = undefined;
-        work = undefined;
-      }
+      if (controller === owned) retire();
     });
     if (generation === epoch && controller === owned)
       publish({
@@ -311,22 +343,19 @@ export function createInboxFeed({
       });
     return work;
   }
-  function clear(incomplete: readonly string[] = []) {
-    reactions.clear();
-    epoch++;
-    controller?.abort();
+  function retire() {
     controller = undefined;
     work = undefined;
-    // Previously demanded data recovers explicitly or through reconnect.
-    publish({
-      status: "idle",
-      incomplete,
-      error: undefined,
-      transient: undefined,
-    });
+    arrivals = undefined;
   }
-  const retainedIncomplete = () =>
-    freezeArray(snapshot.incomplete.filter((id) => retainedEvent(id)));
+  /** Ends the running refresh. Previously demanded data recovers explicitly or
+   * through reconnect. */
+  function reset() {
+    epoch++;
+    controller?.abort();
+    retire();
+    publish({ status: "idle", error: undefined, transient: undefined });
+  }
   return Object.freeze({
     reactions,
     snapshot: () => snapshot,
@@ -346,37 +375,38 @@ export function createInboxFeed({
       // retries refusals too.
       if (requested && snapshot.status === "error") void refresh("background");
     },
+    /** Live events, whether or not the session could admit them. */
+    receive(events: readonly RelayEvent[]) {
+      if (!arrivals) return;
+      for (const event of events)
+        if (
+          updateKinds.includes(event.kind) &&
+          names(event, arrivals.targets)
+        ) {
+          arrivals.updates.set(event.id, event);
+          if (event.kind === 40003) arrivals.targets.add(event.id);
+        }
+    },
     stale() {
       reactions.stale();
-      epoch++;
-      controller?.abort();
-      controller = undefined;
-      work = undefined;
-      publish({
-        status: "idle",
-        incomplete: retainedIncomplete(),
-        error: undefined,
-        transient: undefined,
-      });
+      reset();
     },
     reconnect() {
       reactions.reconnect();
       if (requested) void refresh();
     },
-    clear: () => clear(),
-    purge: () => clear(retainedIncomplete()),
+    clear() {
+      reactions.clear();
+      reset();
+    },
     dispose() {
       reactions.dispose();
       closed = true;
       epoch++;
       controller?.abort();
-      controller = undefined;
-      work = undefined;
+      retire();
       // Retained capabilities expose no retired content; do not notify dead consumers.
-      snapshot = Object.freeze({
-        status: "idle",
-        incomplete: [],
-      });
+      snapshot = Object.freeze({ status: "idle" });
       listeners.clear();
     },
   });

@@ -1,5 +1,6 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "./events";
+import { RelayReadTooLarge } from "./errors";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession, UNREAD_BACKSTOP_INTERVAL } from "./session";
 import {
@@ -1638,6 +1639,22 @@ function serveWindow(
   });
 }
 
+/** Many messages at once; only their number, times and channel matter. */
+function flood(
+  h: ReturnType<typeof setup>,
+  channel: string,
+  count: number,
+  at: (index: number) => number,
+) {
+  const event = message(h.peer, channel, "flood", 1);
+  const tag = Math.floor(Math.random() * 2 ** 40).toString(16);
+  return Array.from({ length: count }, (_, i) => ({
+    ...event,
+    id: `${tag.padStart(56, "0")}${i.toString(16).padStart(8, "0")}`,
+    created_at: at(i),
+  }));
+}
+
 it.each([
   "nothing else changes",
   "the busy channel is left",
@@ -1647,9 +1664,7 @@ it.each([
   async (change) => {
     const h = setup(2);
     const t = nowSeconds();
-    const busy = Array.from({ length: 500 }, (_, i) =>
-      message(h.peer, "other", `busy ${i}`, t - 2000 - i * 10),
-    );
+    const busy = flood(h, "other", 500, (i) => t - 2000 - i * 10);
     const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
     let rows: readonly RelayEvent[] = [...busy, quiet];
     serveWindow(h, () => rows);
@@ -1690,13 +1705,7 @@ it("a burst that fills a bounded read does not hide a quiet channel's new messag
   await discovered(h);
   await h.session.unread.ensure();
   const quiet = message(h.peer, "room-1", "new", t - 2000);
-  rows = [
-    ...rows,
-    quiet,
-    ...Array.from({ length: 500 }, (_, i) =>
-      message(h.peer, "other", `burst ${i}`, t - 50 - i),
-    ),
-  ];
+  rows = [...rows, quiet, ...flood(h, "other", 500, (i) => t - 50 - i)];
   h.reconnect();
   await vi.waitFor(() =>
     expect(
@@ -1708,6 +1717,164 @@ it("a burst that fills a bounded read does not hide a quiet channel's new messag
     { since: t - 5000 - 960 },
     { since: t - 5000 - 960, until: t - 50 - 499 },
   ]);
+});
+
+/** Repairs until each has had `count` turns, and returns the reads they made. */
+async function repairAgain(h: ReturnType<typeof setup>, count = 1) {
+  const before = evidenceReads(h).length;
+  for (let i = 0; i < count; i++) {
+    const turn = evidenceReads(h).length;
+    h.reconnect();
+    await vi.waitFor(() =>
+      expect(evidenceReads(h).length).toBeGreaterThan(turn),
+    );
+    await h.session.unread.ensure();
+  }
+  return evidenceReads(h).slice(before);
+}
+const listed = (h: ReturnType<typeof setup>, channel = "room-1") => {
+  const list = h.session.unread.messages?.(channel);
+  return {
+    ids: list?.items?.map(({ id }) => id) ?? [],
+    incomplete: list?.incomplete === true,
+  };
+};
+
+it("a gap longer than a page closes over later repairs, through a second burst", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const oldest = message(h.peer, "room-1", "oldest", t - 90_000);
+  const middle = message(h.peer, "room-1", "middle", t - 5000);
+  let rows: readonly RelayEvent[] = [
+    ...flood(h, "other", 1400, (i) => t - 10_000 - i * 10),
+    oldest,
+  ];
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h);
+  expect(listed(h)).toEqual({ ids: [], incomplete: true });
+  // Dense enough that every later repair's overlap alone fills its limit.
+  rows = [...rows, middle, ...flood(h, "other", 900, (i) => t - 50 - i)];
+  await repairAgain(h);
+  expect(listed(h)).toEqual({ ids: [middle.id], incomplete: true });
+  await repairAgain(h, 4);
+  expect(listed(h)).toEqual({ ids: [middle.id, oldest.id], incomplete: false });
+  // A late message in that overlap is still found, and no gap is read again.
+  const late = message(h.peer, "room-1", "late", t - 940);
+  rows = [...rows, late];
+  const reads = await repairAgain(h);
+  expect(listed(h).ids).toEqual([late.id, middle.id, oldest.id]);
+  expect(reads.every((read) => read?.since === t - 50 - 960)).toBe(true);
+});
+
+it("a failed gap read keeps the newest messages current and is tried again", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  serveWindow(h, () => [
+    ...flood(h, "other", 500, (i) => t - 2000 - i * 10),
+    quiet,
+  ]);
+  const answer = h.query.getMockImplementation();
+  assert(answer);
+  let fail = true;
+  h.query.mockImplementation(async (filters, signal) => {
+    if (fail && filters[0]?.until !== undefined) throw new Error("timeout");
+    return answer(filters, signal);
+  });
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h);
+  expect(h.snapshot()).toMatchObject({ freshness: "observed" });
+  expect(h.snapshot().error).toBeUndefined();
+  expect(listed(h)).toEqual({ ids: [], incomplete: true });
+  fail = false;
+  await repairAgain(h);
+  expect(listed(h)).toEqual({ ids: [quiet.id], incomplete: false });
+});
+
+it("a channel that fills a page within one second is not read again, and others pass it", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  const rows = [
+    ...flood(h, "other", 20, (i) => t - 2000 - i),
+    ...flood(h, "other", 600, () => t - 5000),
+    quiet,
+  ];
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h, 2);
+  expect(listed(h)).toEqual({ ids: [quiet.id], incomplete: false });
+  expect(listed(h, "other").incomplete).toBe(true);
+  expect(await repairAgain(h)).toMatchObject([{ since: t - 2000 - 960 }]);
+});
+
+it("a gap page too large for its limit shrinks only that read", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  const rows = [
+    ...flood(h, "other", 20, (i) => t - 2000 - i),
+    ...flood(h, "other", 600, () => t - 5000),
+    quiet,
+  ];
+  serveWindow(h, () => rows);
+  const answer = h.query.getMockImplementation();
+  assert(answer);
+  h.query.mockImplementation(async (filters, signal) => {
+    const [filter] = filters;
+    if (filter?.until !== undefined && (filter.limit ?? 0) > 125)
+      throw new RelayReadTooLarge();
+    return answer(filters, signal);
+  });
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h, 2);
+  expect(listed(h)).toEqual({ ids: [quiet.id], incomplete: false });
+  expect(await repairAgain(h)).toMatchObject([
+    { since: t - 2000 - 960, limit: 500 },
+  ]);
+});
+
+it("a gap page that ends on the gap's first second does not strand the rest of it", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const start = t - 20_000 - 960;
+  let rows: readonly RelayEvent[] = [
+    message(h.peer, "other", "first", t - 20_000),
+  ];
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  // The page holds the head's last row, 498 more, and one of the last two.
+  const last = message(h.peer, "room-1", "last", start);
+  rows = [
+    ...flood(h, "other", 500, (i) => t - 50 - i * 10),
+    ...flood(h, "other", 498, (i) => t - 6000 - i * 10),
+    { ...message(h.peer, "other", "tie", start), id: "0".repeat(64) },
+    last,
+  ];
+  await repairAgain(h, 2);
+  expect(listed(h)).toEqual({ ids: [last.id], incomplete: false });
+});
+
+it("history that capacity dropped is not read again", async () => {
+  const h = setup();
+  const t = nowSeconds();
+  const rows = flood(h, "other", 600, (i) => t - 2000 - i * 10);
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  h.receive(
+    Array.from({ length: 19 }, (_, i) =>
+      message(h.peer, "other", "x".repeat(450_000), t - 1000 + i),
+    ),
+  );
+  expect(await repairAgain(h)).toMatchObject([{ since: t - 2000 - 960 }]);
+  expect(listed(h, "other").incomplete).toBe(true);
 });
 
 it("gaining or losing a channel reads only the new one in full, and batches keep their own bounds", async () => {

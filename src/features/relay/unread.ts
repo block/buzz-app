@@ -824,8 +824,12 @@ export function createUnread({
   let repairs = 0;
   /** Channels a repair read only in part because its batch filled the limit:
    * rows from `cut`, the oldest message returned, back to `since` (or the
-   * channel's start) may be missing. Later repairs page back through them. */
-  const capped = new Map<string, { cut: number; since?: number }>();
+   * channel's start) may be missing. Later repairs page back through them,
+   * unless the channel is `stuck`: it alone fills a page within one second. */
+  const capped = new Map<
+    string,
+    { cut: number; since?: number; stuck?: true }
+  >();
   /** Channels that lost rows to capacity since evidence was last emptied. */
   const narrowed = new Set<string>();
   const handles = new Set<() => void>();
@@ -3984,7 +3988,9 @@ export function createUnread({
           )
             throw readError;
           limit = Math.floor(limit / 2);
-          for (const id of batch) repairLimits.set(id, limit);
+          // Older pages must not shrink the next read of the newest messages.
+          if (bounds.until === undefined)
+            for (const id of batch) repairLimits.set(id, limit);
         }
       }
     };
@@ -4040,10 +4046,28 @@ export function createUnread({
           const asked = Math.floor(Date.now() / 1000);
           const since =
             mark === undefined ? undefined : Math.max(0, mark - REPAIR_OVERLAP);
-          const { result, limit, cut } = await readBatch(
+          let { result, limit, cut } = await readBatch(
             batch,
             since === undefined ? {} : { since },
           );
+          // Reaching back to the mark leaves no new gap, only the rest of the
+          // overlap, where a late event can be. Reduced limits do not page.
+          while (
+            mark !== undefined &&
+            cut !== undefined &&
+            cut <= mark &&
+            limit === REPAIR_LIMIT &&
+            current()
+          ) {
+            const page = await readBatch(batch, {
+              since: since ?? 0,
+              until: cut,
+            });
+            result = [...result, ...page.result];
+            limit = page.limit;
+            if (page.cut === cut) break;
+            cut = page.cut;
+          }
           // An overflow, refresh or cache clear while this read was out
           // discarded what the mark stands for: an overflow waits for refresh,
           // a refresh or cache clear reads again.
@@ -4088,27 +4112,36 @@ export function createUnread({
         const gaps = (resuming ? ids : [])
           .flatMap((id) => {
             const gap = capped.get(id);
-            if (!gap || !repaired.has(id)) return [];
+            if (!gap || gap.stuck || !repaired.has(id)) return [];
             if (gap.since === undefined && narrowed.has(id)) return [];
-            const from = Math.max(gap.since ?? 0, readThrough(id, state));
-            return from < gap.cut ? [{ id, gap, from }] : [];
+            const from = Math.max(gap.since ?? 0, readThrough(id, state) + 1);
+            return from <= gap.cut ? [{ id, gap, from }] : [];
           })
           .sort((a, b) => b.gap.cut - a.gap.cut);
         for (let offset = 0; offset < gaps.length; offset += 128) {
           const batch = gaps.slice(offset, offset + 128);
           const since = Math.min(...batch.map(({ from }) => from));
-          const { result, cut } = await readBatch(
+          // It includes its second, which may hold more cut-off rows.
+          const until = batch[0]?.gap.cut ?? 0;
+          // The newest messages are in: a failed page waits for the next repair.
+          const page = await readBatch(
             batch.map(({ id }) => id),
-            // `until` includes its second, which may hold more cut-off rows.
-            { since, until: batch[0]?.gap.cut ?? 0 },
-          );
+            { since, until },
+          ).catch(() => undefined);
           if (!current()) return;
-          // A read that filled its limit may have left out more of its last second.
-          const covered = cut === undefined ? since : cut + 1;
+          if (!page) continue;
+          const { result, cut } = page;
+          // The newest second that may still hold missing rows.
+          const missing = cut ?? since - 1;
+          const filling = new Set(cut === until ? result.map(channelOf) : []);
           for (const { id, gap } of batch)
-            if (covered <= (gap.since ?? 0)) capped.delete(id);
+            if (missing < (gap.since ?? 0)) capped.delete(id);
             else
-              capped.set(id, { ...gap, cut: Math.min(gap.cut, cut ?? since) });
+              capped.set(id, {
+                ...gap,
+                cut: Math.min(gap.cut, missing),
+                ...(filling.has(id) ? { stuck: true } : {}),
+              });
           if (!accept(result, unedited) || !current()) return;
         }
         freshness = "observed";

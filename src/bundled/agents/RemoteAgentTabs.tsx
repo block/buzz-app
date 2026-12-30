@@ -291,6 +291,16 @@ function Identity({
             placeholder="Server default"
             value={value}
             disabled={locked}
+            // Typing a custom value, then back to the list once done: the
+            // list shows a typed value it lacks, and an empty one as default.
+            autoFocus={typing.has(name)}
+            onBlur={() =>
+              setTyping((prior) => {
+                const next = new Set(prior);
+                next.delete(name);
+                return next;
+              })
+            }
             onChange={(event) => change(name, event.target.value)}
           />
         }

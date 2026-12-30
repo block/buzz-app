@@ -518,9 +518,12 @@ it("types a thinking level the model doesn't list, and keeps it on Save", async 
   await screen.findByText(/models its server last reported/);
   await user.click(screen.getByRole("combobox", { name: "Thinking" }));
   await user.click(await screen.findByRole("option", { name: "Custom…" }));
-  const typed = screen.getByRole("textbox", { name: "Thinking" });
-  await user.clear(typed);
-  await user.type(typed, "max");
+  // Typed straight away, without clicking the box first.
+  expect(document.activeElement).toBe(
+    screen.getByRole("textbox", { name: "Thinking" }),
+  );
+  await user.keyboard("{Backspace>3/}max");
+  // Save right after typing: the box's blur and the submit land together.
   await user.click(screen.getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(service.save).toHaveBeenCalled());
   const [, change] = (service.save as ReturnType<typeof vi.fn>).mock
@@ -530,4 +533,66 @@ it("types a thinking level the model doesn't list, and keeps it on Save", async 
     model: "m1",
     effort: "max",
   });
+});
+
+it("goes back to the list once a typed value is done", async () => {
+  const user = userEvent.setup();
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => listed),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={synced({ provider: "p1", model: "m1", effort: "low" })}
+      type={goose}
+    />,
+  );
+  await screen.findByText(/models its server last reported/);
+  const pick = async () => {
+    await user.click(screen.getByRole("combobox", { name: "Thinking" }));
+    await user.click(await screen.findByRole("option", { name: "Custom…" }));
+  };
+  await pick();
+  await user.keyboard("{Backspace>3/}max");
+  await user.tab();
+  expect(
+    screen.getByRole("combobox", { name: "Thinking" }).textContent,
+  ).toContain("max");
+  await pick();
+  await user.keyboard("{Backspace>3/}");
+  await user.tab();
+  expect(
+    screen.getByRole("combobox", { name: "Thinking" }).textContent,
+  ).toContain("Server default");
+});
+
+it("clears the thinking level when the model changes", async () => {
+  const user = userEvent.setup();
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => ({
+      ...listed,
+      models: [
+        ...listed.models,
+        { id: "m3", label: "Model three", provider: "p1" },
+      ],
+    })),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={synced({ provider: "p1", model: "m1", effort: "high" })}
+      type={goose}
+    />,
+  );
+  await screen.findByText(/models its server last reported/);
+  await user.click(screen.getByRole("combobox", { name: "Model" }));
+  await user.click(await screen.findByRole("option", { name: /Model three/ }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(service.save).toHaveBeenCalled());
+  const [, change] = (service.save as ReturnType<typeof vi.fn>).mock
+    .calls[0] as [string, { config: Record<string, unknown> }];
+  expect(change.config).toMatchObject({ provider: "p1", model: "m3" });
+  expect(change.config.effort).toBeUndefined();
 });

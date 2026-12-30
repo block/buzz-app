@@ -4392,6 +4392,38 @@ it("Back to an inline thread waits for its first read to reach a place the remem
   });
 });
 
+it.each([
+  ["", row.id],
+  [" opened from a link", "e".repeat(64)],
+])(
+  "a returning thread%s moved before its first read ends is put back at its place in the tab",
+  async (_, messageId) => {
+    const { places, visit } = visitPlaces();
+    const place = { ...threadReply("f", row.id), createdAt: 1 };
+    const { id, createdAt } = place;
+    places.set("thread-visit:inline-thread", {
+      anchor: { id, top: -100, ancestors: [], createdAt },
+    });
+    layOutRows([row.id, id]);
+    const h = messagesHarness();
+    const move = movable(h);
+    Object.assign(h.props, { messageId, opening: visit("thread-visit", true) });
+    Object.assign(h.snapshot, { status: "loading", root: undefined });
+    h.render();
+    // The tab opens at the root, which a linked thread's view has yet to load.
+    Object.assign(h.props, { messageId: row.id, navigation: visit("moved") });
+    await act(async () => move());
+    expect(h.views).toHaveLength(messageId === row.id ? 1 : 2);
+    expect(h.views.at(-1)?.refresh).toHaveBeenCalledExactlyOnceWith(undefined, {
+      id,
+      createdAt,
+    });
+    Object.assign(h.snapshot, { status: "ready", root: row, replies: [place] });
+    h.render();
+    expect(h.element.scrollTop).toBe(2100);
+  },
+);
+
 it("Back to a place at a root still held reveals its linked reply", async () => {
   const { places, linked } = visitPlaces();
   const reply = threadReply("d", row.id);

@@ -345,6 +345,13 @@ it("keeps larger pages within the page limit", async () => {
   before = h.requests.length;
   await h.view.refresh();
   expect(h.requests.slice(before + 1)).toHaveLength(50);
+  // So does a refresh back to a reply it never finds.
+  before = h.requests.length;
+  await h.view.refresh(undefined, { id: "f".repeat(64), createdAt: 0 });
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    10,
+    ...limits,
+  ]);
 });
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);

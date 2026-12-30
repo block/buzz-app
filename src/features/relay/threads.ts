@@ -1249,7 +1249,7 @@ export function createThreadView({
     if (established) dropped = false;
     const active = () =>
       !disposed && !owned.signal.aborted && controller === owned;
-    const targetPages = replace ? Math.max(1, pages) : 1;
+    const targetPages = replace ? Math.max(1, pages) : pages + 1;
     let nextCursor = replace ? undefined : cursor;
     let nextPages = replace ? 0 : pages;
     let span = 1;
@@ -1579,14 +1579,14 @@ export function createThreadView({
       let more = false;
       // Where the loop passed the range the reader had, so a fill that never
       // reaches a pre-refresh reply can settle back on it.
-      let range: { cursor: ThreadCursor | undefined } | undefined;
+      let range:
+        | { cursor: ThreadCursor | undefined; pages: number }
+        | undefined;
       let oldest = Infinity;
-      for (
-        let page = 0;
-        page < targetPages ||
-        (!reached && page < MAX_PAGES) ||
-        (through !== undefined && oldest > through() && nextPages < MAX_PAGES);
-        page++
+      while (
+        nextPages < targetPages ||
+        (nextPages < MAX_PAGES &&
+          (!reached || (through !== undefined && oldest > through())))
       ) {
         const read = firstWindow ?? windowRead();
         firstWindow = undefined;
@@ -1619,7 +1619,8 @@ export function createThreadView({
         if (!retain(fetched, false)) return;
         // Only the signed bounds prove exhaustion, never a short page.
         more = next !== null;
-        if (nextPages === targetPages) range = { cursor: nextCursor };
+        if (nextPages >= targetPages)
+          range ??= { cursor: nextCursor, pages: nextPages };
         // Each older page commits as it lands, so a later failure retries
         // from the next page rather than the first.
         if (!replace) {
@@ -1639,7 +1640,7 @@ export function createThreadView({
       const unreached = !reached && more;
       if (unreached && range) {
         nextCursor = range.cursor;
-        nextPages = targetPages;
+        nextPages = range.pages;
       }
       if (
         !retain(

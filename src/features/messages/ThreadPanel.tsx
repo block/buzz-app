@@ -363,9 +363,15 @@ type ThreadPlace = {
 const THREAD_PLACE = "thread";
 // A visit can hold an inline thread beside a routed one: each keeps its place.
 const INLINE_PLACE = "inline-thread";
-/** The reply a returning `visit` was left at, for its first read to reach. */
-function placeToRead(visit: PageNavigation | undefined, key: string) {
-  const place = visit?.traversal ? visit.position(key) : undefined;
+/** The reply a returning `visit`, or a thread moved here, was left at, for its
+ * first read to reach. */
+function placeToRead(
+  visit: PageNavigation | undefined,
+  key: string,
+  moved?: ThreadReading,
+) {
+  const place =
+    moved?.place ?? (visit?.traversal ? visit.position(key) : undefined);
   const anchor = (place as ThreadPlace | undefined)?.anchor;
   return anchor?.createdAt === undefined
     ? undefined
@@ -386,7 +392,7 @@ type ThreadReading = Readonly<{
 }>;
 type CaptureReading = () => Omit<ThreadReading, "routed"> | undefined;
 /** An open thread on its way to another host: its loaded view and, once it
- * was positioned, where it was read. */
+ * was positioned or while it returns to a place, where it was read. */
 export type ThreadHandover = Readonly<{
   messageId: string;
   reading: ThreadReading | undefined;
@@ -699,8 +705,12 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           ...(localOnly && { localOnly }),
         });
         prior?.view.dispose();
+        // A thread can move before its view knows the root to retarget to.
+        const reading = moved || arriving ? prior?.reading : undefined;
         const next = {
           view,
+          reading,
+          movedBy: reading && prior?.movedBy,
           messageId,
           navigation,
           revealSelected,
@@ -712,7 +722,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         setOpening(next);
         settle();
         if (!localOnly)
-          void view.refresh(undefined, placeToRead(navigation, THREAD_PLACE));
+          void view.refresh(
+            undefined,
+            placeToRead(navigation, THREAD_PLACE, reading),
+          );
       } catch (error) {
         // An existing thread stays usable; its notice owns the retry.
         if (prior) settle({ unavailable: false });
@@ -2499,10 +2512,16 @@ function ThreadMessages({
   }, [controller]);
   useLayoutEffect(() => {
     if (!captureReading) return;
-    captureReading.current = () =>
-      controller.positioned && unreadBoundary !== undefined
+    captureReading.current = () => {
+      // Until a returning thread is put back, its place is the one it left.
+      const place = controller.positioned
+        ? currentPlace()
+        : returning
+          ? placeToRestore()
+          : undefined;
+      return place && unreadBoundary !== undefined
         ? {
-            place: currentPlace(),
+            place,
             line: {
               id: unreadBoundary,
               ...(boundary.failed && { failed: true }),
@@ -2514,6 +2533,7 @@ function ThreadMessages({
             newMessageCount,
           }
         : undefined;
+    };
   });
   const withdrawn = useRef<() => void>(undefined);
   const visit = navigation ?? presented;

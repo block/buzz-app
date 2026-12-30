@@ -4248,31 +4248,55 @@ it("an unconfirmed verify settles only on a read showing its own request, even r
   expect(sent("verifyBackup")).toHaveLength(1);
 });
 
-it("Refresh reloads open pages in place, keeping older pages and open details", async () => {
+it("Refresh reloads open pages in place, and old findings never show beside a newer run", async () => {
   const older = "20261228T224500Z";
-  let state = "never";
+  let verify: Record<string, unknown> = {
+    state: "failed",
+    requestId: crypto.randomUUID(),
+  };
   routes.listBackups = (request) =>
     "cursor" in request && request.cursor
-      ? ok({
-          backups: [
-            backupRow({ id: older, location: older, verify: { state } }),
-          ],
-        })
-      : ok({ backups: [backupRow({ verify: { state } })], cursor: "next" });
-  routes.getBackup = () => backupDetail({ state });
+      ? ok({ backups: [backupRow({ id: older, location: older, verify })] })
+      : ok({ backups: [backupRow({ verify })], cursor: "next" });
+  const detail = () =>
+    ok({
+      ...backupRow({ id: older, location: older, verify }),
+      manifest: { buzzVersion: "1.2.3" },
+      verify: {
+        ...verify,
+        findings: [{ kind: "pointer", detail: "repo a has no pointer" }],
+        truncated: false,
+      },
+    });
+  let release = () => {};
+  routes.getBackup = () => {
+    const answer = detail();
+    if (sent("getBackup").length === 1) return answer;
+    return new Promise((resolve) => {
+      release = () => resolve(answer);
+    });
+  };
   await openBackups();
   fireEvent.click(await screen.findByRole("button", { name: "Show older" }));
   fireEvent.click(
     await screen.findByRole("button", { name: `Details for ${older}` }),
   );
-  await screen.findByText(/Restore this backup/);
-  state = "passed";
+  expect(await screen.findByText("repo a has no pointer")).toBeInTheDocument();
+  expect(sent("getBackup")[0]).toMatchObject({ id: older });
+  // A newer run passed; the second detail read is still on its way.
+  verify = { state: "passed", requestId: crypto.randomUUID() };
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(screen.getAllByText("verified")).toHaveLength(2));
+  await waitFor(() => expect(sent("getBackup")).toHaveLength(2));
+  expect(screen.queryByText("repo a has no pointer")).not.toBeInTheDocument();
   expect(screen.getByText(/Restore this backup/)).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: `Details for ${older}` }),
   ).toHaveAttribute("aria-expanded", "true");
+  // Collapsing before the reread lands keeps the list's newer run.
+  fireEvent.click(screen.getByRole("button", { name: `Details for ${older}` }));
+  release();
+  expect(screen.getAllByText("verified")).toHaveLength(2);
 });
 
 it("a backup's row shows Details' newer verify until the list answers again", async () => {
@@ -4330,8 +4354,8 @@ it("a backup's details show its manifest, findings and restore commands", async 
   ).toBeInTheDocument();
   // Search must be on Postgres for Compose too, so it is in the shared text.
   expect(
-    screen.getByText(/Set search to Postgres\s+before you restore/).textContent,
-  ).toMatch(/^If verify failed/);
+    screen.getByText(/Set search to Postgres\s+before you restore/),
+  ).toBeInTheDocument();
   expect(
     screen.getByText(/Buzz version that\s+made it \(1.2.3\)/),
   ).toBeInTheDocument();

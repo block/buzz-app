@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -212,8 +212,8 @@ function notAvailable(failure: StaffFailure) {
 }
 
 /**
- * The last verify's answer. One the relay did not confirm, or one still
- * running, stays held with Send again and Discard.
+ * The last verify's answer. One the relay did not confirm stays held with
+ * Send again and Discard.
  */
 function LastVerify({ write }: { write: VerifyWrite }) {
   const { held, busy, frozen } = write;
@@ -355,7 +355,8 @@ function Backup({
           <Details
             backup={b}
             listed={listed}
-            onVerify={(verify) => setRead({ verify, listed })}
+            listedVerify={listedBackup.verify}
+            onVerify={(verify, at) => setRead({ verify, listed: at })}
           />
         )}
       </SettingsGroup>
@@ -367,25 +368,52 @@ function Backup({
 function Details({
   backup,
   listed,
+  listedVerify,
   onVerify,
 }: {
   backup: BackupDto;
   listed: number;
-  onVerify: (verify: BackupDto["verify"]) => void;
+  /** The list's own verify, without Details' newer one. */
+  listedVerify: BackupDto["verify"];
+  /** `at` is the list answer the read started after. */
+  onVerify: (verify: BackupDto["verify"], at: number) => void;
 }) {
   const { context } = useSession();
   const [detail, reload] = useRead({ route: "getBackup", id: backup.id }, [
     context,
     backup.id,
   ]);
-  // Reread after each list answer; the reload drops any older read in flight.
-  useReloadOn(listed, reload);
+  const started = useRef(listed);
+  const [answer, setAnswer] = useState<{
+    verify: BackupDto["verify"];
+    at: number;
+  } | null>(null);
   const verify = detail.state === "ok" ? detail.value.verify : null;
   const report = useRef(onVerify);
   report.current = onVerify;
   useEffect(() => {
-    if (verify) report.current(verify);
+    if (!verify) return;
+    setAnswer({ verify, at: started.current });
+    report.current(verify, started.current);
   }, [verify]);
+  // After the tagging effect above, so an old answer landing in the same
+  // commit as a new list answer keeps the old tag.
+  // Reread after each list answer; the reload drops any older read in flight,
+  // so the answer that lands is the one started after `started`.
+  const rereadAfter = useCallback(() => {
+    started.current = listed;
+    reload();
+  }, [listed, reload]);
+  useReloadOn(listed, rereadAfter);
+  // Findings from before the list's latest answer show only while the list
+  // still shows that same run.
+  // A detail answer not yet tagged started after the latest `started`.
+  const at = answer?.verify === verify ? answer.at : started.current;
+  const current =
+    verify !== null &&
+    (at === listed ||
+      (verify.requestId === listedVerify.requestId &&
+        verify.state === listedVerify.state));
   return (
     <div className="flex flex-col gap-4 py-3">
       <Loaded read={detail} onRetry={reload}>
@@ -414,7 +442,7 @@ function Details({
                   ))}
                 </div>
               )}
-            {verify.findings.length > 0 && (
+            {current && verify.findings.length > 0 && (
               <div className="flex flex-col gap-1">
                 <p className="text-body-sm font-medium">Verify findings</p>
                 <ul className="flex flex-col gap-1">

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -170,7 +176,8 @@ function Page({
   const creatable =
     list.state === "ok" ||
     (list.state === "failed" && !unsupported(list.failure));
-  useEffect(() => onCreatable?.(creatable), [onCreatable, creatable]);
+  // Before paint, so the commands appear with the list, not a frame after.
+  useLayoutEffect(() => onCreatable?.(creatable), [onCreatable, creatable]);
   const [older, setOlder] = useState(false);
   const refused = list.state === "failed" && notAvailable(list.failure);
   if (refused)

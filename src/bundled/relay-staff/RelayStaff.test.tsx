@@ -4163,8 +4163,14 @@ it("Backups hides the create commands on a relay without backup routes, even on 
   await waitFor(() => expect(sent("listBackups")).toHaveLength(2));
   expect(screen.queryByText("Create a backup")).not.toBeInTheDocument();
   release();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-busy",
+      "true",
+    ),
+  );
   expect(
-    await screen.findByText("This relay doesn't support backups yet."),
+    screen.getByText("This relay doesn't support backups yet."),
   ).toBeInTheDocument();
   expect(screen.queryByText("Create a backup")).not.toBeInTheDocument();
 });

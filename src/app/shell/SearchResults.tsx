@@ -118,6 +118,7 @@ import {
   type SearchSort,
   useSearchMessages,
 } from "./useSearchMessages";
+import { useTypedOver } from "./search-order";
 import {
   channelChip,
   dateChip,
@@ -737,13 +738,7 @@ export function SearchResults({
   const [savedSort] = useState<SearchSort>(messageSortPreference);
   const place = views?.place;
   const [chosenSort, setChosenSort] = useState(place?.sort);
-  // Text typed over a reopened search is a new one, by relevance.
-  const [kept, setKept] = useState(place && { query, sort: place.sort });
-  if (kept && kept.query !== query) {
-    setKept(undefined);
-    if (chosenSort === kept.sort && !query.startsWith(kept.query))
-      setChosenSort(undefined);
-  }
+  useTypedOver(!!place, query, () => setChosenSort(undefined));
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
   const sort = chosenSort ?? (effectiveChannelId ? savedSort : "relevance");

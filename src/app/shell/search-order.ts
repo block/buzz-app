@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { SearchGroup } from "./SearchChoices";
 
 /** The groups of a search, by label, and their rows, by key, in the order
@@ -40,20 +41,25 @@ export function keepOrder(
   );
 }
 
-/** The order to keep for `groups` as shown. Rows of `kept` still on their way
- * keep their places in it, in case search closes before they arrive. */
+/** The order to keep for `groups` as shown. */
 export function orderOf(
   groups: readonly SearchGroup[],
-  kept: Partial<SearchOrder> = {},
   isAction: (key: string) => boolean = () => false,
 ): SearchOrder {
   const shown = groups.filter((group) => group.destinations.length);
-  const labels = shown.map(({ label }) => label);
-  const rows = shown
-    .flatMap(({ destinations }) => destinations.map(({ key }) => key))
-    .filter((key) => !isAction(key));
   return {
-    labels: [...new Set([...(kept.labels ?? []), ...labels])],
-    rows: [...new Set([...(kept.rows ?? []), ...rows])],
+    labels: shown.map(({ label }) => label),
+    rows: shown
+      .flatMap(({ destinations }) => destinations.map(({ key }) => key))
+      .filter((key) => !isAction(key)),
   };
+}
+
+/** Calls `reset` when text is typed over the text a kept search reopened
+ * with, which starts a new search. Adding to that text goes on with it. */
+export function useTypedOver(kept: boolean, query: string, reset: () => void) {
+  const [reopened, setReopened] = useState(kept ? query : undefined);
+  if (reopened === undefined || reopened === query) return;
+  setReopened(undefined);
+  if (!query.startsWith(reopened)) reset();
 }

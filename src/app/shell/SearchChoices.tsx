@@ -33,7 +33,12 @@ import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import { channelIconClass } from "../../shared/inline-reference";
 import { PageIcon } from "./PageIcon";
-import { keepOrder, orderOf, type SearchOrder } from "./search-order";
+import {
+  keepOrder,
+  orderOf,
+  useTypedOver,
+  type SearchOrder,
+} from "./search-order";
 import type { DeviceMerge } from "../../features/search/device-merge";
 import type { FoundMessages, SearchSort } from "./useSearchMessages";
 import "./SearchChoices.css";
@@ -408,6 +413,7 @@ export function SearchChoices({
   const arriving = !!peek?.busy || !!peek?.late;
   // Peek: Top results, or one group whole.
   const [peekScope, setPeekScope] = useState(place?.scope);
+  useTypedOver(!!place, query, () => setPeekScope(undefined));
   // Once the person moves, the groups shown keep their places for this text,
   // and groups that arrive later go after them. A search reopened where it
   // was left keeps its rows' places too.
@@ -415,15 +421,9 @@ export function SearchChoices({
     query: string;
     labels: string[];
     rows?: string[];
-    scope?: string | undefined;
-  }>(place?.order && { query, scope: place.scope, ...place.order });
-  if (frozen.current && frozen.current.query !== query) {
-    // Text typed over the kept text is a new search, in Top results.
-    const { query: before, scope: kept } = frozen.current;
-    if (kept && kept === peekScope && !query.startsWith(before))
-      setPeekScope(undefined);
+  }>(place?.order && { query, ...place.order });
+  if (frozen.current && frozen.current.query !== query)
     frozen.current = undefined;
-  }
   const [sortedBy, setSortedBy] = useState(sort);
   if (sortedBy !== sort) {
     setSortedBy(sort);
@@ -598,17 +598,13 @@ export function SearchChoices({
   }, [moved, query, lead]);
   // A highlight is kept only while its row is in view: one scrolled away
   // would reopen with Enter choosing a row nobody can see.
-  // One still to arrive is kept too, for closing again before it does.
-  const { awaiting } = highlight;
   useEffect(() => {
-    if (place && !awaiting) place.key = selected;
-  }, [place, selected, awaiting]);
+    if (place) place.key = selected;
+  }, [place, selected]);
   useEffect(() => {
     if (!place) return;
     place.scope = needle ? peekScope : undefined;
-    place.order = needle
-      ? orderOf(merged, frozen.current, isAction)
-      : undefined;
+    place.order = needle ? orderOf(merged, isAction) : undefined;
   });
   const rowBox = (key: string) =>
     document.getElementById(highlight.rowId(key))?.getBoundingClientRect();

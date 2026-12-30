@@ -692,8 +692,8 @@ A writer:
 - MUST take `g` tags only from chips, never from `@handle` text;
 - MUST, just before sending, read each chosen group's current relay-signed
   metadata and members with a strong read (the members' list from the
-  group's membership authority where its metadata names one, else from the
-  relay), and refuse the message, keeping
+  group's membership authority where its metadata names one, or the list that
+  handed the group to it until it publishes its own, else from the relay), and refuse the message, keeping
   the draft, when that read fails or finds either missing, when the group is
   no longer mentionable or has another handle, or when another mentionable
   group the read finds shares its handle;

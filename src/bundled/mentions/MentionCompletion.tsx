@@ -489,9 +489,15 @@ export function MentionCompletion({
       (team) => team.name,
       query.query,
     ).map((row) => ("team" in row ? row.team.id : row.choice.recipient.pubkey));
+    // The first `@` is what loads the groups, so until they arrive their rows
+    // are kept free: shown rows never move, and people alone can fill the cap.
+    const room =
+      groupsLoading && !groupRows.length
+        ? Math.max(ids.length, MENTION_ROWS - GROUP_ROWS)
+        : MENTION_ROWS;
     const next = [...ids, ...ranked.filter((id) => !known.has(id))].slice(
       0,
-      MENTION_ROWS,
+      room,
     );
     shown.current = { session, key, ids: next };
     const byId = new Map(available.map((item) => [item.id, item]));

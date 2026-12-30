@@ -2974,13 +2974,18 @@ function Composer({
     const [row] = foldMessages(channelId, "", [item.message], {
       includeReplies: true,
     });
-    const text = row
-      ? messageEditText(
-          withGroupHandles(row, session),
-          session.profiles.snapshot(),
-          session.agentLibrary.snapshot().identities,
-        )
-      : item.message.content;
+    // Until every group it names has its handle, a name in it could be a
+    // group's or a person's, so it opens as written: a scheduled edit keeps
+    // its tags either way.
+    const named = row && withGroupHandles(row, session);
+    const text =
+      named && !named.mentionGroups?.some((id) => !named.groupHandles?.has(id))
+        ? messageEditText(
+            named,
+            session.profiles.snapshot(),
+            session.agentLibrary.snapshot().identities,
+          )
+        : item.message.content;
     // Its uploads show as chips, as they did before it was scheduled, when
     // the text ends with exactly the links attachmentMessage appended for
     // them; the rest of the text stays as written. Otherwise it is edited

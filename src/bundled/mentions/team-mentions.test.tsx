@@ -2167,6 +2167,44 @@ it("leaves room for people on a bare @ however many groups there are", async () 
   ).toBeGreaterThan(20);
 });
 
+it.each(["ready", "error"])(
+  "keeps rows free for groups the first @ is still loading, and gives them up when it is %s",
+  async (status) => {
+    const h = fixture({ count: 60 });
+    let snapshot: { status: string; groups: ReturnType<typeof crews> } = {
+      status: "loading",
+      groups: [],
+    };
+    const listeners = new Set<() => void>();
+    Object.assign(h.session, {
+      groupMentions: {
+        available: true,
+        snapshot: () => snapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        ensure: async () => {},
+      },
+    });
+    const view = inline(h.session);
+    await waitFor(() =>
+      expect(view.result()?.items).toHaveLength(MENTION_ROWS - 20),
+    );
+    const before = view.result()?.items.map(({ id }) => id);
+    act(() => {
+      snapshot = { status, groups: status === "ready" ? crews(60) : [] };
+      for (const listener of listeners) listener();
+    });
+    await waitFor(() =>
+      expect(view.result()?.items).toHaveLength(MENTION_ROWS),
+    );
+    const items = view.result()?.items ?? [];
+    expect(items.slice(0, before?.length).map(({ id }) => id)).toEqual(before);
+    expect(items.filter(isGroup)).toHaveLength(status === "ready" ? 20 : 0);
+  },
+);
+
 it("ranks a group found by its name by that name, so people don't push it out", async () => {
   const h = fixture({ count: MENTION_ROWS + 5 });
   withDirectory(h, [

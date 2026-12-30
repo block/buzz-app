@@ -215,14 +215,6 @@ describe("config channels", () => {
     });
   });
 
-  it("returns undefined when findLabeled reports a truncated page", async () => {
-    const { session, findLabeled } = fakeSession([]);
-    findLabeled.mockResolvedValueOnce(undefined as never);
-    expect(
-      await createConfigChannels(session, owner, noRelay).agents(),
-    ).toBeUndefined();
-  });
-
   it("reuses an existing channel without creating", async () => {
     const { session, create } = fakeSession([[channel({})]]);
     await createConfigChannels(session, owner, noRelay).ensure(

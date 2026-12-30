@@ -389,18 +389,28 @@ export function PluginUpdates({
     review.token === reviewToken
       ? {
           origin: review.callerId,
-          validate: () =>
-            reviewLeaseRevision.current === installRequests.reviewRevision()
+          validate: () => {
+            // The render that handled the press predates anything it adopted.
+            const live = store?.getActiveReview();
+            const token =
+              live?.queueId === review.queueId && live.token === reviewToken
+                ? live.update.token
+                : undefined;
+            return reviewLeaseRevision.current ===
+              installRequests.reviewRevision()
               ? store?.capability.getSnapshot().status === "checking"
                 ? {
                     message:
                       "Checking for updates. Try again when the check finishes.",
                     transient: true as const,
                   }
-                : store?.isCurrentToken(reviewToken)
+                : token && store?.isCurrentToken(token)
                   ? undefined
                   : "The update candidate changed after it was checked. Check for updates again before reviewing it."
-              : "Another plugin review opened. Close it before confirming this update.",
+              : "Another plugin review opened. Close it before confirming this update.";
+          },
+          adopt: (release: { revision: string; publisher?: string | null }) =>
+            store?.adoptRelease(review.queueId, reviewToken, release) ?? false,
           confirmed: () => store?.beginOperation(review.queueId, reviewToken),
           settled: (
             outcome: "installed" | "updated" | "cancelled" | "unavailable",
@@ -662,10 +672,10 @@ export function PluginUpdates({
           updateId={action.id}
           updateAction={{
             source: action.source,
-            ...(action.candidate
+            ...(review?.update.candidate
               ? {
-                  candidateRevision: action.candidate.revision,
-                  candidatePublisher: action.candidate.publisher ?? null,
+                  candidateRevision: review.update.candidate.revision,
+                  candidatePublisher: review.update.candidate.publisher ?? null,
                 }
               : {}),
           }}

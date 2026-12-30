@@ -16,6 +16,7 @@ import { createRelaySession } from "../../features/relay/session";
 import {
   keypair,
   metadata,
+  ownedProfile,
   profile,
   signed,
 } from "../../features/relay/testing";
@@ -25,7 +26,7 @@ import { createNavigationController } from "../../features/navigation/controller
 import { createMemoryHistory } from "../../features/navigation/history";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { matchesEvent } from "../../features/relay/projection";
-import type { RelayEvent } from "../../features/relay/events";
+import { eventDto, type RelayEvent } from "../../features/relay/events";
 import { PublishRejected } from "../../features/relay/outbox";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import {
@@ -359,6 +360,7 @@ function fixture(
     owner.session.channels.list().channels.find((item) => item.id === source);
   return {
     session,
+    profiles,
     placement,
     failDetails(value: boolean) {
       failDetails = value;
@@ -1497,6 +1499,31 @@ it.each<[string, (stranger: string) => Partial<ChannelSummary>]>([
   );
   expect(screen.getByRole("button", { name: "Share access" })).toBeVisible();
   expect(document.querySelector("[data-solo-shared]")).toBeNull();
+});
+
+it("calls a chat private only when every agent in it answers to the viewer", async () => {
+  const t = fixture(true);
+  const [mine, theirs, other] = [keypair(), keypair(), keypair()];
+  t.profiles.push(
+    eventDto(await ownedProfile(mine, t.viewer, "Mine")),
+    eventDto(await ownedProfile(theirs, other, "Theirs")),
+  );
+  t.members.set(source, [t.viewer.pubkey, mine.pubkey]);
+  await t.ready();
+  await t.session.profiles.ensure([mine.pubkey, theirs.pubkey], "foreground");
+  const channel = t.channel();
+  if (!channel) throw new Error("Chat not loaded");
+  const view = render(sharingView(t.session, channel));
+  expect(
+    await screen.findByRole("button", { name: /^Share access.*private/ }),
+  ).toBeVisible();
+  view.rerender(
+    sharingView(t.session, {
+      ...channel,
+      members: [t.viewer.pubkey, mine.pubkey, theirs.pubkey],
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Share access" })).toBeVisible();
 });
 
 it("offers matching people and channels as labelled results without public keys", async () => {

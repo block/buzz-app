@@ -553,7 +553,16 @@ export function createHostedTools(
               allowed.set(key, { ...from, tools: next, relay: agent.relay });
             }
             endLost(agent.relay, agent.pubkey);
-            if (found) run(agent, found, client, active, from);
+            // A call is started only under an answer that holds and whose
+            // list, when it gives one, has the call's tool. A call offered
+            // beside a list without its tool stays for a later claim.
+            if (
+              found &&
+              from &&
+              active === scope &&
+              (!tools || tools.includes(found.name))
+            )
+              run(agent, found, client, active, from);
           } catch (error) {
             signal.throwIfAborted();
             if ((error as { status?: unknown } | null)?.status === 404) {

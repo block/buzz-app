@@ -822,9 +822,10 @@ export function createUnread({
   let sampled = false;
   /** Repairs that finished, so evidence listeners can tell one from a lookup. */
   let repairs = 0;
-  /** Channels a repair read only in part because its batch filled the limit,
-   * with the oldest message that batch returned: older rows may be missing. */
-  const capped = new Map<string, number>();
+  /** Channels a repair read only in part because its batch filled the limit:
+   * rows from `cut`, the oldest message returned, back to `since` (or the
+   * channel's start) may be missing. Later repairs page back through them. */
+  const capped = new Map<string, { cut: number; since?: number }>();
   /** Channels that lost rows to capacity since evidence was last emptied. */
   const narrowed = new Set<string>();
   const handles = new Set<() => void>();
@@ -2625,10 +2626,16 @@ export function createUnread({
     channelId: string,
     limit = MESSAGES_LIMIT,
   ): UnreadMessagesSnapshot {
-    if (closed || !allowed(channelId) || !known.has(channelId))
+    if (closed || !allowed(channelId))
       return Object.freeze({ channelId, items: null });
-    indexEvidence();
     const state = reads.state();
+    if (!known.has(channelId))
+      return Object.freeze({
+        channelId,
+        items: null,
+        ...(cutOff(channelId, state) ? { incomplete: true as const } : {}),
+      });
+    indexEvidence();
     const dm = isDm(channelId);
     const unread = (byChannel.get(channelId) ?? [])
       .filter((entry) => isUnread(entry, state, dm))
@@ -2721,18 +2728,16 @@ export function createUnread({
       return channels;
     },
   );
+  const readThrough = (channelId: string, state: ReadState) =>
+    Math.max(ownValue(state.frontiers, channelId) ?? -1, reads.floor());
   /** A full repair batch may have left out rows of this channel at or before
    * its oldest one, and one of them can be unread: the channel's read mark
    * does not reach that row, or unread intent may name a message evidence
    * lacks. Whether the channel has such rows at all is unknown. */
   function cutOff(channelId: string, state: ReadState) {
-    const cut = capped.get(channelId);
+    const cut = capped.get(channelId)?.cut;
     if (cut === undefined) return false;
-    if (
-      Math.max(ownValue(state.frontiers, channelId) ?? -1, reads.floor()) < cut
-    )
-      return true;
-    return hasMissingMsgMark();
+    return readThrough(channelId, state) < cut || hasMissingMsgMark();
   }
   function snapshot(target: ReadTarget) {
     const key = keyFor(target),
@@ -3935,6 +3940,54 @@ export function createUnread({
     }
   }
   async function repair(priority: Priority = "foreground") {
+    /** One read of a batch, at a smaller limit while the answer is too large.
+     * `cut` is its oldest message when it filled the limit. */
+    const readBatch = async (
+      batch: readonly string[],
+      bounds: { since?: number; until?: number },
+    ) => {
+      let limit = Math.min(
+        ...batch.map((id) => repairLimits.get(id) ?? REPAIR_LIMIT),
+      );
+      for (;;) {
+        const signal = AbortSignal.any([
+          lifetime.signal,
+          AbortSignal.timeout(10000),
+        ]);
+        try {
+          const result = await reader.read(
+            [
+              {
+                kinds: [9, 40002, 40008],
+                "#h": batch,
+                include_aux: true,
+                limit,
+                ...bounds,
+              },
+            ],
+            { signal, priority },
+          );
+          const cut =
+            result.length >= limit
+              ? Math.min(
+                  ...result
+                    .filter(contentKind)
+                    .map((event) => event.created_at),
+                )
+              : undefined;
+          return { result, limit, cut };
+        } catch (readError) {
+          if (
+            !(readError instanceof RelayReadTooLarge) ||
+            limit === 1 ||
+            !current()
+          )
+            throw readError;
+          limit = Math.floor(limit / 2);
+          for (const id of batch) repairLimits.set(id, limit);
+        }
+      }
+    };
     requested = true;
     if (closed) return;
     if (refresh) return refresh;
@@ -3964,6 +4017,8 @@ export function createUnread({
             (a < b ? -1 : 1),
         );
       const unmarked = ids.findIndex((id) => !repaired.has(id));
+      // The first pass, and an explicit refresh, only sample the newest rows.
+      const resuming = repaired.size > 0;
       if (!ids.length) {
         freshness = "observed";
         owing = false;
@@ -3976,7 +4031,6 @@ export function createUnread({
         // Keep roster scope: an unscoped read also includes unjoined open channels.
         // Each bounded batch owns its queue-inclusive deadline after marker sync;
         // optional profiles must not block the initial user-visible observation.
-        let newest = 0;
         for (let offset = 0, end = 0; offset < ids.length; offset = end) {
           end = Math.min(offset + 128, ids.length);
           if (offset < unmarked) end = Math.min(end, unmarked);
@@ -3984,70 +4038,42 @@ export function createUnread({
           // Sorted newest first, so the last channel has the batch's oldest mark.
           const mark = repaired.get(ids[end - 1] ?? "");
           const asked = Math.floor(Date.now() / 1000);
-          let limit = Math.min(
-            ...batch.map((id) => repairLimits.get(id) ?? REPAIR_LIMIT),
+          const since =
+            mark === undefined ? undefined : Math.max(0, mark - REPAIR_OVERLAP);
+          const { result, limit, cut } = await readBatch(
+            batch,
+            since === undefined ? {} : { since },
           );
-          let result: readonly RelayEvent[];
-          for (;;) {
-            const signal = AbortSignal.any([
-              lifetime.signal,
-              AbortSignal.timeout(10000),
-            ]);
-            try {
-              result = await reader.read(
-                [
-                  {
-                    kinds: [9, 40002, 40008],
-                    "#h": batch,
-                    include_aux: true,
-                    limit,
-                    ...(mark === undefined
-                      ? {}
-                      : { since: Math.max(0, mark - REPAIR_OVERLAP) }),
-                  },
-                ],
-                { signal, priority },
-              );
-              break;
-            } catch (readError) {
-              if (
-                !(readError instanceof RelayReadTooLarge) ||
-                limit === 1 ||
-                !current()
-              )
-                throw readError;
-              limit = Math.floor(limit / 2);
-              for (const id of batch) repairLimits.set(id, limit);
-            }
-          }
           // An overflow, refresh or cache clear while this read was out
           // discarded what the mark stands for: an overflow waits for refresh,
           // a refresh or cache clear reads again.
           if (!current()) return;
           // Before `accept`, whose listeners may read `messages()`.
-          const cut =
-            result.length >= limit
-              ? Math.min(
-                  ...result
-                    .filter(contentKind)
-                    .map((event) => event.created_at),
-                )
-              : undefined;
-          // A bounded read says nothing of the rows an earlier one cut off.
-          for (const id of batch)
-            if (cut !== undefined) capped.set(id, cut);
-            else if (mark === undefined) capped.delete(id);
+          for (const id of batch) {
+            const gap = capped.get(id);
+            if (cut !== undefined) {
+              // A gap left before stays part of this one, unless capacity has
+              // already dropped the channel's older rows.
+              const from =
+                gap && !narrowed.has(id) ? gap.since : (gap?.since ?? since);
+              capped.set(
+                id,
+                from === undefined ? { cut } : { cut, since: from },
+              );
+            } else if (since === undefined) capped.delete(id);
+          }
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
           if (!accept(result, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. A read that filled its limit is complete only after
-          // its cut-off, which `capped` keeps reporting until a full read. One
-          // at a reduced limit sets no mark: the next repair can read deeper.
-          // An earlier batch's newest event counts too: this read came after it,
-          // so a channel with no messages still gets a mark.
-          newest = Math.max(newest, ...result.map((event) => event.created_at));
+          // its cut-off; `capped` keeps the rest. One at a reduced limit sets no
+          // mark: the next repair can read deeper. An empty read sets nothing.
+          const newest = Math.max(
+            0,
+            ...result.map((event) => event.created_at),
+          );
           for (const id of batch)
             if (cut !== undefined && limit < REPAIR_LIMIT) repaired.delete(id);
             else if (newest)
@@ -4055,6 +4081,35 @@ export function createUnread({
                 id,
                 Math.max(repaired.get(id) ?? 0, Math.min(newest, asked)),
               );
+        }
+        // One page back per batch, down to what the viewer has read. History
+        // that capacity already dropped from a channel is not read again.
+        const state = reads.state();
+        const gaps = (resuming ? ids : [])
+          .flatMap((id) => {
+            const gap = capped.get(id);
+            if (!gap || !repaired.has(id)) return [];
+            if (gap.since === undefined && narrowed.has(id)) return [];
+            const from = Math.max(gap.since ?? 0, readThrough(id, state));
+            return from < gap.cut ? [{ id, gap, from }] : [];
+          })
+          .sort((a, b) => b.gap.cut - a.gap.cut);
+        for (let offset = 0; offset < gaps.length; offset += 128) {
+          const batch = gaps.slice(offset, offset + 128);
+          const since = Math.min(...batch.map(({ from }) => from));
+          const { result, cut } = await readBatch(
+            batch.map(({ id }) => id),
+            // `until` includes its second, which may hold more cut-off rows.
+            { since, until: batch[0]?.gap.cut ?? 0 },
+          );
+          if (!current()) return;
+          // A read that filled its limit may have left out more of its last second.
+          const covered = cut === undefined ? since : cut + 1;
+          for (const { id, gap } of batch)
+            if (covered <= (gap.since ?? 0)) capped.delete(id);
+            else
+              capped.set(id, { ...gap, cut: Math.min(gap.cut, cut ?? since) });
+          if (!accept(result, unedited) || !current()) return;
         }
         freshness = "observed";
         owing = false;

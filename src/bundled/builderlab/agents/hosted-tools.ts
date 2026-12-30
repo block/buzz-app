@@ -59,12 +59,17 @@ function sleep(ms: number, signal: AbortSignal) {
 }
 
 type Run = {
-  /** The agent the call runs as. */
+  /** The agent the call runs as, and its community's relay. */
   pubkey: string;
+  relay: string;
   claim: ToolCallClaim;
   /** The server that issued the claim's lease, which alone takes it. */
   client: ToolClient;
   signal: AbortSignal;
+  /** The answer that let the agent call the tool. The call ends when the
+   * agent loses the tool, also if it gets it back later: `lost` aborts. */
+  grant: Issuer | undefined;
+  lost: AbortController;
   done: Promise<void>;
 };
 /** Calls in progress by agent and call id. Agents joins a call that still
@@ -119,6 +124,30 @@ export function createHostedTools(
       ? found.tools
       : [];
   };
+  /** Ends each running call of `pubkey` in `community` whose agent may no
+   * longer call its tool under the answer the call began with. A tool the
+   * agent gets back later is for a new call, not for this one. */
+  const endLost = (community: string, pubkey: string) => {
+    const entry = allowed.get(allowedKey(community, pubkey));
+    const kept =
+      entry &&
+      serving === communityOrigin(community) &&
+      holds(entry, entry.relay)
+        ? entry
+        : undefined;
+    for (const state of running.values())
+      if (
+        state.pubkey === pubkey &&
+        communityOrigin(state.relay) === communityOrigin(community) &&
+        !(
+          kept &&
+          kept.client === state.grant?.client &&
+          kept.credential === state.grant.credential &&
+          kept.tools.includes(state.claim.name)
+        )
+      )
+        state.lost.abort();
+  };
   const remote: NonNullable<RemoteAgentType["tools"]> = {
     names,
     async publish({ signal, ...input }) {
@@ -135,7 +164,11 @@ export function createHostedTools(
           input.operation.startsWith(`${state.claim.id}:`),
       );
       const still = () => {
-        if (call && toolCallTimeLeft(call.claim) <= 0)
+        if (!call) return;
+        // Nothing reports a sign-in that ended at another community's
+        // server, so a post is where its loss is seen.
+        endLost(input.community, input.pubkey);
+        if (call.lost.signal.aborted || toolCallTimeLeft(call.claim) <= 0)
           throw new DOMException("The tool call is over.", "AbortError");
       };
       for (let delay = 1000; ; delay = Math.min(delay * 2, 8000)) {
@@ -377,10 +410,10 @@ export function createHostedTools(
       const left = toolCallTimeLeft(claim);
       // Stopped, or timed out at Beekeeper, while it waited: the tool must
       // not act for a call that is over.
-      if (signal.aborted || left <= 0) return;
+      if (signal.aborted || state.lost.signal.aborted || left <= 0) return;
       const expired = new AbortController();
       const timer = setTimeout(() => expired.abort(), left);
-      const live = AbortSignal.any([signal, expired.signal]);
+      const live = AbortSignal.any([signal, expired.signal, state.lost.signal]);
       let result: { text: string; isError: boolean };
       try {
         await loaded(live);
@@ -436,12 +469,14 @@ export function createHostedTools(
       claim: ToolCallClaim,
       client: ToolClient,
       active: NonNullable<typeof scope>,
+      grant: Issuer | undefined,
     ) {
       const { signal } = active;
       const key = `${agent.key}:${claim.id}`;
       const prior = running.get(key);
       // The lease ran out while the tool still runs: settle with the new one.
-      if (prior?.signal === signal) {
+      // A run that ended with its agent's loss of the tool is not joined.
+      if (prior?.signal === signal && !prior.lost.signal.aborted) {
         prior.claim = claim;
         prior.client = client;
         return;
@@ -453,9 +488,12 @@ export function createHostedTools(
       // must not pass as this claim's result.
       const state: Run = {
         pubkey: agent.pubkey,
+        relay: agent.relay,
         claim,
         client,
         signal,
+        grant,
+        lost: new AbortController(),
         done: Promise.resolve(),
       };
       running.set(key, state);
@@ -514,7 +552,8 @@ export function createHostedTools(
                   : prior);
               allowed.set(key, { ...from, tools: next, relay: agent.relay });
             }
-            if (found) run(agent, found, client, active);
+            endLost(agent.relay, agent.pubkey);
+            if (found) run(agent, found, client, active, from);
           } catch (error) {
             signal.throwIfAborted();
             if ((error as { status?: unknown } | null)?.status === 404) {
@@ -532,6 +571,7 @@ export function createHostedTools(
                 retries.add(retry);
               }
               allowed.delete(allowedKey(agent.relay, agent.pubkey));
+              endLost(agent.relay, agent.pubkey);
               // Its agents may have been the last reason to observe activity.
               sync();
               return;

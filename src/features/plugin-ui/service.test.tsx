@@ -451,6 +451,9 @@ it("treats plain-JS values of the wrong type as absent", async () => {
       h(loose.Select, {
         label: "Sound",
         value: "a",
+        variant: "compact",
+        appearance: "glass-ghost",
+        align: "right",
         options: [{ value: "a", label: "A" }, { value: 2 }],
         name: 5,
       }),
@@ -496,13 +499,24 @@ it("treats plain-JS values of the wrong type as absent", async () => {
   expect(alerts).not.toHaveAttribute("aria-disabled");
   expect(alerts).not.toBeChecked();
   expect(screen.getByRole("switch", { name: "Sync" })).toBeInTheDocument();
+  const sound = screen.getByRole("combobox", { name: "Sound" });
+  expect(sound).toHaveTextContent("A");
+  expect(sound.closest("[data-appearance]")).toHaveAttribute(
+    "data-appearance",
+    "outlined",
+  );
+  await user.click(sound);
+  expect(
+    (await screen.findByRole("listbox")).closest("[data-align]"),
+  ).toHaveAttribute("data-align", "start");
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() =>
+    expect(sound).toHaveAttribute("aria-expanded", "false"),
+  );
   await user.click(screen.getByRole("button", { name: "Actions" }));
   expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
     "Two",
   ]);
-  expect(screen.getByRole("combobox", { name: "Sound" })).toHaveTextContent(
-    "A",
-  );
   expect(screen.getByRole("img", { name: "Ada" })).toBeInTheDocument();
   expect(screen.getByText("Plain text")).toBeInTheDocument();
   expect(
@@ -1074,4 +1088,46 @@ it("gives plugins a script frame only on macOS, and passes on its input and fail
     cleanup();
     vi.unstubAllGlobals();
   }
+});
+
+it("forwards compact Select appearance and align options to the host control", async () => {
+  const Select = pluginUi.Select ?? fail("Select was not provided");
+  const user = userEvent.setup();
+  function RegionPicker() {
+    const [region, setRegion] = useState("us");
+    return h(Select, {
+      label: "Region",
+      variant: "compact",
+      appearance: region === "eu" ? "subtle" : "outlined",
+      align: "end",
+      value: region,
+      groups: [
+        {
+          label: "Region",
+          options: [
+            { value: "us", label: "US" },
+            { value: "eu", label: "EU" },
+          ],
+        },
+      ],
+      onValueChange: setRegion,
+    });
+  }
+  render(h(RegionPicker));
+  const trigger = screen.getByRole("combobox", { name: "Region" });
+  expect(trigger).toHaveTextContent("US");
+  expect(trigger.closest("[data-appearance]")).toHaveAttribute(
+    "data-appearance",
+    "outlined",
+  );
+
+  await user.click(trigger);
+  const option = await screen.findByRole("option", { name: "EU" });
+  expect(option.closest("[data-align]")).toHaveAttribute("data-align", "end");
+  await user.click(option);
+  await vi.waitFor(() => expect(trigger).toHaveTextContent("EU"));
+  expect(trigger.closest("[data-appearance]")).toHaveAttribute(
+    "data-appearance",
+    "subtle",
+  );
 });

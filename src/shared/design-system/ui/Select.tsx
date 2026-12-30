@@ -364,6 +364,8 @@ export const plugin = pluginProps<ComponentProps<typeof Select>>()({
       : [{ label: "", options: pluginOptions(props.options) }],
   ),
   variant: oneOf("field", "preference", "compact").or("field"),
+  appearance: oneOf("outlined", "subtle").or("outlined"),
+  align: oneOf("start", "center", "end").or("start"),
   description: node,
   error: node,
   disabled: bool.or(false),

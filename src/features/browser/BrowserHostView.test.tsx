@@ -15,8 +15,10 @@ import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Select } from "../../shared/design-system/ui/Select";
 import { GaugeIcon } from "../../shared/design-system/icons";
 import { BrowserHostView } from "./BrowserHostView";
+import { setOpenLinksInBrowser } from "./link-preference";
 import { BrowserAttachError, type BrowserPlatform } from "./platform";
 import { BrowserService } from "./service";
 import { BrowserSessions } from "./sessions";
@@ -1843,5 +1845,125 @@ it("takes mouse back/forward requests for its page from app navigation", async (
   } finally {
     window.removeEventListener("buzz:history-back", app);
     window.removeEventListener("buzz:history-forward", app);
+  }
+});
+
+it("renders toolbar actions, yields the native guest to an open toolbar select, and isolates throwing actions", async () => {
+  const { platform, attaches, detaches, bounds } = recordingPlatform();
+  const context = new Context();
+  new BrowserService(context, platform);
+  const user = userEvent.setup();
+  try {
+    expect(context.browser.supportsActions).toBe(true);
+    function BrokenActions(): never {
+      throw new Error("boom");
+    }
+    function Harness({
+      url,
+      broken = false,
+    }: {
+      url: string;
+      broken?: boolean;
+    }) {
+      const [environment, setEnvironment] = useState("staging");
+      const [opened, setOpened] = useState(0);
+      const actions = broken ? (
+        <BrokenActions />
+      ) : (
+        <>
+          <Select
+            label="Environment"
+            variant="compact"
+            appearance={environment === "production" ? "subtle" : "outlined"}
+            align="end"
+            value={environment}
+            groups={[
+              {
+                label: "Environment",
+                options: [
+                  { value: "staging", label: "Staging" },
+                  { value: "production", label: "Production" },
+                ],
+              },
+            ]}
+            onValueChange={setEnvironment}
+          />
+          <IconButton
+            aria-label={`Inspect (${opened})`}
+            icon={<GaugeIcon size={16} />}
+            onClick={() => setOpened((count) => count + 1)}
+          />
+        </>
+      );
+      return <context.browser.View url={url} actions={actions} />;
+    }
+
+    const view = render(<Harness url="https://app.example/report" />);
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({ sessionId: "session-1", visible: true }),
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Browser controls" });
+    const trigger = within(toolbar).getByRole("combobox", {
+      name: "Environment",
+    });
+    expect(trigger).toHaveTextContent("Staging");
+    await user.click(
+      within(toolbar).getByRole("button", { name: "Inspect (0)" }),
+    );
+    expect(
+      within(toolbar).getByRole("button", { name: "Inspect (1)" }),
+    ).toBeInTheDocument();
+
+    await user.click(trigger);
+    const production = await screen.findByRole("option", {
+      name: "Production",
+    });
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({
+        sessionId: "session-1",
+        visible: false,
+      }),
+    );
+
+    await user.click(production);
+    await waitFor(() => expect(trigger).toHaveTextContent("Production"));
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({ sessionId: "session-1", visible: true }),
+    );
+
+    view.rerender(<Harness url="https://app.example/report" broken />);
+    expect(
+      within(toolbar).queryByRole("combobox", { name: "Environment" }),
+    ).toBeNull();
+    expect(attaches).toHaveLength(1);
+    expect(detaches).toEqual([]);
+    expect(
+      within(toolbar).getByRole("textbox", { name: "Address" }),
+    ).toBeInTheDocument();
+
+    view.rerender(<Harness url="https://app.example/summary" />);
+    expect(
+      within(toolbar).getByRole("combobox", { name: "Environment" }),
+    ).toBeInTheDocument();
+  } finally {
+    await context.fiber.dispose();
+  }
+});
+
+it("exposes live openLinksInBrowser preference on ctx.browser", async () => {
+  const platform = fakePlatform();
+  const context = new Context();
+  new BrowserService(context, platform);
+  try {
+    const read = context.browser.openLinksInBrowser;
+    expect(read).toBeTypeOf("function");
+    setOpenLinksInBrowser(false);
+    expect(read?.()).toBe(false);
+    setOpenLinksInBrowser(true);
+    expect(read?.()).toBe(true);
+  } finally {
+    setOpenLinksInBrowser(false);
+    localStorage.clear();
+    await context.fiber.dispose();
   }
 });

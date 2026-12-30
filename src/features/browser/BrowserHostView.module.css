@@ -1,4 +1,5 @@
 .browser {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -46,13 +47,25 @@
 
 .toolbar form {
   display: flex;
-  flex: 1;
+  flex: 1 1 4rem;
   min-width: 0;
 }
 
 .toolbar input {
   flex: 1;
   min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.actions:empty {
+  display: none;
 }
 
 .viewport {
@@ -67,5 +80,32 @@
   .toolbar {
     gap: var(--space-half);
     padding-inline: var(--space-1);
+  }
+}
+
+@container (max-width: 36rem) {
+  .toolbar:has(.actions:not(:empty)) .status {
+    display: none;
+  }
+}
+
+@container (max-width: 26.25rem) {
+  .toolbar:has(.actions:not(:empty)) {
+    gap: var(--space-half);
+    padding-inline: var(--space-1);
+  }
+
+  .actions {
+    gap: var(--space-half);
+  }
+}
+
+@container (max-width: 21rem) {
+  .toolbar:has(.actions:not(:empty)) {
+    flex-wrap: wrap;
+  }
+
+  .toolbar:has(.actions:not(:empty)) .actions {
+    margin-inline-start: auto;
   }
 }

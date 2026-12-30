@@ -485,6 +485,8 @@ test.describe("Inline", () => {
     page,
     app,
   }) => {
+    // The entrance scales the sheet while the place is restored.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await open(page, app);
     const [other, long] = roots(app);
     const say = (text, root) =>
@@ -515,11 +517,16 @@ test.describe("Inline", () => {
       return box ? box.y - port.y : Infinity;
     };
     const follow = async () => {
-      await row.getByRole("link").click();
+      const link = row.getByRole("link");
+      // Making the link ready to press can scroll it: read its place after.
+      await link.click({ trial: true });
+      const held = await place();
+      await link.click();
       await expect(
         panel.getByText("The answer", { exact: true }),
       ).toBeVisible();
       await expect(back).toBeVisible();
+      return held;
     };
     const returned = async (held) => {
       await expect(row).toBeInViewport();
@@ -537,9 +544,8 @@ test.describe("Inline", () => {
       await wheel(page, -400, scroller);
     await row.scrollIntoViewIfNeeded();
     await settle(page, scroller);
-    const held = await place();
 
-    await follow();
+    let held = await follow();
     await panel
       .getByRole("button", { name: /^View .+ profile$/ })
       .first()
@@ -551,7 +557,7 @@ test.describe("Inline", () => {
     await back.click();
     await returned(held);
 
-    await follow();
+    held = await follow();
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await page.goBack();

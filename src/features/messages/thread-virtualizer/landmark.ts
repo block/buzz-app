@@ -42,6 +42,15 @@ function groupContentElement(group: HTMLElement): HTMLElement {
   return group;
 }
 
+/** How far a transform over the pane, such as a sheet's entrance, scales what
+ * is drawn. Screen boxes divided by it read in the pane's scroll coordinates. */
+export function drawnScale(pane: HTMLElement): number {
+  const height = pane.offsetHeight;
+  const drawn = pane.getBoundingClientRect().height;
+  // A box a fraction off its rounded height isn't scaled.
+  return height && Math.abs(drawn - height) >= 1 ? drawn / height : 1;
+}
+
 export function landmarkOffset(
   pane: HTMLElement,
   row: HTMLElement,
@@ -53,7 +62,10 @@ export function landmarkOffset(
     : group
       ? groupContentElement(row)
       : (row.querySelector(contentSelector) ?? row);
-  return content.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  return (
+    (content.getBoundingClientRect().top - pane.getBoundingClientRect().top) /
+    drawnScale(pane)
+  );
 }
 
 export function scrollCover(pane: HTMLElement, row: HTMLElement): number {

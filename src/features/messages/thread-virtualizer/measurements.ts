@@ -1,4 +1,5 @@
 import type { ThreadGeometry } from "./geometry";
+import { drawnScale } from "./landmark";
 
 export type ThreadMeasurementSync = {
   added: Map<string, HTMLElement>;
@@ -190,22 +191,25 @@ export function watchThreadMeasurements(
       entries?: readonly ResizeObserverEntry[],
       added?: ReadonlyMap<string, HTMLElement>,
     ) {
+      const scale = drawnScale(pane);
+      const height = (node: HTMLElement) =>
+        node.getBoundingClientRect().height / scale;
       if (all) {
         for (const [id, node] of nodes) {
-          layout.measure(id, node.getBoundingClientRect().height);
+          layout.measure(id, height(node));
         }
         return;
       }
       if (!entries) {
         for (const [id, node] of added ?? []) {
-          layout.measure(id, node.getBoundingClientRect().height);
+          layout.measure(id, height(node));
         }
         return;
       }
       if (entries.length === 0) {
         // Test stubs may invoke ResizeObserver callbacks with 0 args.
         for (const [id, node] of nodes) {
-          layout.measure(id, node.getBoundingClientRect().height);
+          layout.measure(id, height(node));
         }
         return;
       }
@@ -216,8 +220,7 @@ export function watchThreadMeasurements(
         if (id !== undefined && nodes.get(id) === node) {
           layout.measure(
             id,
-            entry.borderBoxSize?.[0]?.blockSize ??
-              node.getBoundingClientRect().height,
+            entry.borderBoxSize?.[0]?.blockSize ?? height(node),
           );
         }
       }

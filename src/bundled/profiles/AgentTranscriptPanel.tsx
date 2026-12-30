@@ -159,6 +159,15 @@ export function AgentTranscriptPanel({
   const channelId =
     address?.channelId ?? (key === undefined ? context?.channelId : undefined);
   const subscribeList = session?.channels.subscribeList ?? noSubscribe;
+  // A saved list reads as ready too: only the roster read says when the relay
+  // has answered.
+  const answered = useSyncExternalStore(
+    session?.live.subscribe ?? noSubscribe,
+    () => {
+      const state = session?.live.snapshot().roster.state;
+      return state !== undefined && state !== "idle" && state !== "pending";
+    },
+  );
   // The owner may lose the conversation while its tab stays open.
   const access = useSyncExternalStore(subscribeList, () => {
     if (!session) return "loading";
@@ -168,9 +177,10 @@ export function AgentTranscriptPanel({
       ? channels.filter(({ id }) => id === channelId)
       : channels;
     const beside = channelId ? session.channels.get?.(channelId) : undefined;
-    // A saved channel may since have been lost: only the relay can tell.
+    // A saved channel may since have been lost, and the relay's answer can
+    // leave it unconfirmed.
     if (beside?.cached || read.some(({ cached }) => cached))
-      return status === "error" ? "lost" : "loading";
+      return answered ? "lost" : "loading";
     const readable = channelId
       ? ownerReads(relay, pubkey, owned?.agent.owner)?.ownerReadable(channelId)
       : status === "ready" || channels.length > 0;

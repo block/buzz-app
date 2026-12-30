@@ -1063,6 +1063,18 @@ describe("History focus", () => {
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it.each([
+    ["the channel's transcript for a thread without its own", {}, 1],
+    ["no other transcript for an exact thread", { invocation: true }, 0],
+  ] as const)("opens %s", (_, exact, reads) => {
+    const transcript = vi.fn(() => new Promise<never>(() => {}));
+    history(transcript, [row("c1")], {
+      conversation: { channelId: "c1", rootId: "r1", ...exact },
+      initialTranscript: { opening: 1, done: vi.fn() },
+    });
+    expect(transcript).toHaveBeenCalledTimes(reads);
+  });
 });
 
 it("shows saved arguments changed elsewhere after its own save", async () => {

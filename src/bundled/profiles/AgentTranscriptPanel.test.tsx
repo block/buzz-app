@@ -38,6 +38,7 @@ const thread = { key: "threaded", channelId: "alpha", root };
 const hidden = { key: "hidden", channelId: "secret" };
 
 type Scope = "thread" | "channel" | "community";
+type Roster = "idle" | "pending" | "verified" | "error";
 const agentIn = (scope: Scope) =>
   ({
     key: pubkey,
@@ -59,6 +60,7 @@ function setup(
     list = {},
     get,
     unfiltered = false,
+    roster: state = "verified",
   }: {
     scope?: Scope;
     rows?: readonly ConversationRow[];
@@ -68,6 +70,8 @@ function setup(
     get?: ChannelList["channels"][number];
     /** The type lists sessions its owner can't read. */
     unfiltered?: boolean;
+    /** How far the relay's own answer about the owner's channels is. */
+    roster?: Roster;
   } = {},
 ) {
   const owner = createRelaySession(null);
@@ -81,16 +85,26 @@ function setup(
     ],
     ...list,
   } as ChannelList;
+  let live = {
+    ...owner.session.live.snapshot(),
+    roster: { state },
+  };
+  const subscribeList = (listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  };
   const session = {
     ...owner.session,
+    live: {
+      ...owner.session.live,
+      snapshot: () => live,
+      subscribe: subscribeList,
+    },
     channels: {
       ...owner.session.channels,
       get: (id: string) => (get?.id === id ? get : undefined),
       list: () => channels,
-      subscribeList: (listener: () => void) => {
-        listeners.add(listener);
-        return () => void listeners.delete(listener);
-      },
+      subscribeList,
     },
   };
   const connection = {
@@ -152,7 +166,7 @@ function setup(
   ];
   const snapshot = { status: "ready", agents: [], teams: [] };
   const agents = {
-    subscribe: session.channels.subscribeList,
+    subscribe: subscribeList,
     snapshot: () => snapshot,
     types: () => types,
     find: () => agent,
@@ -180,6 +194,10 @@ function setup(
     update: (next: Partial<ChannelList>) =>
       change(() => {
         channels = { ...channels, ...next };
+      }),
+    answer: (state: Roster) =>
+      change(() => {
+        live = { ...live, roster: { state } };
       }),
     rescope: (scope: Scope) =>
       change(() => {
@@ -240,7 +258,6 @@ it("reads a community session afresh only once the owner loses a channel", async
   });
   expect(await screen.findByText(/from alpha beta$/)).toBeVisible();
   const alpha = { id: "alpha", name: "Alpha" };
-  const beta = { id: "beta", name: "Beta" };
   const joined = { id: "joined", name: "Joined" };
   update({ channels: [joined, alpha, beta] });
   expect(screen.getByText(/from alpha beta$/)).toBeVisible();
@@ -249,14 +266,19 @@ it("reads a community session afresh only once the owner loses a channel", async
 });
 
 const saved = { id: "alpha", name: "Alpha", cached: true as const };
+const beta = { id: "beta", name: "Beta" };
 it.each([
   ["its channel", { channelId: "alpha" }, { list: { channels: [saved] } }],
   [
-    "a channel known but not listed",
+    "a public channel left and then previewed",
     { channelId: "alpha" },
-    { list: { channels: [] }, get: saved },
+    { list: { channels: [beta] }, get: { ...saved, readOnly: true } },
   ],
-  ["a community session", {}, { list: { channels: [saved] } }],
+  [
+    "a community session beside another channel",
+    {},
+    { list: { channels: [saved, beta] }, beside: "beta" },
+  ],
   [
     "a session named by its key",
     { key: "timer" },
@@ -265,22 +287,32 @@ it.each([
 ] as const)(
   "shows nothing on a saved list's word, by %s",
   async (_, address, options) => {
-    const { update } = setup(transcriptTarget({ agent: pubkey, ...address }), {
-      scope: "channelId" in address ? "thread" : "community",
-      rows: [
-        community,
-        channel,
-        { key: "timer", channelId: "", title: "Timer" },
-      ],
-      unfiltered: true,
-      ...options,
-    });
+    const { update, answer } = setup(
+      transcriptTarget({ agent: pubkey, ...address }),
+      {
+        scope: "channelId" in address ? "thread" : "community",
+        rows: [
+          community,
+          channel,
+          { key: "timer", channelId: "", title: "Timer" },
+        ],
+        unfiltered: true,
+        roster: "idle",
+        ...options,
+      },
+    );
     expect(screen.getByText("Loading transcript…")).toBeVisible();
-    update({ status: "error" });
-    expect(screen.getByText(/right now\.$/)).toBeVisible();
+    answer("pending");
+    expect(screen.getByText("Loading transcript…")).toBeVisible();
+    // The relay's answer can leave a saved channel unconfirmed, as a failed
+    // read does.
+    for (const state of ["verified", "error"] as const) {
+      answer(state);
+      expect(screen.getByText(/right now\.$/)).toBeVisible();
+    }
     expect(screen.queryByText(/^Transcript of/)).toBeNull();
     if ("get" in options) return;
-    update({ status: "ready", channels: [{ id: "alpha", name: "Alpha" }] });
+    update({ channels: [{ id: "alpha", name: "Alpha" }, beta] });
     expect(await screen.findByText(/^Transcript of/)).toBeVisible();
   },
 );

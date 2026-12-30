@@ -462,9 +462,14 @@ export function useSearchMessages(
       }),
     [session, replace, ordinaryChannel],
   );
+  // Kept messages aren't searched again, so only a new search may abort their
+  // next page: nothing else would ask for it again.
+  useEffect(() => {
+    if (owner === keptOwner) return () => more.current?.abort();
+  }, [owner, keptOwner]);
   useEffect(() => {
     if (!canSearch || unresolvedChannel) return;
-    if (owner === keptOwner) return () => more.current?.abort();
+    if (owner === keptOwner) return;
     const controller = new AbortController();
     // Typeahead waits for a brief typing pause; cancellation also owns the delay.
     const cancel = searchDebounce(() => {

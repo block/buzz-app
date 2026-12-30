@@ -7,6 +7,8 @@
  * webview supplies typed fields, never a URL, path or method.
  */
 
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+
 /** Wire shapes. Field names match the relay's `/api/admin/v1` JSON. */
 export type StaffRole = "operator" | "moderator";
 export type StaffRoleSource = "config" | "owner_fallback" | "db";
@@ -305,6 +307,7 @@ const KIND_LABELS: Record<string, string> = {
   community_deletion_approve: "Delete community",
   user_deletion_approve: "Delete user",
   channel_rename: "Rename channel",
+  nip_fi_allowlist: "Change NIP-FI allowlist",
 };
 
 /** A readable name for a command kind; unknown kinds show as sent. */
@@ -314,45 +317,97 @@ export function commandLabel(kind: string) {
 
 const str = (value: unknown) => (typeof value === "string" ? value : null);
 
+/** Control and bidirectional formatting characters, which could forge or
+ * reorder the text around them. */
+export const UNSAFE_TEXT =
+  /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/u;
+
+/** `text` with every unsafe character written as a `\uXXXX` escape. */
+export const escapeUnsafe = (text: string) =>
+  text.replace(
+    new RegExp(UNSAFE_TEXT.source, "gu"),
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+/** The longest self-published name a summary repeats. */
+const NAME_BOUND = 40;
+
+/** A name someone else chose: capped, quoted and escaped. */
+export function quotedName(name: string) {
+  const points = [...name];
+  return escapeUnsafe(
+    JSON.stringify(
+      points.length > NAME_BOUND
+        ? `${points.slice(0, NAME_BOUND).join("")}…`
+        : name,
+    ),
+  );
+}
+
+/** A lowercase hex key, or null for anything else. */
+export function normalizedPubkey(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value)
+    ? value.toLowerCase()
+    : null;
+}
+
 /**
- * One line naming what a command will do. `name` renders a pubkey (a display
- * name or short npub). Kinds without a known intent fall back to its JSON,
- * with each pubkey in it rendered by `name`.
+ * One line naming what a command will do. The action and role come first;
+ * `name` gives a target's display name (if any), shown quoted and capped
+ * before their abbreviated npub. Kinds without a known intent fall back to
+ * its JSON, with each pubkey in it rendered the same way.
  */
 export function commandSummary(
   command: Pick<CommandDto, "kind" | "intent">,
-  name: (pubkey: string) => string = (pubkey) => pubkey,
+  name: (pubkey: string) => string | null | undefined = () => undefined,
 ) {
   const intent = command.intent ?? {};
-  const pubkey = str(intent.pubkey);
+  const person = (pubkey: string) => {
+    const key = abbreviatedPublicKey(pubkey) ?? pubkey;
+    const known = name(pubkey);
+    return known ? `${quotedName(known)} (${key})` : key;
+  };
+  const pubkey = normalizedPubkey(intent.pubkey);
   switch (command.kind) {
     case "operator_upsert":
       if (pubkey && str(intent.role))
-        return `Make ${name(pubkey)} ${String(intent.role)}`;
+        return `Set role ${escapeUnsafe(String(intent.role))}: ${person(pubkey)}`;
       break;
     case "operator_remove":
-      if (pubkey) return `Remove ${name(pubkey)} from staff`;
+      if (pubkey) return `Remove from staff: ${person(pubkey)}`;
       break;
     case "service_operator_grant":
-      if (pubkey) return `Make ${name(pubkey)} a service operator`;
+      if (pubkey) return `Grant service operator: ${person(pubkey)}`;
       break;
     case "service_operator_revoke":
-      if (pubkey) return `Remove ${name(pubkey)} as a service operator`;
+      if (pubkey) return `Revoke service operator: ${person(pubkey)}`;
       break;
     case "signer_mode":
       if (intent.signers === 1) return "Let one operator act alone";
       if (intent.signers === 2) return "Require a second operator's approval";
       break;
     case "backfill_start":
-      if (str(intent.id)) return `Start backfill ${String(intent.id)}`;
+      if (str(intent.id))
+        return `Start backfill ${escapeUnsafe(String(intent.id))}`;
       break;
-    case "channel_rename":
-      if (str(intent.new_name))
-        return `Rename "${String(intent.expected_name)}" to "${String(intent.new_name)}" on ${String(intent.community_host)}`;
+    case "channel_rename": {
+      const [from, to, host, channel] = [
+        intent.expected_name,
+        intent.new_name,
+        intent.community_host,
+        intent.channel_id,
+      ].map(str);
+      if (from !== null && to !== null && host && channel)
+        return escapeUnsafe(
+          `Rename channel ${channel} from ${JSON.stringify(from)} to ${JSON.stringify(to)} on ${host}`,
+        );
       break;
+    }
   }
-  return JSON.stringify(intent, (field, value) =>
-    isPubkey(field, value) ? name(value) : value,
+  return escapeUnsafe(
+    JSON.stringify(intent, (field, value) =>
+      isPubkey(field, value) ? person(value) : value,
+    ),
   );
 }
 
@@ -360,14 +415,20 @@ export function commandSummary(
  * 64-hex values stay verbatim. */
 const isPubkey = (field: string, value: unknown): value is string =>
   (field === "pubkey" || field.endsWith("_pubkey")) &&
-  typeof value === "string" &&
-  /^[0-9a-f]{64}$/i.test(value);
+  normalizedPubkey(value) !== null;
 
-/** Every person a command's intent names, with the field that names them. */
+/** Every person a command's intent names at any depth, as lowercase hex,
+ * with the field that names them. */
 export function intentPeople(intent: Record<string, unknown> | null) {
-  return Object.entries(intent ?? {}).filter(
-    (entry): entry is [string, string] => isPubkey(entry[0], entry[1]),
-  );
+  const found: [string, string][] = [];
+  const walk = (value: unknown, field: string) => {
+    if (isPubkey(field, value)) found.push([field, value.toLowerCase()]);
+    else if (value && typeof value === "object")
+      for (const [key, inner] of Object.entries(value))
+        walk(inner, Array.isArray(value) ? field : key);
+  };
+  walk(intent ?? {}, "");
+  return found;
 }
 
 /**

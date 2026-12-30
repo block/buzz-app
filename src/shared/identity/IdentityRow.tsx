@@ -33,7 +33,7 @@ export function IdentityRow({
   isAgent?: boolean | undefined;
   keyLabel?: string | undefined;
   detail?: string | undefined;
-  /** More of the profile, shown in the preview above the npub. */
+  /** More of the profile, shown in the preview below the npub so it can't hide it. */
   extra?: ReactNode;
 }) {
   const previewId = useId();
@@ -113,7 +113,6 @@ export function IdentityRow({
             </div>
           </div>
         </div>
-        {extra}
         <div className="mt-2 flex min-w-0 items-start gap-1">
           <span className="min-w-0 flex-1 text-mono-sm break-all select-text">
             {npub}
@@ -142,6 +141,7 @@ export function IdentityRow({
           />
           {status}
         </div>
+        {extra}
       </PreviewCard>
     </>
   );

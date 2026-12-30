@@ -113,7 +113,11 @@ import {
   channelIcon,
   channelIconLabel,
 } from "../../features/channels/channel-icon";
-import { type SearchSort, useSearchMessages } from "./useSearchMessages";
+import {
+  searchedText,
+  type SearchSort,
+  useSearchMessages,
+} from "./useSearchMessages";
 import {
   channelChip,
   dateChip,
@@ -139,7 +143,6 @@ import {
 import {
   PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  prefixSearchable,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
@@ -729,15 +732,24 @@ export function SearchResults({
   const [askAgent, setAskAgent] = useState<MentionRecipient>();
   // Search unmounts as it closes, so each opening reads previews afresh.
   const [previews] = useState<PreviewCache>(() => new Map());
-  // Each opening starts from the saved order; the Sort menu overrides it
-  // for this search only.
-  const [sort, setSort] = useState<SearchSort>(messageSortPreference);
+  // The saved order is for conversations; other searches start by relevance.
+  // An order chosen here applies to both until search closes, so adding a
+  // filter never undoes it.
+  const [savedSort] = useState<SearchSort>(messageSortPreference);
+  const [chosenSort, setChosenSort] = useState<SearchSort>();
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
+  const sort = chosenSort ?? (effectiveChannelId ? savedSort : "relevance");
   const canRerank = useCanRerank(decisions, community);
-  // One search: its text within its conversation. Changing either reads a
-  // new set of hits.
-  const searchKey = JSON.stringify([effectiveChannelId ?? null, query]);
+  // One search: what it asks for within its conversation, in its order.
+  // Changing any of them reads a new set of hits; the first letters of a next
+  // word change none.
+  const searched = searchedText(parsed.text);
+  const searchKey = JSON.stringify([
+    effectiveChannelId ?? null,
+    { ...parsed, text: searched },
+    sort,
+  ]);
   // A provider that stops being able to answer, as a key found missing does,
   // leaves this search's hits and order as they are: only a new search drops
   // them.
@@ -757,19 +769,22 @@ export function SearchResults({
         )
         .map((agent) => [agent.pubkey, agent.name]),
     ),
-    // Only one conversation's results offer the choice; across
-    // conversations, search keeps relevance.
-    effectiveChannelId ? sort : "relevance",
+    sort,
     rerankable ? RERANK_PAGES : 1,
   );
-  // Offline or asking, nothing is searched, so there is no order to choose.
+  // Offline, asking, or with an `in:` that names no single conversation,
+  // nothing is searched, so there is no order to choose.
   const sortable =
     !offline &&
     !asking &&
-    !!effectiveChannelId &&
+    (parsed.in === null || !!effectiveChannelId) &&
     session.searchSort &&
     !!parsed.text;
   const order = search.newestFirst ? "Most recent" : "Most relevant";
+  // Choosing Most recent asks for messages, so they lead the other results,
+  // and hold that place while the relay answers.
+  const messagesLead = sortable && search.newestFirst;
+  const messagesLeadPending = messagesLead && search.loading;
   // The search whose results the person has started moving through: a
   // rerank that lands after that is dropped. Moving through one
   // conversation's hits doesn't hold the next search's.
@@ -777,6 +792,13 @@ export function SearchResults({
   if (movedFor !== undefined && movedFor !== searchKey) setMovedFor(undefined);
   // The search whose relay hits stopped waiting for a rerank.
   const releasedRef = useRef<string>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Coming back to a search, as by its order, waits for a rerank again.
+  useLayoutEffect(
+    () => () => {
+      releasedRef.current = undefined;
+    },
+    [searchKey],
+  );
   const [, release] = useReducer((count: number) => count + 1, 0);
   // Where device rows first placed Messages among the sections, by search.
   const messageStrengthRef = useRef<{
@@ -797,9 +819,8 @@ export function SearchResults({
     parsed.since === null &&
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
-    prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
-      ? parsed.text
+      ? searched
       : "";
   const deviceMessages = useDeviceMessages(
     deviceIndex,
@@ -824,7 +845,7 @@ export function SearchResults({
       moved: movedFor === searchKey,
     });
   useLayoutEffect(() => {
-    if (nextMerge) mergeRef.current = nextMerge;
+    mergeRef.current = nextMerge || undefined;
   });
   const messageHits = nextMerge
     ? mergedMessages(nextMerge, search.messages, (message) => {
@@ -2229,8 +2250,8 @@ export function SearchResults({
   // Other unread conversations lead an empty search, so Enter opens the
   // first, unless turned off: DMs, then mentions of you, then threads you're
   // in, then the rest, each most recent first. Muted ones stay quiet, as in
-  // the app's unread indicator, except for a mention of you or a message
-  // marked unread, which keeps its own tier.
+  // the app's unread indicator, except for a mention of you, a followed
+  // thread, or a message marked unread, which keeps its own tier.
   const unreadFirst = useUnreadFirstPreference().enabled;
   const unreadIds = useUnreadChannelIds(
     session.unread,
@@ -2250,6 +2271,7 @@ export function SearchResults({
     unreadIds.has(id) &&
     (!muted.includes(id) ||
       !!reasons.get(id)?.mention ||
+      !!reasons.get(id)?.thread ||
       !!reasons.get(id)?.marked);
   const tier = ({ id, channelType }: ChannelSummary) =>
     channelType === "dm"
@@ -2386,7 +2408,7 @@ export function SearchResults({
       ? `#${name}`
       : name;
   };
-  const terms = useMemo(() => searchTerms(parsed.text), [parsed.text]);
+  const terms = useMemo(() => searchTerms(searched), [searched]);
   const authorKind =
     parsed.from && session.searchFrom
       ? parseAuthorKindFilter(parsed.from)
@@ -2394,11 +2416,10 @@ export function SearchResults({
   const rerank = useMessageRerank({
     decisions,
     community,
-    query: parsed.text,
+    query: searched,
     authorKind,
     messages: messageHits,
-    enabled:
-      rerankable && !!parsed.text && !search.newestFirst && !search.loading,
+    enabled: rerankable && !!searched && !search.newestFirst && !search.loading,
     facts: (message) => {
       const channel = session.channels.get?.(message.channelId);
       return {
@@ -2684,11 +2705,10 @@ export function SearchResults({
             ? directoryPending
               ? undefined
               : search.tooShort
-                ? // Only the last word is matched as a prefix, so name it
-                  // once earlier words make the whole query long enough. A
-                  // quoted word is a whole-word search with no minimum; the
-                  // example uses straight quotes, the only ones search parses.
-                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages, or put a short word in quotes: "${parsed.text.trim().split(/\s+/).at(-1)?.replaceAll('"', "")}".`
+                ? // Every word is too short. A quoted word is a whole-word
+                  // search with no minimum; the example uses straight quotes,
+                  // the only ones search parses.
+                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in one word" : ""} to search messages, or put a short word in quotes: "${parsed.text.trim().split(/\s+/).at(-1)?.replaceAll('"', "")}".`
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
                   : search.needsText
@@ -2820,8 +2840,8 @@ export function SearchResults({
         : [[entry.key, `Searching ${entry.title}…`]];
     }),
   );
-  // Enter and Ask wait for a plugin's answer only for a bounded time, though
-  // its group keeps waiting for the answer itself.
+  // Ask waits for a plugin's answer only for a bounded time, though its
+  // group keeps waiting for the answer itself.
   const pluginPending = (supplements?.entries ?? NO_SUPPLEMENTS).some(
     (entry) => {
       if (!(entry.key in pluginsPending)) return false;
@@ -3012,25 +3032,33 @@ export function SearchResults({
       ? nextMessageStrength.strength
       : liveMessageStrength;
   const messageCount = search.hasMore ? `${hits}+` : undefined;
-  const messageLead = namedGroups.findIndex(
-    (group) => group.destinations.length && group.strength < messageStrength,
-  );
+  const messagesPlaced = hits > 0 || messagesLeadPending;
+  const messageLead =
+    messagesLead && messagesPlaced
+      ? 0
+      : namedGroups.findIndex(
+          (group) =>
+            group.destinations.length && group.strength < messageStrength,
+        );
   const messageGroup: SearchGroup = {
     label: "Messages",
     icon: ChatCircleIcon,
     tone: "message",
     rank: messageLead === 0 ? -Infinity : Infinity,
-    why: hits
-      ? words >= 3
-        ? "Reads like a topic"
-        : `${messageCount ?? hits} mention it`
-      : undefined,
+    why: messagesLead
+      ? order
+      : hits
+        ? words >= 3
+          ? "Reads like a topic"
+          : `${messageCount ?? hits} mention it`
+        : undefined,
+    headingStatus: messagesLeadPending ? "Searching…" : undefined,
     reranked: rerank.reranked,
     count: messageCount,
     destinations: messageRows,
     // Until the relay answers, Messages has no heading or empty state: after
     // a second, one line at the end says it is still looking.
-    hideLabel: !hits && slowMessages,
+    hideLabel: !hits && slowMessages && !messagesLead,
     empty: hits
       ? undefined
       : slowMessages
@@ -3211,7 +3239,7 @@ export function SearchResults({
                 ]
               : [
                   ...rankedGroups.filter(
-                    (group) => hits || group !== messageGroup,
+                    (group) => messagesPlaced || group !== messageGroup,
                   ),
                   ...(offerAsk && askRow
                     ? [
@@ -3225,8 +3253,13 @@ export function SearchResults({
                     : []),
                   // Until messages arrive, their status line comes last, so
                   // nothing moves when it goes.
-                  ...(hits ? [] : [messageGroup]),
+                  ...(messagesPlaced ? [] : [messageGroup]),
                 ];
+  // One conversation's results are messages alone: nothing to lead.
+  const lead =
+    messagesLead && messagesPlaced && !scopedChannelId && parsed.in === null
+      ? messageGroup.label
+      : undefined;
   // Filters that lead take Enter. The rest follow the top result, ranked
   // with it so inline settings never push the row Tab adds out of view.
   const topGroup = resultGroups.findIndex(
@@ -3309,7 +3342,7 @@ export function SearchResults({
                   <MenuRadioGroup
                     value={sort}
                     onValueChange={(value) =>
-                      setSort(value === "newest" ? "newest" : "relevance")
+                      setChosenSort(value === "newest" ? value : "relevance")
                     }
                   >
                     <MenuRadioItem value="relevance" closeOnClick>
@@ -3355,6 +3388,8 @@ export function SearchResults({
             : undefined
         }
         groups={groups}
+        sort={chosenSort}
+        lead={lead}
         onCancelPendingChoice={() => {
           heldPick.current = undefined;
         }}
@@ -3362,10 +3397,9 @@ export function SearchResults({
         highlightEmpty={
           guideOpen || (!scopedChannelId && !query.trim() && unread.length > 0)
         }
-        // Enter before any row, or on search actions alone, waits for a
-        // channel or person row, or for the lookups to settle, rather than
-        // opening a message that lands first. A cold joined list has not yet
-        // started the open-channel lookup.
+        // Until the lookups settle, an action such as Ask doesn't take Enter
+        // from a result about to land. A cold joined list has not yet started
+        // the open-channel lookup.
         pending={
           !asking &&
           !guideOpen &&
@@ -3382,14 +3416,6 @@ export function SearchResults({
               group.rank !== Infinity &&
               group.destinations.some(({ key }) => !isSearchAction(key)),
           )
-        }
-        // While a plugin still answers, an exact chat that leads alone may
-        // yet give way to an exact plugin row, so an untouched Enter waits
-        // for the plugin. A row the user highlighted opens at once.
-        holdFirst={
-          !asking && !guideOpen && pluginPending && exactChats
-            ? (key) => key === exactChats.destinations[0]?.key
-            : undefined
         }
         isAction={isSearchAction}
         // The guide's rows add filters; Tab doesn't complete into them.

@@ -126,6 +126,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuRoot,
+  MenuSeparator,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -360,12 +361,16 @@ function StubRowShell({
   ref,
   channelId,
   ordinary,
+  unread,
+  muted,
   hidden,
   onSelect,
 }: {
   ref?: Ref<HTMLDivElement> | undefined;
   channelId: string;
   ordinary: boolean;
+  unread: boolean;
+  muted: boolean;
   hidden: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -384,9 +389,20 @@ function StubRowShell({
         <button
           type="button"
           data-channel-id={channelId}
+          data-channel-indicators=""
           tabIndex={-1}
           onClick={() => onSelect(channelId)}
-        />
+        >
+          {/* The full row's unread marker, so a collapsed heading still
+              counts rows past the card's window. The button holds nothing
+              else, so its changes never re-measure the scroll position. */}
+          {unread && (
+            <span
+              data-channel-unread=""
+              data-channel-muted={muted || undefined}
+            />
+          )}
+        </button>
       )}
     </div>
   );
@@ -410,7 +426,7 @@ const ContributedStubRow = memo(function ContributedStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   const row = useContributedSidebarRow(session, channel, sectionKey, false);
   const hidden =
     evaluateSidebarRowRender(row, rowContributions, STUB_RENDER_SENTINEL) ===
@@ -423,6 +439,8 @@ const ContributedStubRow = memo(function ContributedStubRow({
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={hidden}
       onSelect={onSelect}
     />
@@ -441,12 +459,14 @@ const PlainStubRow = memo(function PlainStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   return (
     <StubRowShell
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={false}
       onSelect={onSelect}
     />
@@ -843,10 +863,6 @@ export function ChannelInventory({
    * so the menu never hangs off a hidden row and focus comes back to it. */
   const [actingOn, setActingOn] = useState<string>();
   const pluginHiddenRows = useRef(new Map<string, object>());
-  const kitState = useSyncExternalStore(
-    queries.channelKit.subscribe,
-    queries.channelKit.snapshot,
-  );
   const hiddenDms = useHiddenDms(scope, queries, list);
   const promotedDm = useBestieConversation(queries);
   // Promotion is presentation, not hiding. Clear an earlier local removal so
@@ -2127,6 +2143,7 @@ export function ChannelInventory({
             <Menu key={key} session={queries} channelId={channel.id} />
           ))}
         </SoloChatMenuItems>,
+        <MenuSeparator key="after-chat-tools" />,
       );
     }
     if (preferences.starWritable && !regions.managed.has(channel.id))
@@ -2315,7 +2332,7 @@ export function ChannelInventory({
     if (includeRowOnly && !channel.archived) {
       actions.push(
         <ChannelLifecycleMenu
-          key="lifecycle"
+          key={`lifecycle:${channel.id}`}
           separator={false}
           noun={lifecycleNoun(channel)}
           channel={channel}
@@ -3181,16 +3198,6 @@ export function ChannelInventory({
               "its new section"
             }.`}
         </p>
-        {/* The sidebar mounts the one automatic relay-recovery notice.
-              Other failures need the user and keep their own message and Retry. */}
-        {kitState.status === "error" && !kitState.transient && (
-          <p role="alert">
-            {kitState.error}{" "}
-            <Button onClick={() => void queries.channelKit.refresh()}>
-              Retry templates
-            </Button>
-          </p>
-        )}
         {setupNotices.map((notice) => (
           <ToastNotice
             key={notice.id}

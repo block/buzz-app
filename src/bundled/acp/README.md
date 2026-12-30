@@ -4,11 +4,12 @@ Create agents that run any harness speaking the Agent Client Protocol (ACP) and 
 
 ## Getting started
 
-1. Install and sign in to your harness yourself; Buzz doesn't include it.
+1. Install your harness yourself; Buzz doesn't include it.
 2. Go to **Agents** and create an agent with **ACP agent** as its **Harness**.
 3. Open the agent's **Settings**, pick a preset or enter the command that starts your harness, and choose **Save**.
 4. Review the exact command and choose **Confirm command**. Any later change to the command needs confirming again.
-5. Mention your agent in a conversation to give it work.
+5. Choose **Check**. If the harness says you need to sign in, choose one of its **Sign in** buttons and finish in the page it opens, or **Cancel**. A harness that offers no sign-in Buzz can start needs its own sign-in command, run in a terminal.
+6. Mention your agent in a conversation to give it work.
 
 ---
 
@@ -36,5 +37,5 @@ Create agents that run any harness speaking the Agent Client Protocol (ACP) and 
 | Gateway forwarding | Not supported |
 | Voice in huddles | Not supported |
 | Device-wide environment list | Not used: only the agent's own environment variables |
-| Sign-in | Done outside Buzz; a signed-out harness gets a fresh process on the next message |
+| Sign-in | **Check** offers the harness's own sign-in methods as **Sign in** buttons; others are done outside Buzz. A signed-out harness gets a fresh process on the next message |
 | Permission prompts | During a turn, "allow once", or "allow always" when that is all it offers; refused otherwise |

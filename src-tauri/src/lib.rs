@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod script_frame;
 mod update_channel_config;
 mod update_channels;
 use archive::relay_archive;
@@ -87,6 +89,8 @@ mod media_context_menu;
 mod microphone;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
+#[cfg(any(target_os = "macos", test))]
+mod page_watch;
 #[cfg(target_os = "macos")]
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
@@ -136,7 +140,7 @@ use relay::{
     relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
     relay_sign_reminder, relay_sign_reminder_deletion, relay_sign_sidebar,
     relay_sign_thread_follows, relay_upload, relay_upload_begin, relay_upload_cancel,
-    relay_upload_chunk, relay_verify_signatures, relay_workflow_runs,
+    relay_upload_chunk, relay_verify_events, relay_verify_signatures, relay_workflow_runs,
 };
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 mod terminal;
@@ -910,6 +914,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_publish_thread_follows,
         relay_http,
         relay_http_cancel,
+        relay_verify_events,
         relay_verify_signatures,
         relay_workflow_runs,
         relay_admin::relay_admin_discover,
@@ -1146,8 +1151,82 @@ fn register_spellcheck_default() {
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
 }
 
+// macOS apps default to 256 open files; each running program uses about three descriptors.
+#[cfg(unix)]
+fn raised_nofile_soft_limit(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    if soft == libc::RLIM_INFINITY {
+        return None;
+    }
+    let target = if hard == libc::RLIM_INFINITY {
+        4096
+    } else {
+        hard.min(4096)
+    };
+    (soft < target).then_some(target)
+}
+
+#[cfg(unix)]
+fn raise_nofile_soft_limit() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limits` is a valid writable rlimit structure.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        eprintln!(
+            "Could not read the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    let Some(soft) = raised_nofile_soft_limit(limits.rlim_cur, limits.rlim_max) else {
+        return;
+    };
+    limits.rlim_cur = soft;
+    // SAFETY: `limits` preserves the hard limit returned by getrlimit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) } != 0 {
+        eprintln!(
+            "Could not raise the open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod nofile_limit_tests {
+    use super::raised_nofile_soft_limit;
+
+    #[test]
+    fn raises_a_low_limit_to_4096_with_an_unlimited_hard_limit() {
+        assert_eq!(
+            raised_nofile_soft_limit(256, libc::RLIM_INFINITY),
+            Some(4096)
+        );
+    }
+
+    #[test]
+    fn caps_the_new_limit_at_a_lower_hard_limit() {
+        assert_eq!(raised_nofile_soft_limit(256, 1024), Some(1024));
+    }
+
+    #[test]
+    fn leaves_a_soft_limit_above_4096_unchanged() {
+        assert_eq!(raised_nofile_soft_limit(8192, libc::RLIM_INFINITY), None);
+    }
+
+    #[test]
+    fn leaves_an_unlimited_soft_limit_unchanged() {
+        assert_eq!(
+            raised_nofile_soft_limit(libc::RLIM_INFINITY, libc::RLIM_INFINITY),
+            None
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(unix)]
+    raise_nofile_soft_limit();
     // One process-wide TLS provider before any client exists. Otherwise the
     // updater installs ring on its first check, and reqwest clients and
     // tokio-tungstenite sockets get ring or aws-lc-rs by startup order.
@@ -1320,6 +1399,8 @@ pub fn run() {
             reshow::install(app.handle());
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
+            #[cfg(target_os = "macos")]
+            page_watch::install(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {
@@ -1530,6 +1611,10 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
+    // Only macOS can refuse what the frame's content policy does not cover.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .register_asynchronous_uri_scheme_protocol(script_frame::SCHEME, script_frame::protocol);
     let app = builder
         .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())

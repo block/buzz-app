@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useRef,
   type KeyboardEvent,
   type ReactNode,
@@ -11,8 +12,8 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { XIcon } from "../../shared/design-system/icons";
-import { useModalBoundary } from "./useModalBoundary";
-import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
+import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
+import { ModalNavigationContext, useModalBoundary } from "./useModalBoundary";
 import {
   type readReviewOrigin,
   useReviewEntrance,
@@ -24,6 +25,7 @@ import styles from "./Messages.module.css";
  * Media is a viewer: opening and closing it never adds a step to history. */
 export function MediaReviewFrame({
   title,
+  navigated,
   label,
   isVideo,
   video,
@@ -48,7 +50,12 @@ export function MediaReviewFrame({
     canReturnToOrigin,
     returnOrigin,
   );
-  useModalBoundary(backdrop, frame, close, restoreFocus);
+  useModalBoundary(backdrop, frame, close, restoreFocus, navigated);
+  const leave = useCallback(() => {
+    if (!frame.current) return;
+    if (navigated) navigated.current = true;
+    close();
+  }, [close, frame, navigated]);
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: backdrop dismissal complements the close button and Escape shortcut.
     <div
@@ -57,7 +64,12 @@ export function MediaReviewFrame({
       data-dialog-layer=""
       role="presentation"
       onMouseDown={(event) => {
-        if (event.button === 0 && event.target === event.currentTarget)
+        if (
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          frame.current &&
+          !behindActiveOverlay(frame.current)
+        )
           dismiss(true);
       }}
     >
@@ -76,6 +88,22 @@ export function MediaReviewFrame({
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
+        onPlayCapture={({ currentTarget, target }) => {
+          // A queued play can arrive after another player has paused it.
+          // Decorative videos such as animated avatars play independently.
+          const players = 'audio, video:not([aria-hidden="true"])';
+          if (
+            !(target instanceof HTMLMediaElement) ||
+            target.paused ||
+            !target.matches(players) ||
+            !currentTarget.contains(target)
+          )
+            return;
+          for (const other of currentTarget.querySelectorAll<HTMLMediaElement>(
+            players,
+          ))
+            if (other !== target && !other.paused) other.pause();
+        }}
         onKeyDown={(event) => mediaKeyDown(event, isVideo, video, navigate)}
         aria-label={label}
       >
@@ -107,9 +135,9 @@ export function MediaReviewFrame({
           data-color-mode="dark"
           data-review-stage=""
         >
-          <MediaActionAnnouncements>{children}</MediaActionAnnouncements>
+          {children}
         </div>
-        {sidebar}
+        <ModalNavigationContext value={leave}>{sidebar}</ModalNavigationContext>
       </section>
     </div>,
     document.body,
@@ -118,6 +146,7 @@ export function MediaReviewFrame({
 
 type MediaReviewFrameProps = {
   title: string;
+  navigated?: RefObject<boolean>;
   label: string;
   isVideo: boolean;
   video: RefObject<HTMLVideoElement | null>;
@@ -159,7 +188,7 @@ function mediaKeyDown(
     !(target instanceof Element) ||
     !event.currentTarget.contains(target) ||
     target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [aria-label="Media comments"], [aria-label="Playback speed"]',
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [data-reading-surface], [aria-label="Playback speed"]',
     )
   )
     return;

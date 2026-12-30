@@ -319,7 +319,7 @@ it.each(["image", "video"] as const)(
         const input = screen.getByRole<ComposerInputElement>("textbox", {
           name: "Reply to thread",
         });
-        fireEvent.keyDown(input, { key: "ArrowUp" });
+        fireEvent.keyDown(input, { key: "ArrowUp", metaKey: true });
         const expected =
           scenario === "root" ? root : scenario === "exact" ? exact : reply;
         expect(input).toHaveAccessibleName("Edit message");

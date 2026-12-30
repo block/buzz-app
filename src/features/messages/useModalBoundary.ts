@@ -1,5 +1,11 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { createContext, useEffect, useRef, type RefObject } from "react";
 import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
+import { isToastHost } from "../../shared/design-system/ui/Toast";
+
+/** A portalled action can hand focus to its destination instead of the opener. */
+export const ModalNavigationContext = createContext<(() => void) | undefined>(
+  undefined,
+);
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])';
@@ -14,6 +20,7 @@ export function useModalBoundary(
   initialFocus: RefObject<HTMLElement | null>,
   close: () => void,
   restoreFocus?: RefObject<HTMLElement | null>,
+  navigated?: RefObject<boolean>,
 ) {
   const closeRef = useRef(close);
   const openerRef = useRef<HTMLElement | undefined>(undefined);
@@ -28,7 +35,9 @@ export function useModalBoundary(
     const opener = openerRef.current;
     const siblings = [...document.body.children].filter(
       (element): element is HTMLElement =>
-        element instanceof HTMLElement && element !== container,
+        element instanceof HTMLElement &&
+        element !== container &&
+        !isToastHost(element),
     );
     const previous = siblings.map((element) => ({
       element,
@@ -47,6 +56,14 @@ export function useModalBoundary(
       if (
         event.defaultPrevented ||
         behindActiveOverlay(initialFocus.current ?? container)
+      )
+        return;
+      // F6 puts focus on the toast card, one Tab before its first action.
+      if (
+        event.target instanceof Element &&
+        event.target
+          .closest("[data-sonner-toast]")
+          ?.querySelector("[data-reachable-over-modal]")
       )
         return;
       // Portalled dialogs, including non-modal controls, own their focus through Base UI.
@@ -100,6 +117,8 @@ export function useModalBoundary(
         else state.element.setAttribute("aria-hidden", state.ariaHidden);
       }
       const target = restoreFocus?.current ?? opener;
+      // A replacement destination owns focus after successful navigation.
+      if (navigated?.current) return;
       let handoffFocus: Element | null = null;
       const mayRestore = () =>
         available(target) &&
@@ -118,5 +137,5 @@ export function useModalBoundary(
         });
       }
     };
-  }, [backdrop, initialFocus, restoreFocus]);
+  }, [backdrop, initialFocus, restoreFocus, navigated]);
 }

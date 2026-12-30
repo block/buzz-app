@@ -220,82 +220,8 @@ it("renders comment mentions as names even though comment links stay inert", asy
     expect(mention.tagName).toBe("SPAN");
   }
   expect(
-    screen.getByLabelText("Media comments", { selector: "section" }),
+    screen.getByRole("complementary", { name: "Thread" }),
   ).not.toHaveTextContent("nostr:");
-});
-
-it("opens comments at the reply the reader was viewing behind the review", async () => {
-  const viewer = keypair();
-  const attachment = {
-    url: "https://fixture.test/image.png",
-    kind: "image" as const,
-  };
-  const root = message(viewer, "one", "Image", 1, [
-    ["imeta", `url ${attachment.url}`, "m image/png"],
-  ]);
-  const replies = [2, 3, 4].map((at) =>
-    message(viewer, "one", `Reply ${at}`, at, [["e", root.id, "", "reply"]]),
-  );
-  const reading = replies[1]?.id;
-  // The thread behind the review is scrolled past the root to the second reply.
-  const thread = document.createElement("div");
-  thread.dataset.messageScroller = "";
-  thread.innerHTML = `<div data-message-id="${root.id}"></div><div data-message-id="${reading}"></div>`;
-  document.body.append(thread);
-  const opener = document.createElement("button");
-  thread.append(opener);
-  const box = (top: number, bottom = top + 50) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-    }) as DOMRect;
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2000);
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this === thread) return box(100);
-      if (thread.contains(this)) {
-        const id = (this as HTMLElement).dataset?.messageId;
-        if (id) return box(id === root.id ? 0 : 90, id === root.id ? 90 : 150);
-      }
-      const message = this.closest<HTMLElement>("[data-message-id]");
-      if (message?.dataset.messageId === reading) {
-        const scroller = this.closest<HTMLElement>("[data-message-scroller]");
-        return box(240 - (scroller?.scrollTop ?? 0));
-      }
-      return box(0, 400);
-    },
-  );
-  const owner = reviewSession(viewer, [root, ...replies]);
-  try {
-    render(
-      <MediaReviewViewer
-        attachment={attachment}
-        session={owner.session}
-        scope="anchor-test"
-        channelId="one"
-        channelName="One"
-        messageId={root.id}
-        initialTime={0}
-        restoreFocus={{ current: opener }}
-        onOpenLink={() => false}
-        close={() => {}}
-      />,
-    );
-    await screen.findByText("Reply 4");
-    const comments = screen.getByLabelText("Media comments", {
-      selector: "section",
-    });
-    expect(comments.scrollTop).toBe(240);
-  } finally {
-    vi.restoreAllMocks();
-    thread.remove();
-  }
 });
 
 it("expands the branch holding the reading anchor when opened over a nested reply", async () => {
@@ -320,35 +246,16 @@ it("expands the branch holding the reading anchor when opened over a nested repl
   document.body.append(thread);
   const opener = document.createElement("button");
   thread.append(opener);
-  const box = (top: number, bottom = top + 50) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-    }) as DOMRect;
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2000);
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this === thread) return box(100);
-      if (
-        thread.contains(this) &&
-        (this as HTMLElement).dataset?.messageId === nested.id
-      )
-        return box(110, 160);
-      const comment = this.closest<HTMLElement>("[data-review-comment]");
-      if (comment?.dataset.reviewComment === nested.id) {
-        const scroller = this.closest<HTMLElement>("[data-message-scroller]");
-        return box(310 - (scroller?.scrollTop ?? 0));
-      }
-      return box(0, 400);
-    },
-  );
+  vi.spyOn(
+    thread.children[0] as Element,
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 0, 100, 50));
   const owner = reviewSession(viewer, [root, parent, nested]);
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  const placed: HTMLElement[] = [];
+  HTMLElement.prototype.scrollIntoView = function () {
+    placed.push(this);
+  };
   try {
     render(
       <MediaReviewViewer
@@ -364,12 +271,15 @@ it("expands the branch holding the reading anchor when opened over a nested repl
         close={() => {}}
       />,
     );
-    expect(await screen.findByText("Nested anchor")).toBeVisible();
-    const comments = screen.getByLabelText("Media comments", {
-      selector: "section",
-    });
-    expect(comments.scrollTop).toBe(310);
+    const anchor = await screen.findByText("Nested anchor");
+    await waitFor(() =>
+      expect(placed.some((row) => row.contains(anchor))).toBe(true),
+    );
+    expect(anchor).toBeVisible();
+    expect(anchor.closest("[data-message-id]")).not.toHaveFocus();
   } finally {
+    if (scroll) HTMLElement.prototype.scrollIntoView = scroll;
+    else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
     vi.restoreAllMocks();
     thread.remove();
   }

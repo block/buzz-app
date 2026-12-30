@@ -10,13 +10,8 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Messages.module.css";
 
-type BranchMessageProps = {
-  className?: string | undefined;
-} & Partial<Record<`data-${string}`, string | boolean | undefined>>;
-
 export type ReplyBranchProps = {
   message: ReactNode;
-  messageProps?: BranchMessageProps;
   layout: "thread" | "continuation";
   summary: ReactNode;
   label: string;
@@ -49,7 +44,6 @@ const placedSummary = <PlacedSummarySlot />;
  */
 export function ReplyBranch({
   message,
-  messageProps,
   layout,
   summary,
   label,
@@ -139,15 +133,7 @@ export function ReplyBranch({
       data-open={open && hasReplies}
       data-layout={layout}
     >
-      <div
-        {...messageProps}
-        ref={messageRef}
-        className={
-          messageProps?.className
-            ? `${styles.replyBranchMessage} ${messageProps.className}`
-            : styles.replyBranchMessage
-        }
-      >
+      <div ref={messageRef} className={styles.replyBranchMessage}>
         {placed ? (
           <PlacedSummary value={summaryBlock}>
             {message(summaryBlock ? placedSummary : null)}

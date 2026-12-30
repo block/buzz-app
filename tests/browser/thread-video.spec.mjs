@@ -309,12 +309,11 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
 
   const dialog = page.getByRole("dialog", { name: "Video review" });
   await expect(dialog).toBeVisible();
-  const comments = dialog.getByRole("region", { name: "Media comments" });
+  const comments = dialog.getByRole("region", { name: "Thread messages" });
   // All pages load so every video marker is available, while DOM stays windowed.
   await expect(
     comments.locator('ol[data-total-top-level="150"]'),
   ).toBeVisible();
-  await expect(dialog.getByText("176", { exact: true })).toBeVisible();
   // Opened from the thread root: stays at the oldest comment after eager paging.
   await expect(
     comments.getByText("Review comment 0", { exact: true }),
@@ -323,7 +322,7 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
   expect(initialMounted).toBeGreaterThan(0);
   expect(initialMounted).toBeLessThan(60);
   await expect(
-    comments.locator(`[data-review-comment="${nestedMarker.id}"]`),
+    comments.locator(`[data-message-id="${nestedMarker.id}"]`),
   ).toHaveCount(0);
 
   // Clicking a marker inside an on-screen collapsed branch flushes the branch
@@ -331,77 +330,40 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
   const onScreenMarker = dialog.getByRole("button", { name: /^Seek to 0:00,/ });
   await expect(onScreenMarker).toBeVisible();
   await onScreenMarker.click();
-  const nearTarget = comments.locator(
-    `[data-review-comment="${nearMarker.id}"]`,
-  );
+  const nearTarget = comments.locator(`[data-message-id="${nearMarker.id}"]`);
   await expect(nearTarget).toBeVisible();
-  await expect(nearTarget).toHaveAttribute("data-selected", "true");
-  await expect
-    .poll(() =>
-      comments.evaluate((pane, id) => {
-        const node = pane.querySelector(`[data-review-comment="${id}"]`);
-        if (!node) return null;
-        const port = pane.getBoundingClientRect();
-        const box = node.getBoundingClientRect();
-        return {
-          inView: box.top >= port.top - 2 && box.bottom <= port.bottom + 2,
-          bottomGap: Math.abs(port.bottom - box.bottom),
-        };
-      }, nearMarker.id),
-    )
-    .toEqual({ inView: true, bottomGap: expect.any(Number) });
+  const expectInThread = (id) =>
+    expect
+      .poll(() =>
+        comments.evaluate((pane, messageId) => {
+          const node = pane.querySelector(`[data-message-id="${messageId}"]`);
+          if (!node) return false;
+          const port = pane.getBoundingClientRect();
+          const box = node.getBoundingClientRect();
+          return box.top >= port.top - 2 && box.bottom <= port.bottom + 2;
+        }, id),
+      )
+      .toBe(true);
+  await expectInThread(nearMarker.id);
 
   // Then click the far marker inside an unmounted collapsed branch.
   const marker = dialog.getByRole("button", { name: /^Seek to 0:01,/ });
   await expect(marker).toBeVisible();
   await marker.click();
 
-  const target = comments.locator(`[data-review-comment="${nestedMarker.id}"]`);
+  const target = comments.locator(`[data-message-id="${nestedMarker.id}"]`);
   await expect(target).toBeVisible();
-  await expect(target).toHaveAttribute("data-selected", "true");
   await expect(target).toContainText("Far nested marker");
-  // An unmounted comment jumped to from above lands at the bottom edge, matching
-  // `scrollIntoView({ block: "nearest" })`.
-  await expect
-    .poll(() =>
-      comments.evaluate((pane, id) => {
-        const node = pane.querySelector(`[data-review-comment="${id}"]`);
-        if (!node) return null;
-        const port = pane.getBoundingClientRect();
-        const box = node.getBoundingClientRect();
-        return {
-          inView: box.top >= port.top - 2 && box.bottom <= port.bottom + 2,
-          bottomGap: Math.abs(port.bottom - box.bottom),
-        };
-      }, nestedMarker.id),
-    )
-    .toEqual({ inView: true, bottomGap: expect.any(Number) });
-  const landedGap = await comments.evaluate((pane, id) => {
-    const node = pane.querySelector(`[data-review-comment="${id}"]`);
-    return Math.abs(
-      pane.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom,
-    );
-  }, nestedMarker.id);
-  expect(landedGap).toBeLessThanOrEqual(24);
+  await expectInThread(nestedMarker.id);
   // If the selected comment grows (e.g. an image without dimensions loads),
   // its entire height stays inside the viewport.
   await comments.evaluate((pane, id) => {
-    const node = pane.querySelector(`[data-review-comment="${id}"]`);
+    const node = pane.querySelector(`[data-message-id="${id}"]`);
     const spacer = document.createElement("div");
     spacer.style.height = "200px";
     node.append(spacer);
   }, nestedMarker.id);
-  await expect
-    .poll(() =>
-      comments.evaluate((pane, id) => {
-        const node = pane.querySelector(`[data-review-comment="${id}"]`);
-        if (!node) return false;
-        const port = pane.getBoundingClientRect();
-        const box = node.getBoundingClientRect();
-        return box.top >= port.top - 2 && box.bottom <= port.bottom + 2;
-      }, nestedMarker.id),
-    )
-    .toBe(true);
+  await expectInThread(nestedMarker.id);
   // DOM remains bounded after jumping deep into the thread.
   expect(await comments.locator("[data-owner]").count()).toBeLessThan(60);
 
@@ -411,10 +373,10 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
     pane.scrollTop = 0;
   });
   const firstComment = comments
-    .locator("[data-review-comment]")
+    .locator("[data-message-id]")
     .filter({ hasText: "Review comment 0" });
   await expect(firstComment).toBeVisible();
-  const firstCommentId = await firstComment.getAttribute("data-review-comment");
+  const firstCommentId = await firstComment.getAttribute("data-message-id");
   expect(firstCommentId).toBeTruthy();
   await hoverMessage(firstComment);
   const copyLink = firstComment.getByRole("button", {
@@ -435,7 +397,7 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
   await expect
     .poll(() =>
       comments.evaluate((pane, id) => {
-        const node = pane.querySelector(`[data-review-comment="${id}"]`);
+        const node = pane.querySelector(`[data-message-id="${id}"]`);
         if (!node) return null;
         return {
           scrollTop: pane.scrollTop,

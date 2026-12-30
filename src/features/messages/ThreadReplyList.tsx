@@ -26,7 +26,7 @@ import styles from "./Messages.module.css";
 import { DayDivider } from "./MessageTimestamp";
 import type { MinimizedMessages } from "./minimized-messages";
 import { RelayedRunPreview } from "./RelayedRunPreview";
-import { ReplyBranch, type ReplyBranchProps } from "./ReplyBranch";
+import { ReplyBranch } from "./ReplyBranch";
 import { ReplySummary } from "./ReplySummary";
 import type {
   ThreadCommitOptions,
@@ -86,12 +86,7 @@ export type ThreadReplyListProps = {
   expanded: ReadonlySet<string>;
   setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
   keepRowMounted: (id: string) => () => void;
-  /** Present for full threads that fold activity, relayed, and gutter runs. */
-  panel?: ThreadPanelListConfig | undefined;
-  smallAvatar?: boolean | undefined;
-  getMessageProps?:
-    | ((item: ThreadReplyItem) => ReplyBranchProps["messageProps"])
-    | undefined;
+  panel: ThreadPanelListConfig;
   onOpenLink: (url: string, origin?: MessageLinkOrigin) => boolean;
   onOpenMediaReview?:
     | ((
@@ -134,8 +129,6 @@ export const ThreadReplyList = memo(function ThreadReplyList({
   setExpanded,
   keepRowMounted,
   panel,
-  smallAvatar = false,
-  getMessageProps,
   onOpenLink,
   onOpenMediaReview,
   mediaTime,
@@ -164,7 +157,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
         requestRows,
         children,
       } = item;
-      const localOnly = panel?.localOnly;
+      const localOnly = panel.localOnly;
       const unreadLabel = unreadCount
         ? `${unreadCount} new in available replies`
         : undefined;
@@ -180,27 +173,23 @@ export const ThreadReplyList = memo(function ThreadReplyList({
           <MessageRow
             localOnly={localOnly}
             branchSummary={branchSummary}
-            {...(panel && {
-              representedAgents: stableActivity.agents(
-                entry.id,
-                presentation.representedAgents.get(entry.id),
-              ),
-              repliedAgents: stableActivity.agents(
-                `replied:${entry.id}`,
-                presentation.repliedAgents.get(entry.id),
-              ),
-              stoppedRequest: requestId
-                ? requestRows.get(requestId)
-                : undefined,
-              participantProfiles: profiles,
-              layout: continuation ? "continuation" : "thread",
-            })}
+            representedAgents={stableActivity.agents(
+              entry.id,
+              presentation.representedAgents.get(entry.id),
+            )}
+            repliedAgents={stableActivity.agents(
+              `replied:${entry.id}`,
+              presentation.repliedAgents.get(entry.id),
+            )}
+            stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
+            participantProfiles={profiles}
+            layout={continuation ? "continuation" : "thread"}
             anchoredAgents={
-              panel?.anchoredAgents
+              panel.anchoredAgents
                 ? stableActivity.agents("anchored", panel.anchoredAgents)
                 : undefined
             }
-            anchorsWork={panel?.workAnchorRows?.has(entry.id)}
+            anchorsWork={panel.workAnchorRows?.has(entry.id)}
             recordedActivity={stableActivity.activity(
               entry.id,
               recordedActivity,
@@ -210,9 +199,9 @@ export const ThreadReplyList = memo(function ThreadReplyList({
             extensions={localOnly ? undefined : extensions}
             session={localOnly ? undefined : session}
             scope={scope}
-            onReply={panel?.onReply}
+            onReply={panel.onReply}
             row={entry}
-            getThreadRoot={panel?.getThreadRoot}
+            getThreadRoot={panel.getThreadRoot}
             stackPrevious={inside || continuation}
             previousOwnsSurface={!inside && previousOwnsSurface}
             stackNext={inside || stackNext}
@@ -220,21 +209,20 @@ export const ThreadReplyList = memo(function ThreadReplyList({
             agentPubkeys={agentPubkeys}
             media={session.media}
             onOpenLink={onOpenLink}
-            canOpenLink={panel?.canOpenLink}
-            minimized={panel?.minimized.get(entry.id)}
-            keepExpanded={panel?.kept.has(entry.id)}
-            relayOpen={panel?.openRelays.has(entry.id)}
-            onRelayOpenChange={panel?.onRelayOpenChange}
+            canOpenLink={panel.canOpenLink}
+            minimized={panel.minimized.get(entry.id)}
+            keepExpanded={panel.kept.has(entry.id)}
+            relayOpen={panel.openRelays.has(entry.id)}
+            onRelayOpenChange={panel.onRelayOpenChange}
             day={!inside && day}
-            smallAvatar={smallAvatar}
-            compactAvatar={!smallAvatar && depth > 0}
+            compactAvatar={depth > 0}
             retry={localOnly ? undefined : session.messages.retry}
             keepMounted={keepRowMounted}
-            onExpandDetails={panel?.onExpandDetails}
-            onAutoOpenDetails={panel?.onAutoOpenDetails}
+            onExpandDetails={panel.onExpandDetails}
+            onAutoOpenDetails={panel.onAutoOpenDetails}
             detailsState={detailsState}
-            latest={!inside && entry.id === panel?.lastMessageId}
-            conversationKind={panel?.conversationKind}
+            latest={!inside && entry.id === panel.lastMessageId}
+            conversationKind={panel.conversationKind}
             {...(rowMediaTime ? { onMediaTime: rowMediaTime } : {})}
             {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
           />
@@ -243,7 +231,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
       const renderHistory = (entry: ChannelMessage) => (
         <div
           ref={
-            entry.id === panel?.selectedMessageId
+            entry.id === panel.selectedMessageId
               ? panel.selectedHistoryRef
               : undefined
           }
@@ -251,30 +239,25 @@ export const ThreadReplyList = memo(function ThreadReplyList({
           {renderMessage(entry, true)}
         </div>
       );
-      const toggleGroup = () => panel?.toggleActivity(group?.ids ?? [row.id]);
+      const toggleGroup = () => panel.toggleActivity(group?.ids ?? [row.id]);
       // A line that can fold into a group has no work under it, and its
       // expansion clips what it holds, a focus ring at its edge included. Its
       // branch's summary follows the expansion.
-      const folds =
-        !!panel && (row.audience === "agents" || !!row.relayedFrom?.verified);
+      const folds = row.audience === "agents" || !!row.relayedFrom?.verified;
       // Any other row places the summary, above the work it started. A row
       // with replies is always shown here: `groups` holds no row that has
       // replies, so such a row is neither hidden nor grouped. Grouping one
       // would hide it: a row that places its summary would take the summary
       // with it, and a line that folds would leave its summary on screen under
       // no message.
-      const message = (summary: ReactNode) =>
-        panel ? (
-          <>
-            <ActivityExpansion open={!group} enabled={folds}>
-              {renderMessage(row, false, folds ? undefined : summary)}
-            </ActivityExpansion>
-            {folds && summary}
-          </>
-        ) : (
-          renderMessage(row, false, summary)
-        );
-      const branchMessageProps = getMessageProps?.(item);
+      const message = (summary: ReactNode) => (
+        <>
+          <ActivityExpansion open={!group} enabled={folds}>
+            {renderMessage(row, false, folds ? undefined : summary)}
+          </ActivityExpansion>
+          {folds && summary}
+        </>
+      );
       return (
         <>
           {unreadLine && (
@@ -291,7 +274,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
               Earlier reply unavailable in loaded history.
             </p>
           )}
-          {group && panel && (
+          {group && (
             <div data-activity-group-id={group.ids[0]}>
               {/* A relayed or gutter run lists its lines without their own dividers. */}
               {day &&
@@ -372,9 +355,6 @@ export const ThreadReplyList = memo(function ThreadReplyList({
           )}
           <ReplyBranch
             message={message}
-            {...(branchMessageProps
-              ? { messageProps: branchMessageProps }
-              : {})}
             hasReplies={descendants.length > 0}
             layout={continuation ? "continuation" : "thread"}
             label={`View ${descendants.length} ${descendants.length === 1 ? "reply" : "replies"}${unreadLabel ? `. ${unreadLabel}` : ""}`}
@@ -414,7 +394,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
                 {children.map((child) => (
                   <li
                     key={child.id}
-                    ref={panel?.rowRef(child)}
+                    ref={panel.rowRef(child)}
                     className={styles.replyItem}
                     data-layout={child.continuation ? "continuation" : "thread"}
                     data-reply-continuation={
@@ -447,8 +427,6 @@ export const ThreadReplyList = memo(function ThreadReplyList({
       resolveName,
       expanded,
       setExpanded,
-      smallAvatar,
-      getMessageProps,
     ],
   );
 
@@ -464,7 +442,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
       listRef={listRef}
       listClassName={styles.threadList}
       itemClassName={styles.replyItem}
-      rowRef={panel?.rowRef}
+      rowRef={panel.rowRef}
       onCommitted={onCommitted}
       renderUnit={renderItemContent}
     />

@@ -1333,7 +1333,9 @@ for (const imagesOnly of [true, false]) {
       await expect(review).toBeVisible();
       await expect
         .poll(() =>
-          review.locator("video").evaluate((video) => video.currentTime),
+          review
+            .locator("video[data-review-media]")
+            .evaluate((video) => video.currentTime),
         )
         .toBeGreaterThan(0);
       await page.keyboard.press("Escape");
@@ -1602,7 +1604,9 @@ for (const expanded of [false, true]) {
     await expect(review).toBeVisible();
     await expect
       .poll(() =>
-        review.locator("video").evaluate((video) => video.currentTime),
+        review
+          .locator("video[data-review-media]")
+          .evaluate((video) => video.currentTime),
       )
       .toBeGreaterThan(0);
     await page.keyboard.press("Escape");

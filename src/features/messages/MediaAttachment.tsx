@@ -38,7 +38,6 @@ import { useModalBoundary } from "./useModalBoundary";
 import { useMediaElementSource } from "./use-media-element-source";
 import { isNativeMediaSource } from "./attachment-source";
 import { MediaContextMenu } from "./MediaContextMenu";
-import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
 import {
   liveKey,
   type PlaybackHandoff,
@@ -845,7 +844,7 @@ export function MediaViewer({
             }
           />
         </div>
-        <MediaActionAnnouncements>{children}</MediaActionAnnouncements>
+        {children}
       </section>
     </div>
   );

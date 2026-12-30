@@ -421,7 +421,6 @@ const isPreview = (access: ReturnType<typeof threadAccess>) =>
   access !== "member" && access !== "other";
 /** What a comment box needs to start as this thread's reply box does. */
 export type MediaReplyBox = Readonly<{
-  latestOwn(): boolean;
   composerDefault?: ReturnType<typeof useComposerDefault>;
 }>;
 /** Whether this panel can show a reply box that starts from the viewer's
@@ -752,7 +751,6 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         <ThreadBody
           {...props}
           mainComposer
-          replyBox={replyBox}
           key={opening.revision}
           view={opening.view}
           reading={opening.reading}
@@ -920,7 +918,6 @@ function OwnedThreadPanel({
   ) : view ? (
     <ThreadBody
       mainComposer
-      replyBox={replyBox}
       intro={intro}
       body={body}
       trailing={trailing}
@@ -978,8 +975,13 @@ type ThreadBodyProps = Omit<
   | "onDifferentThread"
   | "onRetryNavigation"
 > & {
-  replyBox: MediaReplyBox["latestOwn"];
   view: ThreadView;
+  Composer?: typeof MessageComposer;
+  /** A host can reveal a row already verified in this view without retargeting the reader. */
+  revealLoaded?: boolean;
+  /** A restored reading position is not a new arrival. */
+  revealMark?: boolean;
+  playback?: { url: string; seek(seconds: number): void } | undefined;
   reading?: ThreadReading | undefined;
   captureReading?: RefObject<CaptureReading | undefined> | undefined;
   /** Only the panel that claimed the workspace draft may offer it here. */
@@ -993,6 +995,10 @@ type ThreadBodyProps = Omit<
 /** Shared reader and composer. The host owns the view's lifetime, navigation,
  * header and dismissal. Changing the surrounding frame must not reopen it. */
 export function ThreadBody({
+  Composer = MessageComposer,
+  revealLoaded,
+  revealMark = true,
+  playback,
   localOnly,
   intro,
   body,
@@ -1036,7 +1042,6 @@ export function ThreadBody({
   selectionFailure,
   onResolvedRoot,
   routePending,
-  replyBox,
   mainComposer = false,
 }: ThreadBodyProps) {
   const DraftBoundary = mainComposer ? MainComposer : Fragment;
@@ -2329,17 +2334,20 @@ export function ThreadBody({
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
       ),
-    mark: !(
-      navigation?.target.kind === "conversation" &&
-      navigation.target.panel === "members"
-    ),
+    mark:
+      revealMark &&
+      !(
+        navigation?.target.kind === "conversation" &&
+        navigation.target.panel === "members"
+      ),
     settled: revealSettled,
     messageId,
     signal: active ? revealSignal : undefined,
     ready:
       !offeringLink &&
       snapshot.targetStatus === "ready" &&
-      snapshot.target?.id === messageId,
+      (snapshot.target?.id === messageId ||
+        (!!revealLoaded && rows.some((row) => row.id === messageId))),
     complete: completeTarget,
     prepare: prepareTarget,
     // A notch between preparing and placing must not glide off the target.
@@ -2537,7 +2545,7 @@ export function ThreadBody({
         hasMediaComments,
         attachments,
         subthreadId ? { subthreadId, sourceThreadId } : undefined,
-        { latestOwn: replyBox, composerDefault },
+        { composerDefault },
       );
     },
     [
@@ -2546,7 +2554,6 @@ export function ThreadBody({
       hasMediaComments,
       subthreadId,
       sourceThreadId,
-      replyBox,
       composerDefault,
     ],
   );
@@ -2596,17 +2603,19 @@ export function ThreadBody({
   }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
   const seekFor = useCallback(
     (comment: ChannelMessage) => {
-      const target = targetFor(comment);
+      const target = targetFor(comment, playback?.url);
       if (
         !target ||
         comment.diff ||
         !parseMediaTimeReply(comment.forward?.note ?? comment.content)
       )
         return;
+      if (playback && target.attachment.url === playback.url)
+        return playback.seek;
       if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
       return seekHandler(comment);
     },
-    [targetFor, viewerAvailable, inline, rootId, seekHandler],
+    [targetFor, playback, viewerAvailable, inline, rootId, seekHandler],
   );
   useLayoutEffect(() => {
     incomingRelays.current.clear();
@@ -3706,7 +3715,7 @@ export function ThreadBody({
       )}
       {composerRoot && (
         <DraftBoundary>
-          <MessageComposer
+          <Composer
             evidenceOwner={hostComposerProvenance}
             onFocusedRemoval={focusArchivedHistory}
             key={`${scope}:${channelId}:${composerRoot.id}`}

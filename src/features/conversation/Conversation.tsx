@@ -232,8 +232,8 @@ export function ConversationChannel(props: ChannelProps) {
         renderDialogs={props.renderDialogs}
       >
         {children}
+        {review && <ConversationMediaReview {...review} />}
       </ConversationActionProviders>
-      {review && <ConversationMediaReview {...review} />}
     </Provider>
   );
   return (
@@ -332,8 +332,17 @@ function Provider({
 }
 
 function ConversationMediaReview(props: MediaReview) {
-  const { session, scope, channelId, channelName, extensions, onOpenLink } =
-    useConversation();
+  const {
+    session,
+    scope,
+    channelId,
+    channelName,
+    extensions,
+    onOpenLink,
+    canOpenLink,
+    soloConversation,
+    conversationKind,
+  } = useConversation();
   return (
     <MediaReviewViewer
       session={session}
@@ -342,6 +351,9 @@ function ConversationMediaReview(props: MediaReview) {
       channelName={channelName}
       extensions={extensions}
       onOpenLink={onOpenLink}
+      canOpenLink={canOpenLink}
+      soloConversation={soloConversation}
+      conversationKind={conversationKind}
       {...props}
     />
   );

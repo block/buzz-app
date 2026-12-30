@@ -69,6 +69,7 @@ export function PanelMediaCard({
           channelId={channelId}
           channelName={channelName}
           extensions={extensions}
+          canOpenLink={context?.canOpen}
           onOpenLink={(url) =>
             context?.push?.(url) ?? context?.open(url) ?? false
           }

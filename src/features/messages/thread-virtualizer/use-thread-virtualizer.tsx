@@ -115,7 +115,6 @@ export type UseThreadVirtualizerOptions = {
   tallLatest?: ((pane: HTMLElement) => HTMLElement | undefined) | undefined;
   onLanded?: (() => void) | undefined;
   onResize?: (() => void) | undefined;
-  followBottom?: boolean | undefined;
 };
 
 export type ThreadVirtualizerHandle = {
@@ -158,7 +157,6 @@ export function useThreadVirtualizer({
   tallLatest,
   onLanded,
   onResize,
-  followBottom,
 }: UseThreadVirtualizerOptions): ThreadVirtualizerHandle {
   const callbacks = useRef({ onNavigate, tallLatest, onLanded, onResize });
   callbacks.current = { onNavigate, tallLatest, onLanded, onResize };
@@ -173,7 +171,6 @@ export function useThreadVirtualizer({
     return new ThreadScrollController({
       layout,
       beforePaint: flushSync,
-      followBottom,
       onNavigate: () => callbacks.current.onNavigate?.(),
       tallLatest: (pane) => callbacks.current.tallLatest?.(pane),
       onLanded: () => callbacks.current.onLanded?.(),

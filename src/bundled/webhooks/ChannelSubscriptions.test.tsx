@@ -914,7 +914,7 @@ it("offers every integration when none is shared yet or the relay can't say", as
   ];
   await setup({ owners, policy: "" });
   await openAdd();
-  await screen.findByText(/No other integrations here are shared/);
+  await screen.findByText(/No other integrations here are listed/);
   expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
   fireEvent.click(
     screen.getByRole("checkbox", { name: /Show all integrations/ }),

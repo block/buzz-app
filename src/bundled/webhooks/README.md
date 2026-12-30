@@ -40,7 +40,7 @@ Cards read the message's signed `message-data` tag. Text is shown as text, and l
 
 On Buzz desktop in a community with a webhook gateway, open **Integrations** in the channel header. Each row shows a sender, its verified owner when available and what it posts. Channel managers can choose **Add integration** and search by name, owner or public key.
 
-The list shows your own integrations and ones shared for reuse. Choose **Show all integrations** for the rest, and check with the owner before adding one of those.
+The list shows your own integrations and ones listed for reuse. Choose **Show all integrations** for the rest, and check with the owner before adding one of those.
 
 Check the owner and sender key. Buzz uses the service from a registration it has seen in this session. For other senders, the name can suggest a logo and filters. Use **Change service** to correct a suggestion. If Buzz can’t identify the service, choose one to see its filters.
 
@@ -60,11 +60,11 @@ Channels subscribe by default. To let each request choose its channel, enable ca
 
 Eligible channels can subscribe to all events, so limit them at the service.
 
-## Sharing for reuse
+## Listing for reuse
 
-Choose **Let other channels use this** when you create an integration, or turn it on later on the integration’s page. It’s off by default. It’s for integrations other channels can filter for themselves, so webhooks that choose their own destination don’t offer it.
+Choose **List for reuse** when you create an integration, or turn it on later on the integration’s page. It’s off by default, which only keeps the integration out of other people’s default list. It’s for integrations other channels can filter for themselves, so webhooks that choose their own destination don’t offer it.
 
-The setting is the sender’s own `channel_add_policy` (kind 10100), which its community’s sign-in server signs. Only an explicit `anyone` counts as shared. A sender that never set one can still be added by anyone, but is listed only under **Show all integrations**. Turning the setting off saves `owner_only`, so other people can’t add the sender to more channels. Channels that already use it keep it.
+The setting is the sender’s own `channel_add_policy` (kind 10100), which its community’s sign-in server signs. Only an explicit `anyone` counts as listed. A sender that never set one can still be added by anyone, but is listed only under **Show all integrations**. Turning the setting off saves `owner_only`, so other people can’t add the sender to more channels. Channels that already use it keep it.
 
 ## Testing and cleanup
 

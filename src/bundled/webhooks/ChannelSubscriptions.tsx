@@ -310,13 +310,13 @@ function IntegrationPicker({
         picker
       ) : (
         <p className={styles.help}>
-          No other integrations here are shared for reuse.
+          No other integrations here are listed for reuse.
         </p>
       )}
       {suggested.length < available.length && (
         <Checkbox
           label="Show all integrations"
-          description="Includes ones their owners haven’t shared for reuse. Check with the owner before adding one."
+          description="Includes ones not listed for reuse. Check with the owner before adding one."
           checked={showAll}
           disabled={disabled}
           onCheckedChange={setShowAll}

@@ -12,11 +12,11 @@ const DESCRIPTIONS = {
   anyone:
     "Everyone sees it when they add an integration to a channel. If you turn this off, only you can add it to more channels.",
   owner_only:
-    "Only you can add it to more channels. Channels that already use it keep it.",
+    "Not listed, and only you can add it to more channels. Channels that already use it keep it.",
   nobody:
-    "Nobody can add it to more channels. Channels that already use it keep it.",
+    "Not listed, and nobody can add it to more channels. Channels that already use it keep it.",
   unset:
-    "Other people see it only under Show all integrations when they add one to a channel.",
+    "Not listed by default. Other people can still add it from Show all integrations.",
   unknown: "",
 };
 
@@ -75,7 +75,7 @@ export function ReuseSwitch({
   return (
     <section aria-label="Reuse" className={styles.section}>
       <SwitchPreferenceRow
-        label="Let other channels use this"
+        label="List for reuse"
         description={policy ? DESCRIPTIONS[policy] : ""}
         checked={(saving ?? policy) === "anyone"}
         disabled={!policy || policy === "unknown" || !!saving}
@@ -87,7 +87,7 @@ export function ReuseSwitch({
       {policy === "unknown" && (
         <>
           <ErrorText>
-            {!error && "Couldn’t check whether other channels can use this."}
+            {!error && "Couldn’t check whether this is listed for reuse."}
           </ErrorText>
           <div className={styles.buttons}>
             <Button

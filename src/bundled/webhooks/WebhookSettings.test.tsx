@@ -2215,8 +2215,7 @@ it("deletes the registration without archiving a shared source", async () => {
   expect(session.archives.request).not.toHaveBeenCalled();
 });
 
-const reuse = () =>
-  screen.findByRole("switch", { name: "Let other channels use this" });
+const reuse = () => screen.findByRole("switch", { name: "List for reuse" });
 const policiesSent = (requests: readonly AuthenticatedRequest[]) =>
   requests
     .filter((request) => request.path === ATTEST)
@@ -2230,7 +2229,7 @@ it("shares a new integration only when asked, and never one whose caller picks t
   const { requests } = await setup();
   await ready();
   const share = () =>
-    screen.queryByRole("checkbox", { name: /Let other channels use this/ });
+    screen.queryByRole("checkbox", { name: /List for reuse/ });
   fireEvent.click(must(share()));
   toggleRouting();
   expect(share()).toBeNull();
@@ -2244,9 +2243,7 @@ it("shares a new integration only when asked, and never one whose caller picks t
 it("creates the integration but says so when sharing it wasn't saved", async () => {
   await setup({ savesPolicy: false });
   await ready();
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: /Let other channels use this/ }),
-  );
+  fireEvent.click(screen.getByRole("checkbox", { name: /List for reuse/ }));
   create();
   await waitFor(() => expect(delivery()).toContain("Integration created"));
   expect(screen.getByRole("alert").textContent).toMatch(/Couldn’t confirm/);
@@ -2268,7 +2265,7 @@ it("lets the owner share an existing integration and stop sharing it", async () 
   await waitFor(() => expect(disabled(control)).toBe(false));
   expect(control.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(control);
-  await screen.findByText(/Only you can add it to more channels/);
+  await screen.findByText(/only you can add it to more channels/);
   expect(control.getAttribute("aria-checked")).toBe("false");
   expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
 });

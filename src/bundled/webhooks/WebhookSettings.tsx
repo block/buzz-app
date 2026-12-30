@@ -906,7 +906,7 @@ function Form({
       <>
         <ErrorText>
           {shareUnsaved &&
-            "Couldn’t confirm that other channels can use this. Check the setting on the integration’s page."}
+            "Couldn’t confirm that this is listed for reuse. Check the setting on the integration’s page."}
         </ErrorText>
         <Setup
           registered={registered}
@@ -987,8 +987,8 @@ function Form({
       </Field>
       {mode === "channel_subscriptions" && (
         <Checkbox
-          label="Let other channels use this"
-          description="Lists it for everyone who adds an integration to a channel. Otherwise people see it only under Show all integrations."
+          label="List for reuse"
+          description="Shows it to everyone who adds an integration to a channel. Unlisted ones are still available under Show all integrations."
           checked={reusable}
           disabled={bound}
           onCheckedChange={setReusable}

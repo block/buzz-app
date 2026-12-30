@@ -753,6 +753,18 @@ export class AcpRuntime {
    * busy turns finish on the old one. */
   private signedOut(entry: Entry, { generation }: Settled) {
     if (!generation || generation !== entry.generation) return;
+    this.restart(entry);
+  }
+
+  /** The owner signed in to `stored`'s harness: if it is still this agent's
+   * launch, its next turns start a process that reads the new sign-in. */
+  signedIn(key: AgentKey, stored: unknown) {
+    const entry = this.agents.get(key);
+    if (entry && launchOf(entry.config) === launchOf(config(stored)))
+      this.restart(entry);
+  }
+
+  private restart(entry: Entry) {
     entry.generation = { id: ++this.generations, launch: entry.config };
     entry.sessions.restart();
     entry.harness.reap();

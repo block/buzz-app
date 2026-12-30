@@ -54,7 +54,10 @@ import { createMemberAdministration } from "../channel-members/administration";
 import { createChannelLifecycle } from "./channel-lifecycle";
 import { createChannelDetails } from "./channel-details";
 import { canonicalDetailsName } from "./channel-details-protocol";
-import { channelIdentityUnsupported } from "./channel-labels";
+import {
+  channelIdentityUnsupported,
+  groupsUnsupported,
+} from "./channel-labels";
 import { createWorkflows } from "../workflows/capability";
 import {
   isWorkflowOperation,
@@ -96,7 +99,8 @@ import {
 import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
-import { createUnread } from "./unread";
+import type { ActivityRow, ActivityTarget } from "./activity-api";
+import { createUnread, type RelayUnreadMessages } from "./unread";
 import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
 import { createActivityStore } from "./activity-store";
 import {
@@ -107,6 +111,8 @@ import {
   createActivityUnread,
   indexRows,
   messageScope,
+  relayUnreadMessages,
+  rowSeen,
 } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
@@ -1873,6 +1879,7 @@ export function createRelaySession(
           ...(transport.liveLag !== undefined
             ? { liveLag: transport.liveLag }
             : {}),
+          groups: transport.groups,
           media: (url, size) => transport.media(url, size),
           statuses: {
             image: (author) => {
@@ -1969,6 +1976,7 @@ export function createRelaySession(
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
     writer: transport?.channelDetails,
     labels: transport?.channelIdentity === true,
+    mentionableGroups: transport?.mentionableGroups === true,
     viewer: transport?.viewer ?? "",
     relayAuthor: transport?.relayAuthor ?? "",
     rosterAuthors,
@@ -2446,6 +2454,7 @@ export function createRelaySession(
     showRelay: activityMode === "on",
   });
   void reads.ready.then(() => threadFollows.refresh());
+  let relayUnread: RelayUnreadMessages | undefined;
   const unread = createUnread({
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
@@ -2466,6 +2475,17 @@ export function createRelaySession(
       transport?.activityApi && activityMode === "on",
     ),
     foldTiming,
+    ...(transport?.activityApi && activityMode === "on"
+      ? {
+          relayUnread: {
+            in: (channelId) => relayUnread?.in(channelId) ?? [],
+            has: (messageId) => relayUnread?.has(messageId) ?? true,
+            marked: (channelId, rootId) =>
+              relayUnread?.marked(channelId, rootId) ?? false,
+            rows: () => relayUnread?.rows(),
+          },
+        }
+      : {}),
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2503,9 +2523,11 @@ export function createRelaySession(
       ? createActivityStore({
           host: transport.activityApi,
           storage: options.activityStorage ?? browserActivityStorage(readScope),
+          evidenceSeq: unread.evidenceSeq,
         })
       : undefined;
   if (relayActivity) {
+    relayUnread = relayUnreadMessages(relayActivity, unread.event);
     const syncNipRsSettled = () => {
       if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
@@ -2517,28 +2539,47 @@ export function createRelaySession(
    * its agents or its badge has none. */
   const inboxViews = new Set<object>();
   let retainListed = () => {};
+  /** Counts one view of Activity until `stop`, which it wraps. */
+  const inboxView = (stop: () => void) => {
+    const view = {};
+    inboxViews.add(view);
+    retainListed();
+    return () => {
+      inboxViews.delete(view);
+      stop();
+    };
+  };
   const unreadCapability = relayActivity
     ? createActivityUnread({
         base:
           activityMode === "on"
             ? {
                 ...unread.capability,
-                subscribeInbox(listener) {
-                  const stop = unread.capability.subscribeInbox(listener);
-                  const view = {};
-                  inboxViews.add(view);
-                  retainListed();
-                  return () => {
-                    inboxViews.delete(view);
-                    stop();
-                  };
-                },
+                subscribeInbox: (listener) =>
+                  inboxView(unread.capability.subscribeInbox(listener)),
+                subscribeRowInbox: (listener) =>
+                  inboxView(unread.capability.subscribeRowInbox(listener)),
               }
             : unread.capability,
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
+        eventSeq: unread.eventSeq,
+        evidenceSeq: unread.evidenceSeq,
+        eventsRevision: unread.eventsRevision,
         projection: unread.messageProjection,
+        seen: unread.seen,
+        dmThreadReply: unread.dmThreadReply,
+        subscribeInboxProjection: unread.capability.subscribeInbox,
+        channelRevision: unread.channelRevision,
+        subscribeChannelChanges: unread.subscribeChannelChanges,
+        isDm: (channelId) =>
+          channels.queries
+            .list()
+            .channels.some(
+              (channel) =>
+                channel.id === channelId && channel.channelType === "dm",
+            ),
         ...(quietAgents && {
           quietAgents: {
             suppress({ kind, channelId, rootId, preview }) {
@@ -2574,32 +2615,31 @@ export function createRelaySession(
       })
     : unread.capability;
   if (relayActivity && activityMode === "on") {
-    // Sync relay-muted thread rows so a local tag never overrides a muted
-    // thread's later untagged replies. Saved rows can predate a mute made
-    // elsewhere, so wait for this session's first read.
-    let mutedRows:
+    // Sync relay-listed thread rows (muted and unmuted) so muted threads stay
+    // quiet and unmuted threads whose viewer reply or tag aged out of the local
+    // sample still appear in Activity and `following()`. Saved rows can predate
+    // a mute made elsewhere, so wait for this session's first read.
+    let syncedRows:
       | ReturnType<typeof relayActivity.snapshot>["rows"]
       | undefined;
-    const syncMutedThreads = () => {
+    const syncRelayThreads = () => {
       const rows = relayActivity.isRefreshed
         ? relayActivity.snapshot().rows
         : undefined;
-      if (rows === mutedRows) return;
-      mutedRows = rows;
-      unread.setMutedThreads(
-        rows &&
-          [...rows.values()].filter(
-            (row) => row.kind === "thread" && row.muted,
-          ),
+      if (rows === syncedRows) return;
+      syncedRows = rows;
+      unread.setRelayThreads(
+        rows && [...rows.values()].filter((row) => row.kind === "thread"),
       );
     };
-    const stopMutedThreads = relayActivity.subscribe(syncMutedThreads);
-    lifetime.signal.addEventListener("abort", stopMutedThreads, {
+    const stopRelayThreads = relayActivity.subscribe(syncRelayThreads);
+    lifetime.signal.addEventListener("abort", stopRelayThreads, {
       once: true,
     });
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
-    // Solo and thread rows show; a thread also needs its root to open. Once per
+    // Solo and thread rows show; a thread also needs its root to open, and
+    // `unreadFrom` covers a reminder behind a self-authored preview. Once per
     // list read or repair, so other traffic asks for nothing. While nothing
     // shows Activity, keep reading unmuted thread rows so missed tags still
     // follow their threads for background alerts; DM, Solo and muted rows wait
@@ -2615,6 +2655,17 @@ export function createRelaySession(
       { channelId: string; messageId: string }
     >();
     const viewer = transport?.viewer ?? "";
+    const rowTargets = (row: ActivityRow) => {
+      if (!row.preview && !row.unreadFrom) return [];
+      const ids = new Set<string>();
+      if (row.preview) ids.add(row.preview.id);
+      if (row.kind === "thread") ids.add(row.id);
+      if (row.unreadFrom) ids.add(row.unreadFrom);
+      return [...ids].map((messageId) => ({
+        channelId: row.channelId,
+        messageId,
+      }));
+    };
     retainListed = () => {
       if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
       const shown = inboxViews.size > 0;
@@ -2623,7 +2674,7 @@ export function createRelaySession(
       const upgrade = key === listed && !listedShown && shown;
       listed = key;
       listedShown = shown;
-      const rows = relayActivity.snapshot().rows;
+      const { rows } = relayActivity.snapshot();
       for (const [rowKey, target] of deferredPreviews) {
         const row = rows.get(rowKey);
         if (
@@ -2638,12 +2689,7 @@ export function createRelaySession(
       if (shown) {
         const targets = [
           ...[...rows.values()].flatMap((row) =>
-            row.unread && row.kind !== "channel" && row.preview
-              ? [
-                  row.preview.id,
-                  ...(row.kind === "thread" ? [row.id] : []),
-                ].map((messageId) => ({ channelId: row.channelId, messageId }))
-              : [],
+            row.unread && row.kind !== "channel" ? rowTargets(row) : [],
           ),
           ...(upgrade ? listedThreads : []),
           ...deferredPreviews.values(),
@@ -2654,14 +2700,12 @@ export function createRelaySession(
       }
       const targets: { channelId: string; messageId: string }[] = [];
       for (const [rowKey, row] of rows) {
-        if (!row.unread || !row.preview) continue;
+        if (!row.unread) continue;
         if (row.kind === "thread" && !row.muted) {
-          targets.push(
-            { channelId: row.channelId, messageId: row.preview.id },
-            { channelId: row.channelId, messageId: row.id },
-          );
+          targets.push(...rowTargets(row));
         } else if (
           (row.kind === "dm" || row.kind === "solo") &&
+          row.preview &&
           row.preview.pubkey !== viewer
         ) {
           deferredPreviews.set(rowKey, {
@@ -3880,6 +3924,7 @@ export function createRelaySession(
               {
                 labels: input.labels,
                 system: input.system,
+                group: input.group,
                 migration: input.migration,
               },
             ),
@@ -3903,7 +3948,11 @@ export function createRelaySession(
               throw new Error("Setup is awaiting exact relay confirmation");
           },
           refresh: (id, member, input) =>
-            channelWrites.refresh(id, { member, system: input.system }, false),
+            channelWrites.refresh(
+              id,
+              { member, system: input.system, group: input.group },
+              false,
+            ),
           canvasHead: async (id) => (await channelKit.canvas.read(id))?.id,
           async preflight(input) {
             checkDetails(input);
@@ -4144,10 +4193,14 @@ export function createRelaySession(
       // signed may still be retried below.
       const unsupported =
         (!!input.labels?.length || input.system === true) &&
-        !transport.channelIdentity;
+        !transport.channelIdentity
+          ? channelIdentityUnsupported
+          : input.group === true && !transport.groups
+            ? groupsUnsupported
+            : undefined;
       await writes?.ready;
       if (channelSetup) {
-        if (unsupported) throw channelIdentityUnsupported();
+        if (unsupported) throw unsupported();
         const run = channelSetup.run(input, transport.viewer);
         let opened: string | undefined;
         void run.completion.catch((error) => {
@@ -4176,12 +4229,13 @@ export function createRelaySession(
           ? { labels: freezeArray([...new Set(input.labels)]) }
           : {}),
         ...(input.system ? { system: true as const } : {}),
+        ...(input.group ? { group: true as const } : {}),
         migration: input.migration,
       };
       const signature = JSON.stringify(normalized);
       if (unconfirmed?.signature !== signature) {
         abandon();
-        if (unsupported) throw channelIdentityUnsupported();
+        if (unsupported) throw unsupported();
         const id = crypto.randomUUID();
         unconfirmed = {
           signature,
@@ -4197,6 +4251,7 @@ export function createRelaySession(
             {
               labels: normalized.labels,
               system: normalized.system,
+              group: normalized.group,
               migration: normalized.migration,
             },
           ),
@@ -4212,7 +4267,11 @@ export function createRelaySession(
         );
         await channelWrites.refresh(
           pending.id,
-          { member: transport.viewer, system: pending.input.system },
+          {
+            member: transport.viewer,
+            system: pending.input.system,
+            group: pending.input.group,
+          },
           false,
         );
         await writes?.outbox.dismiss(pending.operation);
@@ -4689,6 +4748,13 @@ export function createRelaySession(
             messageScope: (id: string) => messageScope(unread.event(id)),
             /** Changes whenever `messageScope` may answer differently. */
             eventsRevision: unread.eventsRevision,
+            /** Whether the channel's sidebar row has seen all a relay row has
+             * unread, or one message. */
+            rowSeen: (row: ActivityRow) => rowSeen(row, unread.seen),
+            messageSeen: ({ channelId, rootId }: ActivityTarget, id: string) =>
+              unread.seen.has(channelId, id, rootId),
+            /** Changes whenever either may answer differently. */
+            seenRevision: unread.seen.revision,
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
              * preferences decide. */
@@ -6166,6 +6232,7 @@ export function createRelaySession(
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
       author: (id) => findEvidence(id)?.pubkey,
       canParticipate: (id) => channels.canParticipate(id),
+      isDm: (id) => channelDms.get(id) === true,
       followed: (channelId, rootId) =>
         threadFollows.read().get(`${channelId}:${rootId}`) === true,
       followerMuted: followerMutedPreference,
@@ -6207,6 +6274,7 @@ export function createRelaySession(
         sidebarPreferences.queries.subscribe(listener),
       visibility: lifecycle.capability,
       relayAuthor: transport?.relayAuthor,
+      signingAuthority: transport?.archiveAuthority,
       follow: (filters, sink) => traffic?.followOwn?.(filters, sink),
     });
   const isBadgeReady = () => {
@@ -6778,10 +6846,10 @@ export function createRelaySession(
               authorId: event.pubkey,
               workflowOwnerId: workflowOwner(event, transport.archiveAuthority),
               // A notification shows no more of details than the chat does.
-              previewContent: (messageAudience(event) === "details"
-                ? detailsBrief(content)
-                : content
-              ).slice(0, 4096),
+              previewContent:
+                messageAudience(event) === "details"
+                  ? detailsBrief(content)
+                  : content,
               ...(teamMentions.length
                 ? {
                     teams: Object.freeze({

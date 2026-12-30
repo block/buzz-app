@@ -3,7 +3,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import type { PluginModule } from "../../plugins/api";
 import { adopt, carry, type Config, config, DEFAULT_CONFIG } from "./config";
-import { check } from "./harness";
+import { check, signIn } from "./harness";
 import { launchKey, modelCache, modelName, picks } from "./models";
 import { presetOf } from "./presets";
 import { AcpRuntime } from "./runtime";
@@ -62,6 +62,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
           if (key) cache.record(key, state);
         },
       }),
+    // The credentials changed even if Cancel came after the harness said so.
+    signIn: async (key, value, methodId, signal) => {
+      await signIn(spawn, value, methodId, signal);
+      runtime.signedIn(key, value);
+    },
     cache,
     runtime,
   });

@@ -6357,7 +6357,7 @@ describe("pasting while this device opts out of conversion", () => {
           text="@Mic Fixture"
           target={`${profileTarget(mic)}`}
           reference
-          profiles={new Map()}
+          profiles={new Map([[mic, { name: "Mic Fixture" }]])}
           agents={[]}
           viewer={undefined}
           resolveName={(_key, fallback) => fallback}

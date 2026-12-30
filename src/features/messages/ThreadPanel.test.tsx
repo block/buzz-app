@@ -891,6 +891,7 @@ it.each([false, true])(
     h.snapshot.target = row;
     h.render();
     h.snapshot.status = "ready";
+    h.snapshot.recovering = true;
     h.render();
     if (deactivateBeforeReveal) {
       expect(navigation.complete).not.toHaveBeenCalled();
@@ -909,6 +910,14 @@ it.each([false, true])(
     h.rerenderProps();
     host.removeAttribute("inert");
     h.element.focus();
+    // An older read still waiting on recovery holds reading back.
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(observe).not.toHaveBeenCalled();
+    h.snapshot.recovering = undefined;
+    h.render();
+    // The rows measure again in the next frame, which restarts the dwell.
+    await act(async () => {});
+    await act(() => vi.advanceTimersToNextFrame());
     await act(() => vi.advanceTimersByTimeAsync(299));
     expect(observe).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
@@ -1115,6 +1124,24 @@ it("leaves a sibling reply it hides unread while a DM reply's original is unavai
   expect(unread.attention(dm, target.id).unread).toBe(false);
   expect(unread.attention(dm, sibling.id).unread).toBe(true);
 });
+/** Lets the open thread move from its sheet to a tab, as the host does it. */
+function movable(h: ReturnType<typeof messagesHarness>) {
+  const props = h.props as ThreadPanelProps;
+  const handover: NonNullable<ThreadPanelProps["handover"]> = {
+    current: undefined,
+  };
+  props.handover = handover;
+  return () => {
+    const continues = handover.current?.(true);
+    Object.assign(props, {
+      handover: undefined,
+      continues,
+      retainThread: true,
+    });
+    h.rerenderProps();
+    h.render();
+  };
+}
 function unreadReplies(h: ReturnType<typeof messagesHarness>) {
   const reply = (name: string, createdAt: number): ChannelMessage => ({
     ...row,
@@ -1155,6 +1182,7 @@ function unreadReplies(h: ReturnType<typeof messagesHarness>) {
 }
 it("opens at the first unread reply behind a line that reading keeps, paging past the newest page to find it", () => {
   const h = messagesHarness(ordinaryNavigation());
+  const move = movable(h);
   const { reply, unread, read: thread } = unreadReplies(h);
   const [read, first, later] = [
     reply("read", 2),
@@ -1206,34 +1234,51 @@ it("opens at the first unread reply behind a line that reading keeps, paging pas
   expect(screen.getAllByRole("separator", { name: "New messages" })).toEqual([
     line,
   ]);
-});
-it("shows the loaded page while the read for the first unread reply waits on recovery, and places the line once it recovers", () => {
-  const h = messagesHarness(ordinaryNavigation());
-  const { reply, unread, read: thread } = unreadReplies(h);
-  const [read, first] = [reply("read", 2), reply("first unread", 3)];
-  unread.add(first.id);
-  thread.through = 2;
-  h.snapshot.direction = "older";
-  h.snapshot.canLoadMore = true;
-  h.snapshot.replies = [first];
-  h.render();
-  expect(h.element).toHaveAttribute("data-positioning");
-
-  h.snapshot.status = "loading";
-  h.snapshot.readKind = "older";
-  h.snapshot.recovering = true;
-  h.render();
-  expect(h.element).not.toHaveAttribute("data-positioning");
-  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
-
-  h.snapshot.status = "ready";
-  h.snapshot.readKind = undefined;
-  h.snapshot.recovering = undefined;
-  h.snapshot.replies = [read, first];
-  h.render();
+  // So does moving the thread, which also keeps its count of arrivals.
+  expect(screen.getByRole("button", { name: /1 new message/ })).toBeVisible();
+  move();
   expect(screen.getByRole("separator", { name: "New messages" })).toBeVisible();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: /1 new message/ })).toBeVisible();
 });
+it.each([
+  ["", false],
+  [" in the tab the thread moved to", true],
+])(
+  "shows the loaded page while the read for the first unread reply waits on recovery, and places the line once it recovers%s",
+  (_, moves) => {
+    const h = messagesHarness(ordinaryNavigation());
+    const move = movable(h);
+    const { reply, unread, read: thread } = unreadReplies(h);
+    const [read, first] = [reply("read", 2), reply("first unread", 3)];
+    unread.add(first.id);
+    thread.through = 2;
+    h.snapshot.direction = "older";
+    h.snapshot.canLoadMore = true;
+    h.snapshot.replies = [first];
+    h.render();
+    expect(h.element).toHaveAttribute("data-positioning");
+
+    h.snapshot.status = "loading";
+    h.snapshot.readKind = "older";
+    h.snapshot.recovering = true;
+    h.render();
+    expect(h.element).not.toHaveAttribute("data-positioning");
+    expect(
+      screen.queryByRole("separator", { name: "New messages" }),
+    ).toBeNull();
+    if (moves) move();
+
+    h.snapshot.status = "ready";
+    h.snapshot.readKind = undefined;
+    h.snapshot.recovering = undefined;
+    h.snapshot.replies = [read, first];
+    h.render();
+    expect(
+      screen.getByRole("separator", { name: "New messages" }),
+    ).toBeVisible();
+    expect(h.view.loadMore).toHaveBeenCalledOnce();
+  },
+);
 it("keeps the first unread reply and its line showing when a page brings the reply's parent", () => {
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread, read: thread } = unreadReplies(h);
@@ -4383,6 +4428,31 @@ it("a reader still shown after its route is withdrawn records its place when it 
   await act(async () => h.rerenderProps());
   expect(h.view.retarget).toHaveBeenCalledOnce();
   expect(h.element.scrollTop).toBe(1000);
+});
+
+it("Back after a move returns to where the reader went on to, not to where it moved", async () => {
+  const { visit } = visitPlaces();
+  const replies = [threadReply("d", row.id), threadReply("e", row.id)];
+  layOutRows(replies.map(({ id }) => id));
+  const h = messagesHarness(visit("moved"));
+  const move = movable(h);
+  h.snapshot.replies = replies;
+  h.render();
+  h.scroll(100);
+  move();
+  expect(h.views).toHaveLength(1);
+  expect(h.element.scrollTop).toBe(100);
+  const route = async (navigation: PageNavigation | undefined) => {
+    Object.assign(h.props, { navigation });
+    await act(async () => h.rerenderProps());
+  };
+  h.scroll(300);
+  await route(visit("other"));
+  h.scroll(500);
+  await route({ ...visit("moved", true), openingId: "back" });
+  expect(h.element.scrollTop).toBe(300);
+  await route(undefined);
+  expect(h.element.scrollTop).toBe(300);
 });
 
 it("a linked root stays shown when only its route is withdrawn, and a new opening holds it again", async () => {

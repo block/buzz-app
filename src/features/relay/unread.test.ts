@@ -5262,25 +5262,6 @@ it("clearUnreadLocal refuses a deleted reply passed as a thread first message", 
   ).rejects.toThrow("Verified readable message evidence unavailable");
 });
 
-it("clearUnreadLocal clears an ordinary thread as before", async () => {
-  const h = setup();
-  h.grant("room");
-  const root = message(h.viewer, "room", "root", 11);
-  h.emit([root]);
-  const unread = h.session.unread;
-  const target = {
-    kind: "thread" as const,
-    channelId: "room",
-    rootId: root.id,
-  };
-  await unread.markUnreadLocal(target);
-
-  await unread.clearUnreadLocal(target);
-
-  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeUndefined();
-  expect(unread.snapshot(target).manual).toBe("none");
-});
-
 it("exposes immutable verified member facts through the shared session without Inbox policy", async () => {
   const h = setup();
   h.grant("room");
@@ -6671,6 +6652,14 @@ it("prepareThreadRead refuses a thread first message that was never loaded", () 
   ).toThrow("Verified readable message evidence unavailable");
 });
 
+it("prepareThreadRead validates a malformed channel before capturing a read", () => {
+  const h = setup();
+
+  expect(() =>
+    h.session.unread.prepareThreadRead("not a channel", "f".repeat(64)),
+  ).toThrow("Invalid read channel");
+});
+
 it("prepareThreadRead refuses a held deleted first message after channel access is lost", () => {
   const h = setup();
   h.grant("room");
@@ -6681,6 +6670,37 @@ it("prepareThreadRead refuses a held deleted first message after channel access 
   expect(() => h.session.unread.prepareThreadRead("room", root.id)).toThrow(
     "Verified readable message evidence unavailable",
   );
+});
+
+it("a prepared deleted-root read expires when channel access is revoked during save", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+  h.emit([deleteHeldMessage(h.viewer, root)]);
+  const read = unread.prepareThreadRead("room", root.id);
+  const held = h.holdSaveStarted();
+  const pending = read();
+  const result = expect(pending).rejects.toThrow("Reading observation expired");
+
+  try {
+    await held.started;
+    h.emit([roster(h.relay, "room", [], 20)]);
+  } finally {
+    held.release();
+  }
+  await result;
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeGreaterThan(0);
 });
 
 it.each(

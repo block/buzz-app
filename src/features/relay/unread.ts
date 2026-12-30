@@ -5450,12 +5450,12 @@ export function createUnread({
     },
     prepareThreadRead(channelId, rootId) {
       const target = { kind: "thread" as const, channelId, rootId };
-      const channelValid = channelIntentValid(channelId);
-      if (!channelValid())
-        throw new Error("Verified readable message evidence unavailable");
       const selected =
         heldDeletedThreadFirst(channelId, rootId) ??
         requireMessage(target, rootId);
+      const channelValid = channelIntentValid(channelId);
+      if (!channelValid())
+        throw new Error("Verified readable message evidence unavailable");
       indexEvidence();
       const rows = (byChannel.get(channelId) ?? [])
         .filter((row) => row.rootId === rootId && !ownMessage(row.event))

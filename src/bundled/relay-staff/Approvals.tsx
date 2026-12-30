@@ -177,17 +177,9 @@ export function Approvals() {
   const names = usePeople(keys);
   const decide = (route: Decision["route"], command: CommandDto) => {
     setResult(undefined);
-    // A deletion's intent names only a request; the saved summary names
-    // what it deletes, so Send again and the result line do too.
-    const target = deletionTarget(command);
-    const deletes = !target
-      ? ""
-      : "pubkey" in target
-        ? ` (deletion target: ${names.text(target.pubkey)})`
-        : ` (deletion target: community ${target.community_host})`;
     write.freeze(
       { route, id: command.id },
-      `${commandSummary(command, names.name)}${deletes}`,
+      commandSummary(command, names.name),
     );
     write.run();
   };
@@ -296,15 +288,11 @@ function Pending({
   // Approving a deletion the relay didn't name would approve it blind.
   const unnamed = deletion && !target;
   const [confirming, setConfirming] = useState(false);
-  const deletes =
-    target &&
-    ("pubkey" in target ? (
-      <Person pubkey={target.pubkey} detail="to be deleted" />
-    ) : (
-      <span className="text-body-sm">
-        Community <span className="font-medium">{target.community_host}</span>
-      </span>
-    ));
+  const deletes = target && "pubkey" in target && (
+    <Person pubkey={target.pubkey} detail="to be deleted" />
+  );
+  // The approver compares these with what the requester sent.
+  const { request_id: request, inventory_digest: digest } = command.intent;
   return (
     <li>
       <SettingsGroup>
@@ -361,10 +349,16 @@ function Pending({
             here. You can still cancel it.
           </p>
         )}
-        {deletes && <div className="py-2">Deletes: {deletes}</div>}
+        {deletion && (
+          <p className="py-1 text-caption text-secondary break-all">
+            Request {String(request ?? "—")} · inventory digest{" "}
+            {String(digest ?? "—")}
+          </p>
+        )}
+        {deletes && <div className="py-2">{deletes}</div>}
         {confirming && target && (
           <AlertDialog
-            title={`Approve ${commandLabel(command.kind).toLowerCase()}?`}
+            title="Approve this deletion?"
             description={
               "pubkey" in target
                 ? "Approving allows the relay to permanently delete this user."
@@ -387,7 +381,7 @@ function Pending({
               </>
             }
           >
-            {"pubkey" in target && deletes}
+            {deletes}
           </AlertDialog>
         )}
         {cliOnly && (

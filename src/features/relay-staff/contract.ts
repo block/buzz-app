@@ -297,7 +297,9 @@ export type DeletionTarget =
  * command, or null when it's missing, malformed or for the other kind. Only
  * a named target can be approved: the intent alone doesn't say what goes.
  */
-export function deletionTarget(command: CommandDto): DeletionTarget | null {
+export function deletionTarget(
+  command: Pick<CommandDto, "kind" | "target">,
+): DeletionTarget | null {
   const target = command.target as Record<string, unknown> | null | undefined;
   if (!target || typeof target !== "object") return null;
   if (command.kind === "community_deletion_approve") {
@@ -395,7 +397,7 @@ export function normalizedPubkey(value: unknown) {
  * its JSON, with each pubkey in it rendered the same way.
  */
 export function commandSummary(
-  command: Pick<CommandDto, "kind" | "intent">,
+  command: Pick<CommandDto, "kind" | "intent" | "target">,
   name: (pubkey: string) => string | null | undefined = () => undefined,
 ) {
   const intent = command.intent ?? {};
@@ -405,6 +407,16 @@ export function commandSummary(
     return known ? `${quotedName(known)} (${key})` : key;
   };
   const pubkey = normalizedPubkey(intent.pubkey);
+  if (isDeletion(command.kind)) {
+    const target = deletionTarget(command);
+    const label = commandLabel(command.kind);
+    if (target)
+      return escapeUnsafe(
+        `${label}: ${"pubkey" in target ? person(target.pubkey) : target.community_host}`,
+      );
+    const request = str(intent.request_id);
+    return escapeUnsafe(request ? `${label} (request ${request})` : label);
+  }
   switch (command.kind) {
     case "operator_upsert":
       if (pubkey && str(intent.role))

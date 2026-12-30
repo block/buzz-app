@@ -2023,8 +2023,19 @@ describe("deletion approvals", () => {
         community_host: "Doomed.Example",
       }),
     );
-    expect(await screen.findByText("doomed.example")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: /^Approve / }));
+    expect(
+      await screen.findByText("Delete community: doomed.example"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Request 9e1f0b2a-1c2d-4e3f-8a9b-0c1d2e3f4a5b · inventory digest e{64}/,
+      ),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Approve Delete community: doomed.example",
+      }),
+    );
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(
       "allows the relay to permanently delete the community doomed.example",
@@ -2041,7 +2052,9 @@ describe("deletion approvals", () => {
         community_host: "[::1]:8443",
       }),
     );
-    expect(await screen.findByText("[::1]:8443")).toBeVisible();
+    expect(
+      await screen.findByText("Delete community: [::1]:8443"),
+    ).toBeVisible();
   });
 
   it("an unconfirmed deletion approval names its target", async () => {
@@ -2055,7 +2068,7 @@ describe("deletion approvals", () => {
       }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      `(deletion target: ${formatPublicKey(member)})`,
+      `Delete user: ${abbreviatedPublicKey(member)}`,
     );
     expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
   });
@@ -2063,13 +2076,14 @@ describe("deletion approvals", () => {
   it("a user deletion names the user with a short key in the row and the confirmation", async () => {
     await open(deletion("user_deletion_approve", { pubkey: member }));
     const short = formatPublicKey(member) as string;
-    await waitFor(() =>
-      expect(screen.getByText(/Deletes:/).parentElement).toHaveTextContent(
-        short,
-      ),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^Approve / }));
-    expect(await screen.findByRole("alertdialog")).toHaveTextContent(short);
+    const approve = await screen.findByRole("button", {
+      name: `Approve Delete user: ${abbreviatedPublicKey(member)}`,
+    });
+    expect(screen.getByText("to be deleted", { exact: false })).toBeVisible();
+    fireEvent.click(approve);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveAccessibleName("Approve this deletion?");
+    expect(dialog).toHaveTextContent(short);
   });
 
   it.each([
@@ -2088,6 +2102,11 @@ describe("deletion approvals", () => {
     async (_, target) => {
       await open(deletion("user_deletion_approve", target));
       await screen.findByText(/didn't say what this deletes/);
+      expect(
+        screen.getByText(
+          "Delete user (request 9e1f0b2a-1c2d-4e3f-8a9b-0c1d2e3f4a5b)",
+        ),
+      ).toBeVisible();
       expect(screen.queryByRole("button", { name: /^Approve / })).toBeNull();
       expect(screen.getByRole("button", { name: /^Cancel / })).toBeEnabled();
     },

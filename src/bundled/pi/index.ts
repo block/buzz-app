@@ -209,7 +209,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       run: (agent, place, action) => runtime.session(agent, place, action),
       subscribe: (listener) => runtime.subscribe(listener),
     },
-    models: (agent) => runtime.models(agent),
+    models: (agent, picked) => runtime.models(agent, picked),
     run: (delivery) => runtime.run(delivery),
     runOnce: (turn) => runtime.runOnce(turn),
     // Its host reader cannot be stopped once started.

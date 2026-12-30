@@ -203,7 +203,7 @@ it.each([
   },
 );
 
-it("loads and keeps the people in unopened private Solo chats, beside a crowded one", async () => {
+it("loads and keeps the people in unopened private Solo chats, beside a crowded one and archived ones", async () => {
   const [relay, viewer, alice, sam] = [
     keypair(),
     keypair(),
@@ -227,15 +227,21 @@ it("loads and keeps the people in unopened private Solo chats, beside a crowded 
   const root = createRoot(container());
   // Enough members to fill every slot, sorting ahead of any real key, in a
   // chat listed ahead of the small one.
-  const crowd = Array.from({ length: 1100 }, (_, index) =>
+  const others = Array.from({ length: 1700 }, (_, index) =>
     index.toString(16).padStart(64, "0"),
   );
-  const solo = (id: string, members: string[]) => [
+  const crowd = others.slice(0, 1100);
+  // Archived chats, each smaller than Sam's, that fill the protected slots.
+  const archived = Array.from({ length: 20 }, (_, index) =>
+    others.slice(1100 + index * 30, 1130 + index * 30),
+  );
+  const solo = (id: string, members: string[], extra: string[][] = []) => [
     roster(relay, id, [viewer.pubkey, ...members]),
     metadata(relay, id, id, undefined, [
       ["t", "stream"],
       ["t", SOLO_LABEL],
       ["private"],
+      ...extra,
     ]),
   ];
   const requested = () =>
@@ -253,7 +259,10 @@ it("loads and keeps the people in unopened private Solo chats, beside a crowded 
           roster(relay, "dm", [viewer.pubkey, alice.pubkey]),
           metadata(relay, "dm", "", undefined, [["t", "dm"], ["hidden"]]),
           ...solo("a-crowd", crowd),
-          ...solo("b-shared", [sam.pubkey]),
+          ...solo("b-shared", [sam.pubkey, ...crowd.slice(0, 40)]),
+          ...archived.flatMap((members, index) =>
+            solo(`c-archived-${index}`, members, [["archived", "true"]]),
+          ),
         ]);
       await flush();
     });

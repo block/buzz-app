@@ -64,7 +64,9 @@ export function privateSoloMembers(
       (channel) =>
         channel.channelType === "solo" &&
         channel.visibility === "private" &&
-        !channel.cached,
+        !channel.cached &&
+        !channel.archived &&
+        !channel.hidden,
     )
     .map(({ id, members = [] }) => ({ id, members }))
     .sort(

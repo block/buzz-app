@@ -10,7 +10,9 @@ import {
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import {
+  GROUP_ROWS,
   groupHandleQuery,
+  groupTooLarge,
   spaceGroup,
   useGroupMentions,
 } from "./use-group-mentions";
@@ -39,8 +41,10 @@ import {
 import { matchesMentionQuery, pendingMentionQuery } from "./mention-query";
 import {
   channelMember,
+  closestName,
   continuedMention,
   matchingMentions,
+  rankTeams,
   withTeams,
 } from "./mention-ranking";
 import { resolveSpaceMention } from "./resolve-space-mention";
@@ -52,6 +56,7 @@ import {
 import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
 import { mentionTerminator } from "../../features/messages/mention-draft";
 import { chipLabel } from "../../features/messages/composer-token";
+import { MESSAGE_RECIPIENT_LIMIT } from "../../features/relay/group-mentions";
 import { AgentsContext } from "../../features/agents/react";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
@@ -308,6 +313,36 @@ export function MentionCompletion({
         if (withdraw) withdraw();
       };
     }
+    const key = JSON.stringify([
+      channelId,
+      inviteAgents,
+      query.start,
+      query.query,
+    ]);
+    const ids =
+      shown.current?.session === session && shown.current.key === key
+        ? shown.current.ids
+        : [];
+    const known = new Set(ids);
+    // A group is found by its handle or its name, and ranks by whichever
+    // matches better. Those already shown keep their rows within the cap.
+    const groupName = (group: (typeof groups)[number]) =>
+      closestName([group.handle, group.name], query.query);
+    const isShown = (group: (typeof groups)[number]) =>
+      known.has(`group:${group.id}`);
+    const shownGroups = groups.filter(isShown);
+    const groupRows = admitted
+      ? [
+          ...shownGroups,
+          ...rankTeams(
+            groups
+              .filter((group) => !isShown(group))
+              .sort((a, b) => a.handle.localeCompare(b.handle)),
+            groupName,
+            query.query,
+          ).slice(0, Math.max(0, GROUP_ROWS - shownGroups.length)),
+        ]
+      : [];
     // Each shown row asks; one pass instead of one scan per row.
     const memberKeys = new Set(members);
     const available = [
@@ -413,12 +448,17 @@ export function MentionCompletion({
             : { mentions: team.recipients },
       })),
       // A mentionable group: one chip carrying the group, which send tags.
-      ...(admitted ? groups : []).map((group) => ({
+      ...groupRows.map((group) => ({
         id: `group:${group.id}`,
         label: `@${group.handle}`,
         detail: `${group.name} · ${group.members.length} ${
           group.members.length === 1 ? "person" : "people"
-        }`,
+        }${groupTooLarge(group) ? ` · limit ${MESSAGE_RECIPIENT_LIMIT}` : ""}`,
+        ...(groupTooLarge(group)
+          ? {
+              disabled: `A message can notify at most ${MESSAGE_RECIPIENT_LIMIT} people.`,
+            }
+          : {}),
         preview: (
           <TeamMentionAvatars
             session={session}
@@ -431,30 +471,19 @@ export function MentionCompletion({
         } as unknown as CompletionEdit,
       })),
     ];
-    const key = JSON.stringify([
-      channelId,
-      inviteAgents,
-      query.start,
-      query.query,
-    ]);
-    const ids =
-      shown.current?.session === session && shown.current.key === key
-        ? shown.current.ids
-        : [];
-    const known = new Set(ids);
     // Teams ready at first publication take their ranked place among the
     // choices within the cap, so on a bare `@` they and your own agents lead.
     // Once shown, the budget is append-only, regardless of which source
     // arrives next; new rows keep that order among themselves.
-    // Groups rank by handle among the teams, so a matching group isn't
-    // pushed past the cap by people.
+    // Groups rank among the teams, so a matching group isn't pushed past the
+    // cap by people.
     const ranked = withTeams(
       matching,
       [
         ...matchingTeams.map((team) => ({ id: team.id, name: team.name })),
-        ...(admitted ? groups : []).map((group) => ({
+        ...groupRows.map((group) => ({
           id: `group:${group.id}`,
-          name: group.handle,
+          name: groupName(group),
         })),
       ],
       (team) => team.name,

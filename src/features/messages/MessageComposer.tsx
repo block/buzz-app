@@ -976,12 +976,7 @@ function Composer({
   }, []);
   const draftRoster = useContext(DraftMentionRoster);
   const mentionRoster = draftRoster?.recipients;
-  // The @ completion offers mentionable groups from the session's directory:
-  // read it when a composer opens, unless a recent read is still fresh.
   const groupMentions = session?.groupMentions;
-  useEffect(() => {
-    if (!disabled) void groupMentions?.ensure();
-  }, [groupMentions, disabled]);
   const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);

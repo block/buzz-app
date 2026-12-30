@@ -28737,3 +28737,9 @@ it("keeps an unsaved swap unsaved, and the saved tag, after a scheduled edit is 
     parent: "bob",
   });
 });
+
+it("doesn't read the mentionable groups when a composer opens", () => {
+  const g = groupChips(async () => [designGroup([first.pubkey])]);
+  g.h.fill("hello");
+  expect(g.ensure).not.toHaveBeenCalled();
+});

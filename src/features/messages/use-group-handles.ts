@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import type { ComposerSession } from "./composer-session";
@@ -24,6 +24,20 @@ function handlesOf(
   return handles.size ? handles : undefined;
 }
 
+/** The session's mentionable-group directory, read once something shown names
+ * a group (`needed`): a composer that only opened doesn't read it. The @
+ * picker reads it for itself. */
+export function useGroupDirectory(
+  session: Session | undefined,
+  needed: boolean,
+) {
+  const directory = needed ? session?.groupMentions : undefined;
+  useEffect(() => {
+    void directory?.ensure();
+  }, [directory]);
+  return directory;
+}
+
 /** `row` with the handles `useGroupHandles` would give it now, for code that
  * reads a message's names outside a render, so Copy and Edit bind what chat
  * shows. */
@@ -45,7 +59,7 @@ export function useGroupHandles(
   session: Session | undefined,
   ids: readonly string[] | undefined,
 ): ReadonlyMap<string, string> | undefined {
-  const directory = ids?.length ? session?.groupMentions : undefined;
+  const directory = useGroupDirectory(session, !!ids?.length);
   const snapshot = directory ? () => directory.snapshot().groups : none;
   const groups = useSyncExternalStore(
     directory?.subscribe ?? idle,

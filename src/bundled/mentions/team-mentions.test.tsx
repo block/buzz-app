@@ -2125,3 +2125,106 @@ it("lets Space select a group only by its exact, unique handle", async () => {
     ),
   ).toBeUndefined();
 });
+
+/** `count` groups named `Crew NN` with handles `gNN`, each of one person. */
+const crews = (count: number) =>
+  Array.from({ length: count }, (_, i) => {
+    const n = String(i).padStart(2, "0");
+    return {
+      id: `44444444-4444-4444-8444-0000000000${n}`,
+      name: `Crew ${n}`,
+      handle: `g${n}`,
+      members: ["d".repeat(64)],
+    };
+  });
+function withDirectory(
+  h: ReturnType<typeof fixture>,
+  groups: ReturnType<typeof crews>,
+) {
+  const snapshot = { status: "ready", groups };
+  Object.assign(h.session, {
+    groupMentions: {
+      available: true,
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+  });
+}
+const isGroup = ({ id }: { id: string }) => id.startsWith("group:");
+
+it("leaves room for people on a bare @ however many groups there are", async () => {
+  const h = fixture({ count: MENTION_ROWS });
+  withDirectory(h, crews(60).reverse());
+  const view = inline(h.session);
+  await waitFor(() => expect(view.result()?.items).toHaveLength(MENTION_ROWS));
+  const items = view.result()?.items ?? [];
+  expect(items.filter(isGroup).map(({ label }) => label)).toEqual(
+    crews(20).map(({ handle }) => `@${handle}`),
+  );
+  expect(
+    items.filter(({ label }) => label.startsWith("Person")).length,
+  ).toBeGreaterThan(20);
+});
+
+it("ranks a group found by its name by that name, so people don't push it out", async () => {
+  const h = fixture({ count: MENTION_ROWS + 5 });
+  withDirectory(h, [
+    {
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "Person",
+      handle: "everyone-here",
+      members: [],
+    },
+  ]);
+  const view = inline(h.session);
+  view.view.rerender(
+    <MentionCompletion
+      {...view.props}
+      observation={{ revision: 2, text: "@person", start: 7, end: 7 }}
+      query={{ start: 0, end: 7, query: "person" }}
+    />,
+  );
+  await waitFor(() => expect(view.result()?.items).toHaveLength(MENTION_ROWS));
+  expect(view.result()?.items[0]?.label).toBe("@everyone-here");
+});
+
+it.each([32, 33])(
+  "offers a group of %i people, and lets it be chosen only within what a message can notify",
+  async (size) => {
+    const h = fixture({ count: 2 });
+    withDirectory(h, [
+      {
+        id: "44444444-4444-4444-8444-444444444444",
+        name: "Design crit",
+        handle: "design",
+        members: Array.from({ length: size }, (_, i) =>
+          (i + 1000).toString(16).padStart(64, "0"),
+        ),
+      },
+    ]);
+    const view = inline(h.session);
+    view.view.rerender(
+      <MentionCompletion
+        {...view.props}
+        observation={{ revision: 2, text: "@design", start: 7, end: 7 }}
+        query={{ start: 0, end: 7, query: "design" }}
+      />,
+    );
+    const fits = size === 32;
+    const id = "group:44444444-4444-4444-8444-444444444444";
+    // Once the directory search has settled, Space is decided.
+    await waitFor(() => {
+      expect(view.result()?.items.some(isGroup)).toBe(true);
+      expect(view.result()?.spacePending).toBeUndefined();
+      expect(view.result()?.spaceId).toBe(fits ? id : undefined);
+    });
+    const item = view.result()?.items.find(isGroup);
+    expect(item?.detail).toBe(
+      fits ? "Design crit · 32 people" : "Design crit · 33 people · limit 32",
+    );
+    expect(item?.disabled).toBe(
+      fits ? undefined : "A message can notify at most 32 people.",
+    );
+  },
+);

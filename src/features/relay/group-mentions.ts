@@ -282,6 +282,9 @@ export function checkRecipientLimit(
 /** How long a directory read stays fresh enough that opening a composer
  * doesn't read it again. */
 export const GROUP_DIRECTORY_FRESH_MS = 5 * 60_000;
+/** How long a failed directory read keeps `ensure` from reading again: the
+ * @ picker asks on every keystroke. */
+export const GROUP_DIRECTORY_RETRY_MS = 5_000;
 
 /** The session's directory of mentionable groups: read on demand, again when
  * asked or when a read is older than `GROUP_DIRECTORY_FRESH_MS`, never on a
@@ -294,6 +297,7 @@ export function createGroupMentions(
 ) {
   let snapshot = idle;
   let readAt = Number.NEGATIVE_INFINITY;
+  let failedAt = Number.NEGATIVE_INFINITY;
   let work: Promise<void> | undefined;
   let closed = false;
   const lifetime = new AbortController();
@@ -311,15 +315,18 @@ export function createGroupMentions(
         listeners.delete(listener);
       };
     },
-    /** Reads the directory unless a read is running or the last one is still
-     * fresh; `refresh` reads again after an earlier one finished. */
+    /** Reads the directory unless a read is running, the last one is still
+     * fresh or one just failed; `refresh` reads again after an earlier one
+     * finished, however it ended. */
     ensure(refresh = false): Promise<void> {
       if (!find || closed) return Promise.resolve();
       if (work) return work;
       if (
-        snapshot.status === "ready" &&
         !refresh &&
-        now() - readAt < GROUP_DIRECTORY_FRESH_MS
+        ((snapshot.status === "ready" &&
+          now() - readAt < GROUP_DIRECTORY_FRESH_MS) ||
+          (snapshot.status === "error" &&
+            now() - failedAt < GROUP_DIRECTORY_RETRY_MS))
       )
         return Promise.resolve();
       publish({ ...snapshot, status: "loading" });
@@ -333,7 +340,8 @@ export function createGroupMentions(
             });
         })
         .catch(() => {
-          // Keep what an earlier read found; the next ensure tries again.
+          // Keep what an earlier read found; a later ensure tries again.
+          failedAt = now();
           if (!closed) publish({ ...snapshot, status: "error" });
         })
         .finally(() => {

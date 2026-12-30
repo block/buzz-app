@@ -16,6 +16,7 @@ import {
 } from "../../shared/design-system/icons";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { useGroupDirectory } from "./use-group-handles";
 import type { ComposerSession } from "./composer-session";
 import type { GroupChip } from "./mention-draft";
 import styles from "./OutsideMentions.module.css";
@@ -58,7 +59,8 @@ export function useOutsideGroupMembers({
   focusComposer(): void;
 }) {
   const notify = useToastNotification();
-  const directory = session.groupMentions;
+  // A restored draft can hold a chip before anyone types `@`.
+  const directory = useGroupDirectory(session, !!chips?.length);
   const snapshot = directory ? () => directory.snapshot().groups : none;
   const groups = useSyncExternalStore(
     directory?.subscribe ?? idle,

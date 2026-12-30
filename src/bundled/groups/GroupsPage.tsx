@@ -34,6 +34,7 @@ import {
   type ChannelDetailsDraft,
   validGroupHandle,
 } from "../../features/relay/channel-details-protocol";
+import { MESSAGE_RECIPIENT_LIMIT } from "../../features/relay/group-mentions";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -1489,7 +1490,7 @@ function MentionsDialog({
       }}
       preventClose={pending}
       title="Mention settings"
-      description="Let anyone in the community mention this group by its handle to notify everyone in it."
+      description={`Let anyone in the community mention this group by its handle to notify everyone in it. A message can notify at most ${MESSAGE_RECIPIENT_LIMIT} people, so a larger group can't be mentioned.`}
       actions={
         <>
           <Button disabled={pending} onClick={onClose}>

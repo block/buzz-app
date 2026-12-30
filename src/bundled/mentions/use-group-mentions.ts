@@ -1,8 +1,19 @@
 import { useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { GroupMentionsContext } from "../../features/messages/selected-mention-context";
 import type { ComposerSession } from "../../features/messages/composer-session";
-import type { MentionableGroup } from "../../features/relay/group-mentions";
+import {
+  MESSAGE_RECIPIENT_LIMIT,
+  type MentionableGroup,
+} from "../../features/relay/group-mentions";
 import { normalizeName } from "../../features/search/person-match";
+
+/** The chooser shows at most this many groups, as it does saved teams, so
+ * they never fill the rows people and agents need. */
+export const GROUP_ROWS = 20;
+/** Whether a group alone has more people than a message can notify, so no
+ * message can mention it. */
+export const groupTooLarge = (group: MentionableGroup) =>
+  group.members.length > MESSAGE_RECIPIENT_LIMIT;
 
 const none: readonly MentionableGroup[] = Object.freeze([]);
 const idle = () => () => {};
@@ -52,8 +63,8 @@ export function groupHandleQuery(query: string): boolean {
  * The group Space or closing punctuation selects (README §5), as it selects a
  * person: only when the typed name is exactly one group's handle, no other
  * group's handle continues it, and no other known name (`names`: people,
- * agents, teams) is or continues it. Typed text that this doesn't select
- * stays text.
+ * agents, teams) is or continues it. A group too large to mention is never
+ * selected. Typed text that this doesn't select stays text.
  */
 export function spaceGroup(
   groups: readonly MentionableGroup[],
@@ -67,6 +78,7 @@ export function spaceGroup(
   );
   const [group] = continuing;
   if (continuing.length !== 1 || group?.handle.toLowerCase() !== needle) return;
+  if (groupTooLarge(group)) return;
   // Names compare as the mention rules compare them, without accents or
   // case: José Luis continues `jose`.
   if (names.some((name) => normalizeName(name).startsWith(needle))) return;

@@ -270,6 +270,17 @@ const teamChoice = (name: string): MentionChoice => ({
 /** Whether a saved team named `name` matches the query, as a choice would. */
 export const teamMatches = (name: string, query: string) =>
   Number.isFinite(mentionMatch(teamChoice(name), query));
+/** The one of `names` that matches the query best, the first on a tie: what a
+ * group known by a handle and a name ranks by. */
+export const closestName = (
+  names: readonly [string, ...string[]],
+  query: string,
+) => {
+  const match = (name: string) => mentionMatch(teamChoice(name), query);
+  return names.reduce((best, name) =>
+    match(name) < match(best) ? name : best,
+  );
+};
 /** Teams with their rules 1 to 5 keys, stably sorted by them. */
 function rankedTeams<T>(
   teams: readonly T[],

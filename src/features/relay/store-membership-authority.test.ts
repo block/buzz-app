@@ -3490,3 +3490,109 @@ it("keeps the failed send of a channel whose joined writer read failed, though a
     owner.dispose();
   }
 });
+
+/** A group handed to `authority`: the relay's last list, which still names
+ * who was in it, and the authority's own. */
+function handedGroup(id: string) {
+  const roster = (
+    signer: typeof relay,
+    created_at: number,
+    members: readonly string[],
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [["d", id], ["t", "group"], ...members.map((key) => ["p", key])],
+    });
+  return {
+    metadata: metadata(relay, id, "Design", 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["t", "mentionable"],
+      ["handle", "design"],
+      ["mentionable"],
+      ["membership_authority", authority.pubkey],
+    ]),
+    // Newer than the authority's, so only its signer rules it out.
+    old: roster(relay, 1_700_000_300, [stranger.pubkey]),
+    // Nobody the session already follows, so only the metadata names a signer.
+    current: roster(authority, 1_700_000_200, [authority.pubkey]),
+  };
+}
+
+it.each([
+  ["the group listing", true],
+  ["the check at send", true],
+  ["the check at send", false],
+] as const)(
+  "reads a group's members from its membership authority: %s, published %s",
+  async (reader, published) => {
+    const id = "66666666-6666-4666-8666-666666666666";
+    const group = handedGroup(id);
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const owner = createRelaySession({
+      ...wire.transport,
+      membershipAuthority: true,
+      groups: true,
+      mentionableGroups: true,
+    });
+    const { channels } = owner.session;
+    const asked: ReadFilter[] = [];
+    /** Answers every read from the relay's events, as its filters ask. */
+    const serve = () => {
+      for (const request of wire.pending.splice(0)) {
+        asked.push(...request.filters);
+        request.respond(
+          [
+            group.metadata,
+            group.old,
+            ...(published ? [group.current] : []),
+          ].filter((event) =>
+            request.filters.some((filter) => matchesEvent(event, filter)),
+          ),
+        );
+      }
+    };
+    try {
+      channels.ensureList();
+      await vi.waitFor(() => {
+        serve();
+        expect(owner.session.live.snapshot().roster.state).toBe("verified");
+      });
+      let members: unknown;
+      const done = (
+        reader === "the group listing"
+          ? channels.findGroups?.().then((found) => found[0]?.members)
+          : channels
+              .readGroupMentions?.([id])
+              .then(({ rosters }) =>
+                rosters.map((event) => [event.pubkey, event.id]),
+              )
+      )?.then((found) => {
+        members = found;
+      });
+      assert.exists(done);
+      await vi.waitFor(() => {
+        serve();
+        expect(members).toBeDefined();
+      });
+      expect(members).toEqual(
+        reader === "the group listing"
+          ? [authority.pubkey]
+          : published
+            ? [[authority.pubkey, group.current.id]]
+            : [],
+      );
+      expect(
+        asked.some(
+          (filter) =>
+            filter.kinds?.includes(39002) &&
+            filter.authors?.includes(authority.pubkey),
+        ),
+      ).toBe(true);
+    } finally {
+      owner.dispose();
+    }
+  },
+);

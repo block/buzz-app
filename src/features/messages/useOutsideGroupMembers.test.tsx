@@ -224,3 +224,44 @@ it("shows no group row in a Solo chat, as the person row decides", () => {
   setup(true, "solo");
   expect(screen.queryByRole("group")).toBeNull();
 });
+
+it("reads the groups when a draft opens with one in it, and not before", async () => {
+  const ensure = vi.fn(async () => {});
+  const session = {
+    viewer,
+    outbox: { supports: () => true },
+    groupMentions: {
+      available: true,
+      snapshot: () => ({ status: "idle", groups: directory.groups }),
+      subscribe: () => () => {},
+      ensure,
+    },
+    channels: {
+      list: () => ({ status: "ready", channels: [] }),
+      subscribeList: () => () => {},
+      get: () => undefined,
+    },
+  } as unknown as ComposerSession;
+  // One value: the directory's snapshot must not change between reads.
+  const snapshot = session.groupMentions?.snapshot();
+  Object.assign(session.groupMentions as object, { snapshot: () => snapshot });
+  function Strip({ chips }: { chips: { id: string; handle: string }[] }) {
+    return useOutsideGroupMembers({
+      session,
+      channelId: "room",
+      channelName: "room",
+      groups: chips,
+      sending: false,
+      focusComposer() {},
+    }).strip;
+  }
+  const ui = (chips: { id: string; handle: string }[]) => (
+    <ToastProvider>
+      <Strip chips={chips} />
+    </ToastProvider>
+  );
+  const view = render(ui([]));
+  expect(ensure).not.toHaveBeenCalled();
+  view.rerender(ui(directory.groups.map(({ id, handle }) => ({ id, handle }))));
+  expect(ensure).toHaveBeenCalledOnce();
+});

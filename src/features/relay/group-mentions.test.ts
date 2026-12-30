@@ -4,6 +4,7 @@ import type { RelayEvent } from "./events";
 import {
   createGroupMentions,
   GROUP_DIRECTORY_FRESH_MS,
+  GROUP_DIRECTORY_RETRY_MS,
   GROUP_CHANGED,
   GroupMentionError,
   queuedRefusal,
@@ -236,4 +237,23 @@ it("keeps a queued message's reason: a changed group can only be picked again, a
   await expect(reason(new Error("offline"))).resolves.toBe(
     "Couldn't check the groups you mentioned. Your draft is kept; try again.",
   );
+});
+
+it("waits a short time after a failed read before reading again, unless asked to", async () => {
+  let time = 0;
+  const find = vi.fn().mockRejectedValue(new Error("offline"));
+  const mentions = createGroupMentions(find, () => time);
+  // The picker asks on every keystroke.
+  for (let key = 0; key < 13; key++) await mentions.ensure();
+  expect(find).toHaveBeenCalledOnce();
+  await mentions.ensure(true);
+  expect(find).toHaveBeenCalledTimes(2);
+  time = GROUP_DIRECTORY_RETRY_MS;
+  find.mockResolvedValueOnce([group("a", "design")]);
+  await mentions.ensure();
+  expect(mentions.snapshot()).toMatchObject({
+    status: "ready",
+    groups: [{ id: "a" }],
+  });
+  mentions.dispose();
 });

@@ -673,8 +673,9 @@ metadata's `["handle", h]` tag, never derived from its name.
 A group is chosen as a person is: picking it from the choices, or Space or
 closing punctuation after its exact handle (§5), inserts one chip that shows
 `@<handle>` and carries the group's id. The choices offer a mentionable group
-by its handle or name, ranked among teams, and never a handle two mentionable
-groups share. Space selects a group only when the typed name is exactly its
+by its handle or name, whichever matches better, ranked among teams and at most
+20 at a time, and never a handle two mentionable groups share. A group with
+more people than a message can notify is shown but can't be chosen. Space selects a group only when the typed name is exactly its
 handle, no other group's handle continues it, and no known person, agent or
 team has or continues that name. Typed `@handle` text that wasn't chosen stays
 text, as an unchosen name does (§3, §5). Editing a chip's text turns it back
@@ -690,7 +691,9 @@ A writer:
   in the content, and MUST NOT add `p` tags for the group's members;
 - MUST take `g` tags only from chips, never from `@handle` text;
 - MUST, just before sending, read each chosen group's current relay-signed
-  metadata and members with a strong read, and refuse the message, keeping
+  metadata and members with a strong read (the members' list from the
+  group's membership authority where its metadata names one, else from the
+  relay), and refuse the message, keeping
   the draft, when that read fails or finds either missing, when the group is
   no longer mentionable or has another handle, or when another mentionable
   group the read finds shares its handle;

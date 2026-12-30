@@ -28,7 +28,7 @@ test("sorts provider models naturally by label without mutating input", () => {
 
 test("explains a provider Pi has no key for, quoting Pi", () => {
   expect(explainTurn("Provider is not configured: openai", SETTINGS)).toBe(
-    `Pi is missing an API key for openai. Head to [Settings](${SETTINGS}) to add one.\n\nPi said:\n> Provider is not configured: openai`,
+    `Pi isn't connected to openai. Head to [Settings](${SETTINGS}) to add a key or sign in.\n\nPi said:\n> Provider is not configured: openai`,
   );
 });
 

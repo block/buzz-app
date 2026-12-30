@@ -61,14 +61,14 @@ export function runsAt(levels: readonly string[], level: string) {
 }
 
 /** A failed turn's error as its report in the conversation says it, in
- * Markdown: Pi's refusal to run a provider it has no key for links to
- * `settings`, where the key is saved once for every Pi agent. Pi's own words
+ * Markdown: Pi's refusal to run a provider it has no key or sign-in for links
+ * to `settings`, where either is saved once for every Pi agent. Pi's own words
  * are kept under it. */
 export function explainTurn(error: string, settings: string) {
   const missing = /Provider is not configured: ([\w.-]+)/.exec(error);
   return missing
     ? withProviderWords(
-        `Pi is missing an API key for ${missing[1]}. Head to [Settings](${settings}) to add one.`,
+        `Pi isn't connected to ${missing[1]}. Head to [Settings](${settings}) to add a key or sign in.`,
         "Pi",
         error,
       )

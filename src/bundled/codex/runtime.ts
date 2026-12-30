@@ -2693,8 +2693,10 @@ export class CodexRuntime {
         !lane.behind &&
         !lane.voice &&
         entry.lanes.get(key) === lane
-      )
+      ) {
         entry.lanes.delete(key);
+        this.renew();
+      }
       throw error;
     }
     const abort = new AbortController();

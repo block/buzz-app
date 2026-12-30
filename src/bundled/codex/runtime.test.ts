@@ -3655,6 +3655,53 @@ describe("saved threads and protection state", () => {
   });
 });
 
+it("stops an agent's own server after a sign-out when opening voice fails as its turn ends", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("busy");
+  const interrupted = deferred<void>();
+  env.own.add(pubkey);
+  f.huddleChannels.add("channel");
+  try {
+    await f.runtime.run(d);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.failing.add("turn/interrupt");
+    f.held.set("turn/interrupt", interrupted.promise);
+    const rejected = expect(
+      f.runtime.voice(
+        {
+          config: d.config,
+          agent: { ...d.agent, config: d.config } as unknown as Agent,
+          conversation: { channelId: "channel" },
+          signal: new AbortController().signal,
+          async output() {},
+          async transcript() {},
+          ended() {},
+        },
+        d.agent,
+      ),
+    ).rejects.toThrow("turn/interrupt failed");
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(
+        true,
+      ),
+    );
+    f.runtime.restart();
+    // The turn ends while voice still holds the conversation, so only the
+    // failed opening is left to let the signed-out server go.
+    await f.complete(0, "ok");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.process.end).not.toHaveBeenCalled();
+    interrupted.resolve();
+    await rejected;
+    await vi.waitFor(() => expect(f.process.end).toHaveBeenCalledOnce());
+  } finally {
+    interrupted.resolve();
+    env.own.clear();
+    f.runtime.dispose();
+  }
+});
+
 it("stops an idle protected worker after a sign-out, so its next turn signs in again", async () => {
   const f = protectedPreview();
   try {

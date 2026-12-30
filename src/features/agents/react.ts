@@ -191,7 +191,8 @@ export function useMentionModels(
                 );
                 const type =
                   agent && types?.find((item) => item.key === agent.type);
-                if (!agent || !type) return [];
+                // Its server runs it: nothing on this computer applies.
+                if (!agent || !type || agent.selfHosted) return [];
                 const session = type.sessionControls?.scope(agent);
                 // It runs on the recommendation: no model or effort to pick,
                 // only its session controls, if any.
@@ -252,7 +253,7 @@ export function useMentionModels(
         const agent = snapshot?.agents.find((item) => item.pubkey === pubkey);
         const type = agent && types?.find((item) => item.key === agent.type);
         const session = agent && type?.sessionControls?.scope(agent);
-        return agent && (type?.models || session)
+        return agent && !agent.selfHosted && (type?.models || session)
           ? [
               {
                 pubkey,

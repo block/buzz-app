@@ -651,6 +651,21 @@ it("carries an upload's failure code to the detached editor, so its draft marks 
   );
 });
 
+it("projects no model choices for a self-hosted agent", async () => {
+  const pubkey = "cd".repeat(32);
+  const models = vi.fn(async () => ({ current: "local", models: [] }));
+  const agents = {
+    subscribe: () => () => {},
+    snapshot: () => ({
+      agents: [{ pubkey, name: "Helper", type: "fixture", selfHosted: true }],
+    }),
+    types: () => [{ key: "fixture", models }],
+  } as unknown as import("../agents/service").Agents;
+  const { client } = await harness(false, agents).connect();
+  expect(await client.models([pubkey])).toEqual([]);
+  expect(models).not.toHaveBeenCalled();
+});
+
 it("projects owned model choices and carries validated picks through the companion transport", async () => {
   const pubkey = "cd".repeat(32);
   const agent = { pubkey, name: "Helper", type: "fixture" };

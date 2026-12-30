@@ -106,7 +106,7 @@ export function IdentityRow({
             shape={isAgent ? "squircle" : "circle"}
           />
           <div className="min-w-0">
-            <div className="text-label wrap-anywhere">{name}</div>
+            <div className="text-label line-clamp-2 wrap-anywhere">{name}</div>
             <div className="text-body-sm text-subtle">
               {isAgent ? "Agent" : "Person"}
               {detail ? ` · ${detail}` : ""}

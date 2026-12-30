@@ -406,7 +406,7 @@ export function commandSummary(
   }
   return escapeUnsafe(
     JSON.stringify(intent, (field, value) =>
-      isPubkey(field, value) ? person(value) : value,
+      isPubkey(field, value) ? person(value.toLowerCase()) : value,
     ),
   );
 }

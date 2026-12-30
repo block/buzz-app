@@ -120,7 +120,7 @@ export const DEFAULT_EXPRESSIONS: Expressions = {
 
 const customSample = {
   message: "Deployment complete",
-  data: { channel: "releases" },
+  channel_name: "releases",
 };
 
 // Keep each provider's sample next to the expressions it exercises.
@@ -210,7 +210,7 @@ const providers: readonly WebhookProvider[] = [
     name: "Custom",
     secret: "optional",
     preset: {
-      channel: DEFAULT_CHANNEL_EXPRESSION,
+      channel: "payload.channel_id",
       message: "payload.message",
       messageData: "",
       groupId: "",

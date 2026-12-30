@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { channelSubscriptions } from "./ChannelSubscriptions";
-import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { rememberProviders } from "./integrations";
 import { subscriptionId } from "./subscriptions";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
 
@@ -43,7 +43,7 @@ async function setup({
   syncing = false,
   manager = true,
   duplicateNames = false,
-  liveTest = false,
+  includeBuildkite = false,
   policy = "anyone",
   owners = {
     [PAGERDUTY]: VIEWER,
@@ -135,8 +135,8 @@ async function setup({
             profile(PAGERDUTY, "PagerDuty prod", VIEWER),
             profile(GITHUB, "GitHub repo", OTHER_OWNER),
           ]),
-      ...(liveTest
-        ? [profile("7".repeat(64), "Test - Buildkite", VIEWER)]
+      ...(includeBuildkite
+        ? [profile("7".repeat(64), "Buildkite", VIEWER)]
         : []),
       profile(ARCHIVED, "Archived webhook", VIEWER),
     ];
@@ -269,19 +269,23 @@ async function setup({
   render(strict ? <StrictMode>{panel}</StrictMode> : panel);
   await act(async () => {});
   const subscribed = async (agent: string, filter: string) => {
+    const d = await subscriptionId(CHANNEL, agent);
+    const current = heads().find((event) => tag(event, "d") === d);
     revisions.push({
-      id: "e".repeat(64),
+      id: String(revisions.length + 1).padStart(64, "e"),
       content: JSON.stringify({ version: 1, filter }),
       tags: [
-        ["d", await subscriptionId(CHANNEL, agent)],
+        ["d", d],
         ["h", CHANNEL],
         ["type", "webhook.subscription"],
-        ["op", "create"],
+        ["op", current ? "update" : "create"],
+        ...(current ? [["prev", current.id]] : []),
         ["p", agent],
       ],
     });
   };
   return {
+    session,
     send,
     readRemote,
     memberAdministration,
@@ -309,12 +313,21 @@ const sent = (
   const event = must(send.mock.calls[index]?.[0]);
   return { ...Object.fromEntries(event.tags), content: event.content };
 };
-const list = () => screen.getByRole("navigation", { name: "Integrations" });
 const rows = () =>
-  within(list())
-    .queryAllByRole("button")
-    .filter((button) => !button.hasAttribute("data-add"));
-
+  within(
+    screen.getByRole("region", { name: "Channel integrations", hidden: true }),
+  ).queryAllByRole("listitem", { hidden: true });
+const button = (name: string) =>
+  screen.getByRole<HTMLButtonElement>("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+async function openAdd() {
+  click("Add integration");
+  await screen.findByRole("dialog", { name: /Add integration.*#ops/ });
+}
+const saved = async () => {
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await screen.findByRole("button", { name: "Edit" });
+};
 function must<T>(value: T | null | undefined): T {
   if (value == null) throw new Error("missing");
   return value;
@@ -326,6 +339,8 @@ async function optionsOf(name: string) {
   const found = (await screen.findAllByRole("option")).map(
     (option) => option.getAttribute("aria-label") ?? option.textContent,
   );
+  const search = await screen.findByRole("combobox", { name: "Search" });
+  await waitFor(() => expect(document.activeElement).toBe(search));
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
   return found;
@@ -336,12 +351,10 @@ async function choose(name: string, option: string) {
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
-async function prepare(
-  name = "PagerDuty prod (Owned by you)",
-  mode = "All events",
-) {
+async function prepare(name = "PagerDuty prod (Owned by you)") {
+  await openAdd();
   await choose("Integration", name);
-  await choose("Which updates?", mode);
+  fireEvent.click(screen.getByRole("checkbox", { name: "All events" }));
 }
 async function unsubscribe() {
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
@@ -351,28 +364,28 @@ afterEach(cleanup);
 
 it("labels owners from verified attestations, not a profile's auth tag", async () => {
   await setup({ owners: { [GITHUB]: OTHER_OWNER } });
-  await screen.findByRole("combobox", { name: "Integration" });
+  await openAdd();
   expect(await optionsOf("Integration")).toEqual([
-    "PagerDuty prod (No verified owner)",
     `GitHub repo (Owned by Rowan)`,
+    "PagerDuty prod (No verified owner)",
   ]);
 });
 
 it("subscribes an integration, edits its filter, unsubscribes and subscribes again", async () => {
   const { send, readRemote, memberAdministration } = await setup();
-  await screen.findByRole("combobox", { name: "Integration" });
-  expect(screen.getByRole("region", { name: "Add integration" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await openAdd();
   expect(rows()).toHaveLength(0);
   expect(await optionsOf("Integration")).toEqual([
     "PagerDuty prod (Owned by you)",
     `GitHub repo (Owned by Rowan)`,
   ]);
 
-  const chosen = "true";
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
-  await prepare();
+  await choose("Integration", "PagerDuty prod (Owned by you)");
+  fireEvent.click(screen.getByRole("checkbox", { name: "All events" }));
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   expect(memberAdministration.run).toHaveBeenCalledWith(CHANNEL, {
     pubkey: PAGERDUTY,
     expectedRole: "absent",
@@ -383,41 +396,42 @@ it("subscribes an integration, edits its filter, unsubscribes and subscribes aga
     h: CHANNEL,
     p: PAGERDUTY,
     type: "webhook.subscription",
-    content: JSON.stringify({ version: 1, filter: chosen }),
+    content: JSON.stringify({ version: 1, filter: "true" }),
   });
   expect(sent(send, 0)).not.toHaveProperty("prev");
   expect(readRemote).toHaveBeenCalledWith([
     expect.objectContaining({ artifact: "history" }),
   ]);
-  expect(rows().map(shown)).toEqual(["PagerDuty prodOwned by you"]);
-  expect(rows()[0]?.getAttribute("aria-current")).toBe("true");
+  expect(shown(rows()[0])).toMatch(/PagerDuty prod.*Owned by you.*All events/);
+  click("Edit");
   expect(
-    screen.getByRole("heading", { level: 3, name: "PagerDuty prod" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  expect(combobox("Which updates?").textContent).toBe("All events");
-  expect(
-    (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  await choose("Which updates?", "Advanced");
+    screen
+      .getByRole("checkbox", { name: "All events" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(button("Save changes").disabled).toBe(true);
+  click("Advanced");
+  const rule = 'payload.event.data.urgency == "high"';
   fireEvent.change(screen.getByRole("textbox", { name: "Filter" }), {
-    target: { value: 'payload.event.data.urgency == "high"' },
+    target: { value: rule },
   });
-  expect(
-    (screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await screen.findByText(/#ops.*advanced rule/);
+  click("Save changes");
+  await saved();
   expect(sent(send, 1)).toMatchObject({
     op: "update",
     prev: send.mock.results[0]?.value,
+    content: JSON.stringify({ version: 1, filter: rule }),
   });
   expect(memberAdministration.run).toHaveBeenCalledTimes(1);
-  await screen.findByRole("button", { name: "Edit" });
+  click("Edit");
+  click("Back to filters");
+  click("Advanced");
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Filter" }).value,
+  ).toBe(rule);
+  click("Cancel");
   await unsubscribe();
-  await screen.findByRole("region", { name: "Add integration" });
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(rows()).toHaveLength(0);
   expect(sent(send, 2)).toEqual({
     ar: "1",
@@ -437,7 +451,7 @@ it("subscribes an integration, edits its filter, unsubscribes and subscribes aga
 
   await prepare();
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await waitFor(() => expect(rows()).toHaveLength(1));
+  await saved();
   expect(sent(send, 3)).toMatchObject({
     op: "restore",
     prev: send.mock.results[2]?.value,
@@ -484,7 +498,7 @@ it("keeps a subscription whose acknowledgement was lost when the writer has it",
     return id;
   });
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(outbox.retry).not.toHaveBeenCalled();
   expect(outbox.dismiss).toHaveBeenCalledWith(send.mock.results[0]?.value);
@@ -534,7 +548,7 @@ it("removes the integration from the channel before deleting its subscription, s
   const { send, memberAdministration } = await setup();
   await prepare();
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   const publish = must(send.getMockImplementation());
   send.mockImplementationOnce(() => {
     throw new Error("The relay is unavailable.");
@@ -548,10 +562,10 @@ it("removes the integration from the channel before deleting its subscription, s
     expectedRole: "member",
     role: "remove",
   });
-  expect(rows()).toHaveLength(1);
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
   send.mockImplementation(publish);
   fireEvent.click(screen.getByRole("button", { name: "Remove integration" }));
-  await screen.findByRole("region", { name: "Add integration" });
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(rows()).toHaveLength(0);
   expect(sent(send, send.mock.calls.length - 1)).toMatchObject({
     op: "delete",
@@ -561,17 +575,20 @@ it("removes the integration from the channel before deleting its subscription, s
 
 it("distinguishes duplicate integration names by owner and puts yours first", async () => {
   const { send } = await setup({ duplicateNames: true });
-  await screen.findByRole("combobox", { name: "Integration" });
+  await openAdd();
   expect(await optionsOf("Integration")).toEqual([
     "Webhook (Owned by you)",
     "Webhook (Owned by Rowan)",
   ]);
-  await prepare("Webhook (Owned by Rowan)", "Advanced");
+  await choose("Integration", "Webhook (Owned by Rowan)");
+  expect(combobox("Service")).toBeTruthy();
+  expect(button("Add to channel").disabled).toBe(true);
+  click("Advanced");
   fireEvent.change(screen.getByRole("textbox", { name: "Filter" }), {
     target: { value: "false" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   expect(shown(must(rows()[0]))).toContain("Owned by Rowan");
   expect(sent(send, 0)).toMatchObject({
     p: GITHUB,
@@ -583,7 +600,6 @@ it("keeps your chosen integration if a profile refresh changes the order before 
   const { send, memberAdministration, forgetOwner } = await setup({
     duplicateNames: true,
   });
-  await screen.findByRole("combobox", { name: "Integration" });
   await prepare("Webhook (Owned by you)");
   expect(screen.getByText("Owned by you")).toBeTruthy();
   forgetOwner(PAGERDUTY);
@@ -592,7 +608,7 @@ it("keeps your chosen integration if a profile refresh changes the order before 
     "Webhook (No verified owner)",
   ]);
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   expect(memberAdministration.run).toHaveBeenCalledWith(CHANNEL, {
     pubkey: PAGERDUTY,
     expectedRole: "absent",
@@ -606,15 +622,12 @@ it("keeps your chosen integration if a profile refresh changes the order before 
 
 it("offers no integration to subscribe until the channel's subscriptions have loaded", async () => {
   const { publish, subscribed } = await setup({ syncing: true });
-  await screen.findByText("Loading integrations…");
+  expect(screen.queryByRole("button", { name: "Add integration" })).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
   await subscribed(PAGERDUTY, "false");
   await publish();
-  fireEvent.click(
-    within(list()).getByRole("button", { name: "+ Add integration" }),
-  );
-  await screen.findByRole("combobox", { name: "Integration" });
+  await openAdd();
   expect(await optionsOf("Integration")).toEqual([
     `GitHub repo (Owned by Rowan)`,
   ]);
@@ -622,7 +635,6 @@ it("offers no integration to subscribe until the channel's subscriptions have lo
 
 it("refuses to add an integration whose subscription already exists", async () => {
   const { send, subscribed, memberAdministration } = await setup();
-  await screen.findByRole("combobox", { name: "Integration" });
   await prepare();
   await subscribed(PAGERDUTY, "false");
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
@@ -635,51 +647,51 @@ it("refuses to add an integration whose subscription already exists", async () =
   ).toEqual(["member"]);
 });
 
-it("keeps a detail pane with its own buttons when every integration is already subscribed", async () => {
-  await setup();
-  await prepare();
-  fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
-  fireEvent.click(
-    within(list()).getByRole("button", { name: "+ Add integration" }),
-  );
-  await choose("Integration", "GitHub repo (Owned by Rowan)");
-  expect(
-    (
-      screen.getByRole("button", {
-        name: "Add to channel",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
-  await choose("Which updates?", "All events");
-  fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await waitFor(() => expect(rows()).toHaveLength(2));
-  expect(
-    screen.getByRole("heading", { level: 3, name: "GitHub repo" }),
-  ).toBeTruthy();
-
-  fireEvent.click(
-    within(list()).getByRole("button", { name: "+ Add integration" }),
-  );
-  expect(
-    screen.getByText("All available integrations are already in this channel."),
-  ).toBeTruthy();
+it("edits the intended row and keeps a draft across unrelated live updates", async () => {
+  const { subscribed, publish, send } = await setup({ strict: true });
+  await subscribed(PAGERDUTY, "true");
+  await publish();
+  click("Edit");
+  click("Advanced");
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Filter",
+  });
+  fireEvent.change(field, { target: { value: "false" } });
+  await subscribed(GITHUB, "true");
+  await publish();
+  expect(field.value).toBe("false");
+  click("Save changes");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent(send, 0).p).toBe(PAGERDUTY);
+  expect(rows()).toHaveLength(2);
+  for (const row of rows()) {
+    expect(within(row).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Remove" })).toBeTruthy();
+  }
+  const pager = must(rows().find((row) => shown(row).includes("PagerDuty")));
+  fireEvent.click(within(pager).getByRole("button", { name: "Edit" }));
+  const draft = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Filter",
+  });
+  fireEvent.change(draft, {
+    target: { value: 'event.type == "incident.triggered"' },
+  });
+  expect(button("Save changes").disabled).toBe(false);
+  await subscribed(PAGERDUTY, "true");
+  await publish();
+  expect(screen.getByRole("alert").textContent).toMatch(/changed/);
+  expect(draft.value).toBe('event.type == "incident.triggered"');
+  expect(button("Save changes").disabled).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  click("Cancel");
+  await openAdd();
+  await screen.findByText(/All available integrations/);
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
-
-  fireEvent.click(must(rows()[0]));
-  expect(
-    screen.getByRole("heading", { level: 3, name: "PagerDuty prod" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
-  fireEvent.click(must(rows()[1]));
-  expect(
-    screen.getByRole("heading", { level: 3, name: "GitHub repo" }),
-  ).toBeTruthy();
 });
 
 it("offers the PagerDuty builder and reopens its saved expression", async () => {
   await setup();
+  await openAdd();
   await choose("Integration", "PagerDuty prod (Owned by you)");
   await choose("Urgency", "High");
   fireEvent.change(screen.getByLabelText("Services"), {
@@ -689,33 +701,22 @@ it("offers the PagerDuty builder and reopens its saved expression", async () => 
     screen.getByText(/#ops.*high-urgency.*Storefront.*Billing/),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  expect(combobox("Which updates?").textContent).toBe("PagerDuty incidents");
+  expect(
+    screen.getByRole<HTMLInputElement>("textbox", { name: "Services" }).value,
+  ).toBe("Storefront, Billing");
   expect(combobox("Urgency").textContent).toBe("High");
 });
 
-it("keeps a live subscription view under StrictMode's simulated remount", async () => {
-  await setup({ strict: true });
-  await waitFor(() =>
-    expect(within(list()).getByRole("heading").textContent).toBe(
-      "0 integrations",
-    ),
-  );
-  await screen.findByRole("combobox", { name: "Integration" });
-});
-
 it("checks for newly archived integrations when opening the picker", async () => {
-  const { archiveOnRelay } = await setup({ liveTest: true });
-  await screen.findByRole("combobox", { name: "Integration" });
+  const { archiveOnRelay } = await setup();
   await prepare("GitHub repo (Owned by Rowan)");
   fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
+  await saved();
   archiveOnRelay(PAGERDUTY);
-  fireEvent.click(
-    within(list()).getByRole("button", { name: "+ Add integration" }),
-  );
-  await screen.findByText(/Only tests/);
+  await openAdd();
+  await screen.findByText(/All available integrations/);
   expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
 });
 
@@ -729,7 +730,7 @@ it("hides the launcher and the subscriptions when the community advertises no we
   expect(screen.getByRole("status").textContent).toBe(
     "This community doesn't have a webhook gateway.",
   );
-  expect(screen.queryByRole("navigation", { name: "Integrations" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add integration" })).toBeNull();
 });
 
 it("says it is checking while the gateway lookup is pending", async () => {
@@ -741,72 +742,106 @@ it("says it is checking while the gateway lookup is pending", async () => {
 });
 
 it("shows subscriptions read-only to someone who can't manage the channel", async () => {
-  const { memberAdministration, send } = await setup({ manager: false });
+  const { memberAdministration, send, subscribed, publish } = await setup({
+    manager: false,
+  });
+  await subscribed(PAGERDUTY, "true");
+  const custom = 'payload.action == "opened" && payload.number > 10';
+  await subscribed(GITHUB, custom);
+  await publish();
+  expect(rows().map(shown)).toContainEqual(
+    expect.stringMatching(/PagerDuty prod.*All events/),
+  );
+  fireEvent.click(screen.getByText("Advanced filter"));
+  expect(screen.getByText(custom)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   await screen.findByText(
     "Only a channel manager can change this channel's integrations.",
   );
-  expect(
-    screen.queryByRole("button", { name: "+ Add integration" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add integration" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
   expect(memberAdministration.run).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
 
-it("keeps test senders out of ordinary choices and clears filters on a sender change", async () => {
-  const { send } = await setup({ liveTest: true });
-  expect(await optionsOf("Integration")).not.toContain(
-    "Test - Buildkite (Owned by you)",
-  );
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show tests" }));
-  await choose("Integration", "Test - Buildkite (Owned by you)");
-  const button = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Add to channel",
-  });
-  expect(button.disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText("Which pipeline?"), {
-    target: { value: "https://buildkite.com/example-org/checkout/builds/13" },
-  });
-  fireEvent.change(screen.getByLabelText("Branch"), {
-    target: { value: "main" },
-  });
-  expect(button.disabled).toBe(false);
-  expect(screen.getByText(/#ops.*fails on main.*checkout/)).toBeTruthy();
-  expect(
-    screen.getByText(must(abbreviatedPublicKey("7".repeat(64)))),
-  ).toBeTruthy();
+it("starts with matching filters, allows a correction and resets when the sender changes", async () => {
+  await setup({ includeBuildkite: true });
+  await openAdd();
   await choose("Integration", "GitHub repo (Owned by Rowan)");
-  expect(screen.queryByLabelText("Which pipeline?")).toBeNull();
-  expect(screen.getByLabelText("Repository")).toBeTruthy();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Add to channel" })
-      .disabled,
-  ).toBe(true);
+  expect(button("Add to channel").disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Repository"), {
     target: { value: "example-org/app" },
   });
   expect(screen.getByText(/#ops.*pull request.*example-org\/app/)).toBeTruthy();
-  await choose("Which updates?", "Buildkite builds");
-  expect(screen.getByText(/differs from the integration/)).toBeTruthy();
-  await choose("Integration", "Test - Buildkite (Owned by you)");
-  fireEvent.change(screen.getByLabelText("Which pipeline?"), {
+  await choose("Change service", "Buildkite");
+  fireEvent.change(screen.getByLabelText("Pipelines"), {
     target: { value: "checkout" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Add to channel" }));
-  await screen.findByRole("region", { name: "Integration detail" });
-  expect(screen.getByText(/#ops.*fails on any branch.*checkout/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(button("Add to channel").disabled).toBe(false);
+  await choose("Integration", "Buildkite (Owned by you)");
   expect(
-    screen.getByRole<HTMLInputElement>("textbox", { name: "Which pipeline?" })
-      .value,
-  ).toBe("checkout");
+    screen.getByRole<HTMLInputElement>("textbox", { name: "Pipelines" }).value,
+  ).toBe("");
+  expect(button("Add to channel").disabled).toBe(true);
+});
+
+it("pastes, deduplicates and edits several pipelines with a common branch and result", async () => {
+  const { send, session } = await setup({ duplicateNames: true });
+  rememberProviders(session as never, [
+    { source_agent: PAGERDUTY, provider: "buildkite" },
+  ]);
+  await openAdd();
+  await choose("Integration", "Webhook (Owned by you)");
+  expect(screen.queryByRole("combobox", { name: "Change service" })).toBeNull();
+  const user = userEvent.setup();
+  const input = screen.getByLabelText("Pipelines");
+  await user.click(input);
+  await user.paste(
+    "https://buildkite.com/example-org/checkout/builds/13\nbilling, checkout",
+  );
+  expect(button("Remove checkout")).toBeTruthy();
   expect(combobox("When").textContent).toBe("Failed builds");
-  expect(sent(send, 0).p).toBe("7".repeat(64));
+  expect(
+    screen.getByText(/#ops.*checkout or billing.*fails.*any branch/),
+  ).toBeTruthy();
+  const all = screen.getByRole("checkbox", { name: "All events" });
+  await user.click(all);
+  expect(screen.getByText(/#ops.*every event/)).toBeTruthy();
+  await user.click(all);
+  expect(button("Remove billing")).toBeTruthy();
+  await user.click(input);
+  await user.paste("another, https://example.org/invalid");
+  expect(button("Add to channel").disabled).toBe(true);
+  fireEvent.change(input, { target: { value: "reports" } });
+  await user.keyboard("{Enter}");
+  fireEvent.change(screen.getByLabelText("Branch"), {
+    target: { value: "main" },
+  });
+  await choose("When", "Blocked builds");
+  click("Add to channel");
+  await saved();
+  expect(shown(rows()[0])).toMatch(
+    /Blocked builds.*checkout, billing, reports.*main/,
+  );
+  click("Edit");
+  expect(combobox("When").textContent).toBe("Blocked builds");
+  click("Remove checkout");
+  expect(
+    screen.getByText(/#ops.*billing or reports.*blocked.*main/),
+  ).toBeTruthy();
+  click("Save changes");
+  await saved();
+  expect(JSON.parse(sent(send, 1).content).filter).toContain(
+    'payload.pipeline.slug in ["billing","reports"]',
+  );
+  expect(shown(rows()[0])).not.toContain("checkout");
 });
 
 it("explains disabled invitations before trying to add a sender", async () => {
   const { memberAdministration } = await setup({ policy: "nobody" });
+  await openAdd();
   await choose("Integration", "PagerDuty prod (Owned by you)");
   await screen.findByText(/disabled new invitations/);
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();

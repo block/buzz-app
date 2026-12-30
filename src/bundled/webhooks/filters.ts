@@ -4,12 +4,10 @@ import {
 } from "./pagerduty-filter";
 import { buildBlocked } from "./providers";
 
-export const FILTER_MODES = [
-  ["buildkite", "Buildkite builds"],
-  ["pagerduty", "PagerDuty incidents"],
-  ["github", "GitHub events"],
-  ["all", "All events"],
-  ["custom", "Advanced"],
+export const FILTER_SERVICES = [
+  ["buildkite", "Buildkite"],
+  ["pagerduty", "PagerDuty"],
+  ["github", "GitHub"],
 ] as const;
 
 export const RESULTS = [
@@ -22,7 +20,7 @@ export const RESULTS = [
 ] as const;
 
 export type BuildFilter = {
-  pipeline: string;
+  pipelines: readonly string[];
   branch: string;
   result: string;
 };
@@ -36,12 +34,14 @@ export function pipelineSlug(text: string) {
   return url?.[1] ?? (/^[\w-]+$/.test(value) ? value : "");
 }
 
-export function buildFilter({ pipeline, branch, result }: BuildFilter) {
-  const slug = pipelineSlug(pipeline);
-  if (!slug) return "";
+export function buildFilter({ pipelines, branch, result }: BuildFilter) {
+  const slugs = [...new Set(pipelines.map(pipelineSlug))];
+  if (!slugs.length || slugs.includes("")) return "";
   const clauses = [
     'event.provider == "buildkite"',
-    `payload.pipeline.slug == ${JSON.stringify(slug)}`,
+    slugs.length === 1
+      ? `payload.pipeline.slug == ${JSON.stringify(slugs[0])}`
+      : `payload.pipeline.slug in ${JSON.stringify(slugs)}`,
   ];
   if (branch.trim())
     clauses.push(
@@ -58,14 +58,17 @@ export function buildFilter({ pipeline, branch, result }: BuildFilter) {
 // Only reopen exact templates. Editing a hand-written rule through the
 // simplified fields could silently drop conditions.
 const BUILD =
-  /^event\.provider == "buildkite" && payload\.pipeline\.slug == "([\w-]+)"(?: && has\(payload\.build\.branch\) && payload\.build\.branch == ("(?:[^"\\]|\\.)*"))?(.*)$/;
+  /^event\.provider == "buildkite" && payload\.pipeline\.slug (?:== "([\w-]+)"|in (\["[\w-]+"(?:,"[\w-]+")+\]))(?: && has\(payload\.build\.branch\) && payload\.build\.branch == ("(?:[^"\\]|\\.)*"))?/;
 export function parseBuildFilter(source: string): BuildFilter | undefined {
   const match = BUILD.exec(source);
-  if (!match?.[1]) return;
+  if (!match) return;
   try {
-    const branch = match[2] ? JSON.parse(match[2]) : "";
+    const pipelines: string[] = match[1]
+      ? [match[1]]
+      : JSON.parse(match[2] ?? "[]");
+    const branch = match[3] ? JSON.parse(match[3]) : "";
     for (const [result] of RESULTS) {
-      const filter = { pipeline: match[1], branch, result };
+      const filter = { pipelines, branch, result };
       if (buildFilter(filter) === source) return filter;
     }
   } catch {}
@@ -102,11 +105,15 @@ export function summarizeFilter(source: string) {
   const build = parseBuildFilter(source);
   if (build) {
     const label = RESULTS.find(([result]) => result === build.result)?.[1];
-    return [build.pipeline, build.branch || "Any branch", label].join(" · ");
+    return [
+      label,
+      build.pipelines.join(", "),
+      build.branch || "Any branch",
+    ].join(" · ");
   }
   const github = parseGitHubFilter(source);
-  if (github) return `${github.repo} · ${github.label}`;
-  return summarizePagerDutyFilter(source) ?? "Advanced";
+  if (github) return `${github.label} · ${github.repo}`;
+  return summarizePagerDutyFilter(source);
 }
 
 // Describe the saved expression as well as the live draft. Only the exact
@@ -134,7 +141,7 @@ export function describeDelivery(source: string, channel: string) {
     return `${posts} for every event this integration sends.`;
   const build = parseBuildFilter(source);
   if (build)
-    return `${posts} when a build ${buildResult[build.result]} on ${build.branch || "any branch"} in the ${build.pipeline} pipeline.`;
+    return `${posts} when ${alternatives.format(build.pipelines)} ${buildResult[build.result]} on ${build.branch || "any branch"}.`;
   const github = parseGitHubFilter(source);
   if (github)
     return `${posts} when ${githubEvent[github.event]} in ${github.repo}.`;

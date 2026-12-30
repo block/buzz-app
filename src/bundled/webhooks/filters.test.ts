@@ -9,7 +9,10 @@ import { evaluatePreview } from "./preview";
 
 it("matches the selected Buildkite pipeline, exact branch and displayed build result", () => {
   const filter = {
-    pipeline: "https://buildkite.com/example-org/checkout/builds/42?tab=jobs",
+    pipelines: [
+      "https://buildkite.com/example-org/checkout/builds/42?tab=jobs",
+      "billing",
+    ],
     branch: 'feature/"quoted" && true',
     result: "failed",
   };
@@ -29,6 +32,9 @@ it("matches the selected Buildkite pipeline, exact branch and displayed build re
         build: { state, blocked, branch },
       }),
     });
+  expect(matches("failed", "failed", false, filter.branch, "billing")).toEqual({
+    messageData: "true",
+  });
   expect(matches("failed", "failed")).toEqual({ messageData: "true" });
   expect(matches("failed", "failed", false, "main")).toEqual({
     messageData: "false",
@@ -42,10 +48,25 @@ it("matches the selected Buildkite pipeline, exact branch and displayed build re
   expect(matches("blocked", "blocked")).toEqual({ messageData: "true" });
   expect(matches("", "passed")).toEqual({ messageData: "true" });
   const saved = buildFilter(filter);
-  expect(parseBuildFilter(saved)).toEqual({ ...filter, pipeline: "checkout" });
+  expect(parseBuildFilter(saved)).toEqual({
+    ...filter,
+    pipelines: ["checkout", "billing"],
+  });
+  const single = buildFilter({
+    ...filter,
+    pipelines: ["checkout", "https://buildkite.com/example-org/checkout"],
+  });
+  expect(single).toContain('payload.pipeline.slug == "checkout"');
+  expect(parseBuildFilter(single)).toEqual({
+    ...filter,
+    pipelines: ["checkout"],
+  });
   expect(parseBuildFilter(`${saved} && false`)).toBeUndefined();
   expect(
-    buildFilter({ ...filter, pipeline: "https://buildkite.com/example-org/" }),
+    buildFilter({
+      ...filter,
+      pipelines: ["checkout", "https://buildkite.com/example-org/"],
+    }),
   ).toBe("");
 });
 

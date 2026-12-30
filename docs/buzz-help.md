@@ -1232,34 +1232,40 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 ### Get updates in a channel
 
-Open **Integrations** in the channel header. A channel manager can choose
-**Add integration** and search by name or owner. Check the owner and match
-the short key to the admin’s instructions. The logo and suggested service
-can come from the sender’s name. Change **Which updates?** if needed.
+Open **Integrations** in the channel header to see what each integration posts.
+Channel managers can choose **Add integration** and search by name or owner.
+Check the owner and sender key. Buzz opens the matching filters when it knows
+the service. If it guessed from the name, use **Change service** to correct it.
 
-For Buildkite, paste the pipeline link. Leave Branch empty for all branches.
-Failures are selected by default. Check the sentence describing what will
-post, then choose **Add to channel**. This adds the sender as a member.
-To change updates, select the integration, choose **Edit**, make changes
-and choose **Save**. **Remove** stops posts and removes the sender.
+For Buildkite, enter pipeline names or links. Press Enter after each or paste
+several separated by commas or new lines. **Branch** and **When** apply to all
+of them. The default is failed builds on any branch. **All events** skips the
+filters. **Advanced** lets you write a custom rule.
+
+Check the summary, then choose **Add to channel**. This adds the sender as a
+member. Choose **Edit** on its row to adjust the filters and **Save changes**.
+**Remove** stops new posts and removes the sender. Existing messages stay.
 
 ### Connect a service
 
 Check **Integrations** for an existing connection. **New integration** or
 the **Create an integration** shortcut starts setup. You need access to the
-service’s webhook settings. Buzz creates a sender under your account through
-the community’s sign-in server. For a shared sender, ask a Buzz admin to
-provision it, authorize you on the gateway and give you its public key.
+service’s webhook settings. You own the integration and manage its settings,
+secret and deletion.
 
-**Delivery** is permanent. With **Channel subscriptions**, managers who can
-add the sender can choose all events. Limit sensitive events at the service.
-**Mark as a test** hides a disposable sender under **Show tests** in channels.
-It uses real events and the same access rules.
+Channels subscribe and filter events by default. Limit sensitive events at
+the service because channel managers can choose all events. If each request
+specifies the destination, enable caller routing under **Advanced** before
+creation. Routing is permanent. For Custom webhooks, send `channel_id` or,
+where the gateway supports name lookup, `channel_name`.
 
 For Buildkite, paste the webhook URL into your organization’s settings,
 enable HMAC signatures and select only `build.finished`. Save its token in Buzz.
-**Copy channel instructions** includes the sender key and invitation limits
-without the URL or secret. Reopen an integration to edit expressions, choose
+To resume setup on this device, select the integration in **Mine**. Buzz
+remembers the step until delivery is verified, you choose **View integration**
+or you delete the integration. Reenter any unsaved token after a reload.
+
+Reopen an integration to edit expressions, choose
 **Reset secret** or delete it.
 
 ### Verify delivery
@@ -1271,9 +1277,14 @@ its post in setup. For Buildkite, finish a build. If the button is unavailable,
 add the integration to a private channel yourself. If the provider chooses
 the destination, send the event to a private channel the sender has joined.
 
-Choose **End test** here or reopen the integration in the same session.
-**Unsubscribe and archive** keeps the messages and the webhook. The channel
-also archives after a day of inactivity. To stop deliveries to every channel,
+Keep Buzz open. If Buzz restarts, it checks for unfinished tests on this
+device when you reconnect to the same account and community. Events can still
+arrive in the test channel while Buzz is closed.
+
+After the first post, Buzz shows it in Verify, removes the
+sender and subscription, and deletes the test channel. You can also choose
+**End test and delete channel** while waiting. Use **Retry cleanup** if a
+step fails. The integration stays active. To stop deliveries to every channel,
 disable the webhook at the service and confirm **Delete webhook** in Buzz.
 
 ## Troubleshooting

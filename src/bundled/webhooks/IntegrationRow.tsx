@@ -93,7 +93,7 @@ export function IntegrationRow({
     <Container
       className={styles.integration}
       data-compact={compact || undefined}
-      title={key}
+      title={heading ? undefined : key}
     >
       <ProviderMark
         provider={provider ?? providerHint(name)}
@@ -113,7 +113,7 @@ export function IntegrationRow({
               {showOwner && ownerLabel(viewer, owner, identity)}
               {managed && (showOwner ? " · Managed by you" : "Managed by you")}
             </span>
-            {(showKey || heading) && key && source.name !== key && (
+            {showKey && key && source.name !== key && (
               <span className={styles.sourceKey}>{key}</span>
             )}
           </span>

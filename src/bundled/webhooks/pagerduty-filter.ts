@@ -113,13 +113,10 @@ export function summarizePagerDutyFilter(source: string) {
   const filter = parsePagerDutyFilter(source);
   if (!filter) return undefined;
   const parts = [
-    filter.events
-      ? filter.events
-          .split(",")
-          .map((type) => type.replace("incident.", ""))
-          .join(", ")
-      : "all events",
-    ...(filter.urgency ? [`${filter.urgency} urgency`] : []),
+    PAGERDUTY_EVENTS.find(([value]) => value === filter.events)?.[1],
+    ...(filter.urgency
+      ? [filter.urgency === "high" ? "High urgency" : "Low urgency"]
+      : []),
     ...(filter.services.length
       ? [
           `${filter.services.length} ${filter.services.length === 1 ? "service" : "services"}`,

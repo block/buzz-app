@@ -17,10 +17,7 @@ import {
   REGISTER_AGENT,
   type SignInServer,
 } from "./agent-keys";
-import {
-  canonicalPublicKey,
-  abbreviatedPublicKey,
-} from "../../shared/identity/public-key";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { createTrigger } from "./create-trigger";
 import type { GatewayIntegration } from "./gateway";
 import { decodeCard, INTEGRATION_SOURCE_TAG } from "./message-data";
@@ -29,7 +26,7 @@ import {
   type PreviewInput,
   type PreviewResult,
 } from "./preview";
-import { webhookSettings } from "./WebhookSettings";
+import { recoverWebhookTests, webhookSettings } from "./WebhookSettings";
 
 const VIEWER = "1".repeat(64);
 const AGENT = "2".repeat(64);
@@ -122,7 +119,6 @@ async function setup({
   registrations = [] as GatewayIntegration[],
   subscriptions = [] as Artifact[],
   archivedAgents = [] as string[],
-  restrictedAgent,
   reads = {},
   origin = "wss://relay.example.org",
   creating = true,
@@ -135,7 +131,6 @@ async function setup({
   registrations?: GatewayIntegration[];
   subscriptions?: Artifact[];
   archivedAgents?: string[];
-  restrictedAgent?: string;
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
@@ -292,14 +287,6 @@ async function setup({
     memberAdministration,
     readRemote: vi.fn(async ([filter]: Record<string, unknown>[]) => {
       const { kinds, artifact } = must(filter);
-      if ((kinds as number[])[0] === 10100 && restrictedAgent)
-        return [
-          {
-            kind: 10100,
-            pubkey: restrictedAgent,
-            content: JSON.stringify({ channel_add_policy: "owner_only" }),
-          },
-        ];
       if ((kinds as number[])[0] !== 0)
         return artifact === "current" ? subscriptions : [];
       if (!(await step("sources"))) throw new Error("Source read failed");
@@ -391,6 +378,17 @@ async function setup({
   return {
     unmount,
     reopen: () => render(<Settings />),
+    restart: () => {
+      snapshot = {
+        ...snapshot,
+        generation: snapshot.generation + 1,
+        session: { ...session, lifetimeSignal: new AbortController().signal },
+      };
+      return recoverWebhookTests({
+        relay: { snapshot: () => snapshot, subscribe: () => () => {} },
+        host,
+      } as unknown as Parameters<typeof recoverWebhookTests>[0]);
+    },
     requests,
     identity,
     host,
@@ -446,6 +444,12 @@ const secretField = () =>
   screen.getByLabelText<HTMLInputElement>("Signing secret");
 const create = () =>
   fireEvent.click(screen.getByRole("button", { name: "Create integration" }));
+const routing = () => screen.getByRole("checkbox", { name: /webhook caller/ });
+const toggleRouting = () => {
+  if (!advanced().open)
+    fireEvent.click(within(advanced()).getByText("Advanced"));
+  fireEvent.click(routing());
+};
 const channelExpr = () =>
   screen.queryByRole("textbox", {
     name: "Channel expression",
@@ -453,6 +457,7 @@ const channelExpr = () =>
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -468,28 +473,22 @@ it("lists the supported providers and delivery modes and asks for a channel expr
   ]);
   expect(combobox("Updates").textContent).toBe("Update the original message");
   expect(screen.queryByText("Signing secret")).toBeNull();
-  expect(await options("Delivery")).toEqual([
-    "Channel subscriptions",
-    "Provider selects the destination channel",
-  ]);
+  expect(
+    screen.getByRole("radio", { name: "You" }).getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(disabled(screen.getByRole("radio", { name: /^Group/ }))).toBe(true);
+  expect(routing().getAttribute("aria-checked")).toBe("false");
   expect(channelExpr()).toBeNull();
 
-  await choose("Delivery", "Provider selects the destination channel");
+  toggleRouting();
   expect(channelExpr()).toBeTruthy();
-  await choose("Delivery", "Channel subscriptions");
+  toggleRouting();
   expect(channelExpr()).toBeNull();
 });
 
 it("keeps a typed name across provider changes and offers the preset group id", async () => {
   await setup();
   await ready();
-  const controls = [combobox("Provider"), nameField(), combobox("Delivery")];
-  for (const [index, control] of controls.slice(1).entries())
-    expect(
-      must(controls[index]).compareDocumentPosition(control) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
   const name = nameField();
   expect(name.value).toBe("PagerDuty");
   await choose("Provider", "GitHub");
@@ -578,7 +577,7 @@ it("previews the draft card with local sample data and only sends the expression
   stubPreviewWorker();
   const { webhookGateway } = await setup();
   await ready();
-  fireEvent.click(within(advanced()).getByText("Advanced formatting"));
+  fireEvent.click(within(advanced()).getByText("Advanced"));
   const preview = within(
     await screen.findByRole("region", { name: "Card preview" }),
   );
@@ -677,11 +676,9 @@ it.each(["Provider", "Delivery"])(
     await setup();
     await ready();
     expect(advanced().open).toBe(false);
-    const delivery = () =>
-      choose("Delivery", "Provider selects the destination channel");
-    if (first === "Delivery") await delivery();
+    if (first === "Delivery") toggleRouting();
     await choose("Provider", "Buildkite");
-    if (first === "Provider") await delivery();
+    if (first === "Provider") toggleRouting();
     expect(advanced().open).toBe(true);
     fireEvent.change(must(channelExpr()), {
       target: { value: "payload.channel" },
@@ -790,7 +787,7 @@ it("retries a sent registration with the same agent and operation, its formattin
   );
   create();
   await screen.findByRole("alert");
-  expect(disabled(combobox("Delivery"))).toBe(true);
+  expect(disabled(routing())).toBe(true);
   expect(
     (
       screen.getByRole("textbox", {
@@ -999,19 +996,20 @@ it("refuses to overwrite a secret changed elsewhere after registration", async (
   });
 });
 
-it.each(["payload.data.channel", "payload.channel"])(
+it.each(["payload.channel_id", "payload.channel"])(
   "registers provider-selected routing with %s",
   async (expression) => {
     const { memberAdministration, outbox, webhookGateway } = await setup();
     await ready();
-    await choose("Delivery", "Provider selects the destination channel");
+    await choose("Provider", "Custom");
+    toggleRouting();
     const button = screen.getByRole("button", {
       name: "Create integration",
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     const field = must(channelExpr());
     expect(advanced().contains(field)).toBe(true);
-    expect(field.value).toBe("payload.data.channel");
+    expect(field.value).toBe("payload.channel_id");
     if (expression !== field.value) {
       fireEvent.change(field, { target: { value: "" } });
       expect(button.disabled).toBe(true);
@@ -1053,8 +1051,7 @@ it("shows only a notice when the community advertises no webhook gateway or the 
 
 const integrations = () =>
   screen.getByRole("navigation", { name: "Integrations" });
-const advanced = () =>
-  must(screen.getByText("Advanced formatting").closest("details"));
+const advanced = () => must(screen.getByText("Advanced").closest("details"));
 
 it("lists gateway integrations and shows their webhook URLs and channels", async () => {
   const { host, session } = await setup({
@@ -1110,7 +1107,7 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
     "Deploys",
   );
   within(detail).getByText("Managed by you");
-  within(detail).getByText(must(abbreviatedPublicKey(OTHER)));
+
   const url = within(detail).getByRole<HTMLInputElement>("textbox", {
     name: "Webhook URL",
   });
@@ -1127,7 +1124,7 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
       within(channels)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["#incidentsAdvanced", "#opsall events"]),
+    ).toEqual(["#incidentsAdvanced", "#opsAll incident events"]),
   );
   expect(session.readRemote).toHaveBeenCalledWith([
     {
@@ -1193,6 +1190,31 @@ it("tells apart same-provider integrations whose source profiles have no name", 
   expect(listedRows()).toEqual(keys.map((key) => `${key}Managed by you`));
   const detail = screen.getByRole("region", { name: "Integration detail" });
   within(detail).getByRole("heading", { name: must(keys[0]) });
+});
+
+it("keeps the expanded community list visible while refreshing after creation", async () => {
+  const { profiles, release } = await setup({
+    profiles: [profile(OTHER, "Deploys", OTHER_OWNER)],
+    reads: { gateway: ["ok", "hold"] },
+    creating: false,
+  });
+  const sidebar = within(integrations());
+  const summary = await sidebar.findByText(/^Available/);
+  fireEvent.click(summary);
+  fireEvent.click(sidebar.getByRole("button", { name: /^Deploys/ }));
+  fireEvent.click(sidebar.getByRole("button", { name: "New integration" }));
+  profiles.push(profile(AGENT, "PagerDuty", VIEWER));
+  create();
+  await screen.findByText("Integration created");
+  expect(must(sidebar.getByText(/^Available/).closest("details")).open).toBe(
+    true,
+  );
+  expect(sidebar.getByRole("button", { name: /^Deploys/ })).toBeTruthy();
+  await release("gateway");
+  await sidebar.findByRole("button", { name: /^PagerDuty/ });
+  expect(must(sidebar.getByText(/^Available/).closest("details")).open).toBe(
+    true,
+  );
 });
 
 it("adds a newly created webhook to the list", async () => {
@@ -1268,11 +1290,14 @@ it("lists other people's integrations read-only after yours and hides deleted an
     profiles: [
       profile(AGENT, "PagerDuty prod", VIEWER),
       profile(OTHER, "Deploys", OTHER_OWNER),
-      profile(SHARED, "Alerts", OTHER_OWNER),
+      profile(SHARED, "Test - Alerts", VIEWER),
       profile(REMOVED, "Removed", VIEWER),
       profile(RETIRED, "Retired", OTHER_OWNER),
     ],
-    registrations: [registration("pagerduty", AGENT)],
+    registrations: [
+      registration("pagerduty", AGENT),
+      registration("test", SHARED),
+    ],
     subscriptions: [
       subscription("ops", OTHER, 'event.provider == "pagerduty"'),
     ],
@@ -1281,17 +1306,19 @@ it("lists other people's integrations read-only after yours and hides deleted an
   await within(integrations()).findByRole("heading", {
     name: "3 integrations",
   });
-  const rows = within(integrations())
-    .getAllByRole("button")
-    .filter((row) => row.getAttribute("aria-label") !== "New integration");
-  expect(rows.map(shown)).toEqual([
-    "PagerDuty prodManaged by you",
-    `AlertsOwned by Rowan`,
-    `DeploysOwned by Rowan`,
-  ]);
-  expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
-
-  fireEvent.click(must(rows[2]));
+  const section = (name: RegExp) =>
+    must(within(integrations()).getByText(name).closest("details"));
+  const mine = section(/^Mine/);
+  const available = section(/^Available/);
+  expect(mine.open).toBe(true);
+  expect(available.open).toBe(false);
+  const current = within(mine).getByRole("button", { name: /PagerDuty prod/ });
+  expect(current.getAttribute("aria-current")).toBe("true");
+  within(mine).getByRole("button", { name: /Test - Alerts.*Managed by you/ });
+  fireEvent.click(within(available).getByText(/^Available/));
+  fireEvent.click(
+    within(available).getByRole("button", { name: /Deploys.*Rowan/ }),
+  );
   const detail = screen.getByRole("region", { name: "Integration detail" });
   within(detail).getByRole("heading", { name: "Deploys" });
   within(detail).getByText(/Rowan/);
@@ -1315,7 +1342,7 @@ it("lists other people's integrations read-only after yours and hides deleted an
     within(channels)
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["#opsall events"]);
+  ).toEqual(["#opsAll incident events"]);
 });
 
 const READ_ERRORS: Record<Read, string> = {
@@ -1537,6 +1564,56 @@ const stale = (current: number) =>
   });
 const detailPane = async () =>
   within(await screen.findByRole("region", { name: "Integration detail" }));
+
+it("forgets unfinished setup when the integration is deleted", async () => {
+  await setup();
+  create();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete integration" }),
+  );
+  expect(Object.values(localStorage)).toEqual(["connect"]);
+  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  await waitFor(() => expect(localStorage.length).toBe(0));
+});
+
+it("resumes Buildkite setup after reload and forgets it when finished", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
+  const registrations: GatewayIntegration[] = [];
+  const { unmount, reopen, webhookGateway } = await setup({ registrations });
+  await ready();
+  await choose("Provider", "Buildkite");
+  create();
+  await screen.findByLabelText("Signing secret");
+  registrations[0] = {
+    ...must(registrations[0]),
+    settings: {
+      revision: 1,
+      config: {
+        ...savedConfig,
+        delivery_mode: "channel_subscriptions",
+        message_data_expr: null,
+      },
+    },
+  };
+  unmount();
+  const second = reopen();
+  await screen.findByRole("heading", { name: "Connect Buildkite" });
+  fireEvent.change(secretField(), { target: { value: "private-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  await screen.findByRole("heading", { name: "Check the first delivery" });
+  expect(Object.values(localStorage)).toEqual(["verify"]);
+  second.unmount();
+  const third = reopen();
+  await screen.findByRole("heading", { name: "Check the first delivery" });
+  fireEvent.click(screen.getByRole("button", { name: "View integration" }));
+  await detailPane();
+  third.unmount();
+  reopen();
+  await detailPane();
+  expect(webhookGateway.createIntegration).toHaveBeenCalledTimes(1);
+  expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(1);
+  expect(localStorage.length).toBe(0);
+});
 
 it("finishes Buildkite setup after reopening the webhook", async () => {
   stubPreviewWorker();
@@ -1776,14 +1853,19 @@ it("keeps typed expressions when the secret is reset while they are being edited
 
 it("keeps editing the integration opened by default when a rename reorders the list", async () => {
   const BETA = "b".repeat(64);
-  const { rename } = await setup({
+  const { rename, release } = await setup({
     creating: false,
+    reads: { sources: ["hold"] },
     profiles: [profile(AGENT, "Alpha", VIEWER), profile(BETA, "Beta", VIEWER)],
     registrations: [AGENT, BETA].map((agent) => ({
       ...registration(agent.slice(0, 8), agent, "github"),
       settings: { revision: 1, config: savedConfig },
     })),
   });
+  expect(
+    screen.queryByRole("region", { name: "Integration detail" }),
+  ).toBeNull();
+  await release("sources");
   const detail = await detailPane();
   await detail.findByRole("heading", { name: "Alpha" });
   fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
@@ -1837,9 +1919,7 @@ it("edits a new webhook's expressions after its secret was saved on the create f
   });
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   await screen.findByText("Secret saved. It can't be read back.");
-  fireEvent.click(
-    await within(integrations()).findByRole("button", { name: /^PagerDuty/ }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "View integration" }));
   const detail = await detailPane();
   fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
   fireEvent.click(detail.getByRole("button", { name: "Save expressions" }));
@@ -1878,27 +1958,8 @@ it("starts a new webhook from the New integration row after one was created", as
   expect(disabled(nameField())).toBe(false);
 });
 
-it("labels live tests at registration and offers cleanup instead of sharing", async () => {
-  const { requests } = await setup({ clipboard: true });
-  fireEvent.click(screen.getByRole("checkbox", { name: "Mark as a test" }));
-  create();
-  fireEvent.change(await screen.findByLabelText("Signing secret"), {
-    target: { value: "example" },
-  });
-  expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-    agent_name: "Test - PagerDuty",
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
-  await screen.findByText(/After testing/);
-  expect(
-    screen.queryByRole("button", { name: "Create test channel" }),
-  ).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Copy channel instructions" }),
-  ).toBeNull();
-});
-
-it("verifies a reusable sender, resumes the same test on its page and finishes cleanup after close", async () => {
+it("keeps the first verified post and automatically removes only its test subscription and channel", async () => {
+  const registrations: GatewayIntegration[] = [];
   const {
     session,
     outbox,
@@ -1906,20 +1967,27 @@ it("verifies a reusable sender, resumes the same test on its page and finishes c
     webhookGateway,
     unmount,
     reopen,
-  } = await setup();
+    restart,
+  } = await setup({ registrations });
+  const lifetime = new AbortController();
+  Object.assign(session, { lifetimeSignal: lifetime.signal });
   const id = "99e68ce3-06e0-418c-942a-7e7f238f16c0";
   const room = {
     id,
     visibility: "public",
     ttlSeconds: 86400,
     name: "test",
+    viewerRole: "owner",
     channelType: "stream",
     members: [VIEWER],
   };
-  const createChannel = vi.fn(async () => id);
-  const archive = vi
+  const createChannel = vi.fn(async ({ name }: { name: string }) => {
+    room.name = name;
+    return id;
+  });
+  const deleteChannel = vi
     .fn(async () => {})
-    .mockRejectedValueOnce(new Error("Archive unconfirmed"));
+    .mockRejectedValueOnce(new Error("Deletion unconfirmed"));
   const listeners = new Set<() => void>();
   const post = { channelId: id, authorId: AGENT, content: "Build completed" };
   let view: { status: string; rows: object[] } = {
@@ -1932,7 +2000,7 @@ it("verifies a reusable sender, resumes the same test on its page and finishes c
   };
   Object.assign(session, {
     channelCreation: { available: true, create: createChannel },
-    channelLifecycle: { available: true, run: archive },
+    channelLifecycle: { available: true, run: deleteChannel },
   });
   Object.assign(session.channels, {
     list: () => ({ status: "ready", channels: [room] }),
@@ -1972,6 +2040,7 @@ it("verifies a reusable sender, resumes the same test on its page and finishes c
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   const click = async (name: string) =>
     fireEvent.click(await screen.findByRole("button", { name }));
+  await screen.findByRole("region", { name: "Channel Setup" });
   await click("Create test channel");
   await screen.findByRole("alert");
   expect(createChannel).toHaveBeenCalledWith(
@@ -1995,102 +2064,58 @@ it("verifies a reusable sender, resumes the same test on its page and finishes c
     filter: "true",
   });
   expect(screen.queryByText(post.content)).toBeNull();
+  registrations[0] = {
+    ...must(registrations[0]),
+    settings: {
+      revision: 2,
+      config: {
+        ...savedConfig,
+        delivery_mode: "channel_subscriptions",
+        message_data_expr: null,
+      },
+    },
+  };
+  unmount();
+  lifetime.abort();
+  expect(listeners.size).toBe(0);
+  const stopRecovery = restart();
+  await waitFor(() => expect(listeners.size).toBe(1));
+  const resumed = reopen();
+  await screen.findByText(/Waiting for the first post/);
+  expect(createChannel).toHaveBeenCalledTimes(1);
+  expect(revisions).toHaveLength(1);
   act(() => {
-    view = { ...view, rows: [post] };
+    view = { ...view, rows: [post, { ...post, content: "Second post" }] };
     for (const notify of listeners) notify();
   });
   await screen.findByText(post.content);
   await screen.findByRole("heading", { name: /Delivery verified/ });
-  await click("View integration");
-  await screen.findByRole("region", { name: "Integration detail" });
-  await click("End test");
-  await click("Unsubscribe and archive");
-  unmount();
-  await waitFor(() => expect(archive).toHaveBeenCalledTimes(1));
+  expect(localStorage.length).toBe(1);
+  await waitFor(() => expect(deleteChannel).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText("Second post")).toBeNull();
+  expect(listeners.size).toBe(0);
+  view = { ...view, rows: [] };
+  resumed.unmount();
+  stopRecovery();
   reopen();
-  await screen.findByText("Archive unconfirmed");
+  await screen.findByText("Deletion unconfirmed");
   await click("Retry cleanup");
-  await screen.findByText(/Test channel archived/);
+  await screen.findByText(/deleted the test channel/);
+  expect(localStorage.length).toBe(0);
+  expect(screen.getByText(post.content)).toBeTruthy();
   expect(roles[AGENT]).toBe("remove");
   expect(revisions).toHaveLength(2);
   expect(revisions[1]?.tags).toContainEqual(["op", "delete"]);
-  expect(archive).toHaveBeenCalledWith("archive", id, expect.any(AbortSignal));
+  expect(deleteChannel).toHaveBeenCalledWith(
+    "delete",
+    id,
+    expect.any(AbortSignal),
+  );
   expect(webhookGateway.deleteIntegration).not.toHaveBeenCalled();
-  await click("Delete webhook…");
+  await click("Delete");
   await screen.findByRole("alertdialog");
   await click("Cancel");
   expect(webhookGateway.deleteIntegration).not.toHaveBeenCalled();
-});
-
-it("uses an authorized existing source without generating a personal one or copying secrets", async () => {
-  const shared = profile(SHARED, "Service alerts", OTHER_OWNER);
-  shared.tags = shared.tags.filter(([name]) => name !== "auth");
-  const { requests, webhookGateway, host } = await setup({
-    profiles: [shared],
-    restrictedAgent: SHARED,
-    clipboard: true,
-  });
-  fireEvent.click(
-    screen.getByRole("button", { name: "Use an existing shared agent" }),
-  );
-  const field = screen.getByRole("textbox", { name: "Source public key" });
-  fireEvent.change(field, { target: { value: canonicalPublicKey(OTHER) } });
-  expect(
-    disabled(screen.getByRole("button", { name: "Create integration" })),
-  ).toBe(true);
-  fireEvent.change(field, { target: { value: canonicalPublicKey(SHARED) } });
-  create();
-  fireEvent.change(await screen.findByLabelText("Signing secret"), {
-    target: { value: "secret-value" },
-  });
-  expect(requests).toHaveLength(0);
-  expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
-    source_agent: SHARED,
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Copy channel instructions" }),
-  );
-  const copied = must(host.writeClipboardText?.mock.calls[0]?.[0]);
-  expect(copied).toContain("Service alerts");
-  expect(copied).toContain(abbreviatedPublicKey(SHARED));
-  expect(copied).toMatch(/restricts invitations/);
-  expect(copied).not.toContain("secret-value");
-  expect(copied).not.toContain(URL_);
-});
-
-it("leaves a refused shared key editable without falling back to personal registration", async () => {
-  const { requests, webhookGateway } = await setup({
-    restrictedAgent: SHARED,
-    profiles: [
-      profile(SHARED, "Central service", OTHER_OWNER),
-      profile(OTHER, "Test - Alerts", OTHER_OWNER),
-    ],
-  });
-  await ready();
-  webhookGateway.createIntegration.mockRejectedValueOnce(
-    Object.assign(new Error("Refused"), {
-      status: 403,
-      code: "not_integration_owner",
-    }),
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Use an existing shared agent" }),
-  );
-  const field = screen.getByRole("textbox", { name: "Source public key" });
-  fireEvent.change(field, { target: { value: canonicalPublicKey(OTHER) } });
-  expect(
-    disabled(screen.getByRole("button", { name: "Create integration" })),
-  ).toBe(true);
-  fireEvent.change(field, { target: { value: canonicalPublicKey(SHARED) } });
-  await screen.findByText(/restricts invitations/);
-  create();
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "authorize you",
-  );
-  expect(disabled(field)).toBe(false);
-  expect(requests).toHaveLength(0);
-  expect(webhookGateway.createIntegration).toHaveBeenCalledTimes(1);
 });
 
 it("deletes the registration without archiving a shared source", async () => {

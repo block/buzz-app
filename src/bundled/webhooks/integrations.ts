@@ -188,8 +188,8 @@ export function useChannelNames(
 export function useIntegrations(
   session: Session,
   extra: readonly string[] = [],
-  revision = 0,
 ) {
+  const [revision, setRevision] = useState(0);
   const [found, setFound] = useState<readonly Integration[]>();
   const [error, setError] = useState("");
   const named = [...new Set(extra)].sort().join(",");
@@ -247,23 +247,41 @@ export function useIntegrations(
       owner: verified.get(entry.agent),
     }));
   }, [found, agents, owners]);
-  return { integrations, error };
+  return {
+    integrations,
+    error,
+    retry() {
+      setError("");
+      setRevision((count) => count + 1);
+    },
+  };
 }
 
-// The public source profile carries a name, not a visibility or test flag.
-// This convention only groups rows. Never use it for authorization.
-export const TEST_PREFIX = "Test - ";
-export const isTestName = (name: string | undefined) =>
-  !!name?.startsWith(TEST_PREFIX);
+// Reuse only the provider from the viewer's existing gateway reads. Opening a
+// channel shouldn't fetch management URLs or depend on management access.
+const providers = new WeakMap<Session, Map<string, string>>();
+
+export function rememberProviders(
+  session: Session,
+  entries: readonly { source_agent: string; provider: string }[],
+) {
+  providers.set(
+    session,
+    new Map(
+      entries.map(({ source_agent, provider }) => [source_agent, provider]),
+    ),
+  );
+}
+
+export function managedProvider(session: Session, agent: string | undefined) {
+  return agent ? providers.get(session)?.get(agent) : undefined;
+}
 
 // A name can suggest a starting point for the editor and a logo. It
 // tells us nothing about the sender's identity or invitation policy.
 export function providerHint(name: string | undefined) {
-  const label = name?.startsWith(TEST_PREFIX)
-    ? name.slice(TEST_PREFIX.length)
-    : name;
   return /^(buildkite|github|pagerduty|datadog)\b/i
-    .exec(label ?? "")?.[1]
+    .exec(name ?? "")?.[1]
     ?.toLowerCase();
 }
 

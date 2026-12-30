@@ -38,25 +38,31 @@ Cards read the message's signed `message-data` tag. Text is shown as text, and l
 
 ## Channel subscriptions
 
-On Buzz desktop in a community with a webhook gateway, open **Integrations** in the channel header. Choose **Add integration**, search by name or owner and match the public key to the admin’s instructions. Buzz gets the sender’s public profile. A familiar name suggests a logo and an editable service under **Which updates?**. Only the verified profile directory establishes ownership.
+On Buzz desktop in a community with a webhook gateway, open **Integrations** in the channel header. Each row shows a sender, its verified owner when available and what it posts. Channel managers can choose **Add integration** and search by name, owner or public key.
 
-For Buildkite, paste a pipeline link or name, optionally enter an exact branch and choose a result. The default is failures. A blocked build matches the blocked filter even if its state is passed. For GitHub, enter the owner/repository and choose an event. For PagerDuty, choose events, services, teams and urgency. **All events** is explicit. **Advanced** lets you write a custom expression.
+Check the owner and sender key. Buzz uses the service from a registration it has seen in this session. For other senders, the name can suggest a logo and filters. Use **Change service** to correct a suggestion. If Buzz can’t identify the service, choose one to see its filters.
 
-Check the delivery summary and choose **Add to channel**. This adds the sender as a member. The relay checks its invitation policy. To change the updates, select the integration, choose **Edit**, adjust the fields and choose **Save**. **Remove** removes the sender and deletes the subscription.
+For Buildkite, enter pipeline names or paste pipeline or build links. Press Enter after each or paste several separated by commas or new lines. Remove a pipeline with its ×. One exact branch and build result apply to every pipeline in the list. The default is failed builds on any branch. A blocked build matches the blocked filter even if its state is passed.
+
+For GitHub, enter the owner/repository and choose an event. For PagerDuty, choose events, services, teams and urgency. **All events** skips filters. **Advanced** opens a CEL expression. A saved custom expression reopens in Advanced.
+
+Check the delivery summary and choose **Add to channel**. This adds the sender as a member. The relay checks its invitation policy. To change the updates, choose **Edit** on the integration’s row, adjust the fields and choose **Save changes**. **Remove** removes the sender and deletes the subscription. Existing messages stay.
 
 ## Creating a webhook
 
-Open **Integrations → New integration** or use **Create an integration** in Settings → Shortcuts. Check for an existing connection first. Connect the service once and use **Copy channel instructions** to give channel managers the name, short key, invitation limits and setup steps. The instructions omit the URL and secret.
+Open **Integrations → New integration** or use **Create an integration** in Settings → Shortcuts. Check for an existing connection first.
 
-Buzz creates a sender under your account through the community’s sign-in server. For a centrally managed sender, choose **Use an existing shared agent** and paste its public key. A community operator must provision the agent and [authorize the registration on the gateway](https://github.com/block/buzz/tree/main/crates/buzz-webhook-gateway). The registering admin manages the webhook. An agent without a verified owner posts plain text.
+Buzz creates a sender under your account. You manage the integration’s settings, secret and deletion.
 
-Choose **Delivery** before creating the integration. Eligible channels can subscribe to all events, so limit them at the service. Use **Mark as a test** only for a sender you plan to delete. Its `Test - ` prefix puts it under **Show tests** in channels without changing access. Older tests without the prefix remain in the regular list.
+Channels subscribe by default. To let each request choose its channel, enable caller routing under **Advanced** before creation. Custom webhooks use `payload.channel_id`. Gateways with name lookup enabled can resolve `channel_name` when `channel_id` is absent. Routing cannot change after creation.
+
+Eligible channels can subscribe to all events, so limit them at the service.
 
 ## Testing and cleanup
 
 For any integration with channel subscriptions, choose **Create test channel** in **Verify**. Buzz checks that the new channel is private and set to archive after a day of inactivity, adds the sender and subscribes to all its events. Trigger a real event at the provider. The first post signed by that sender completes Verify. If your sign-in lacks channel controls, add the sender to a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
 
-Choose **End test** in Verify or on the integration’s page during this session. **Unsubscribe and archive** removes the sender and subscription from the test channel and archives it. Cleanup continues if you close Settings. The messages remain in the archive and the webhook stays active. To stop deliveries everywhere, disable the webhook at the service and confirm **Delete webhook** in Buzz. This only archives the sender if you own it and archiving is available.
+Keep Buzz open during the test. Before subscribing, Buzz saves the test channel ID, generated name and phase on this device. After a restart, Buzz checks the signed-in account’s integrations and the private channel’s identity, ownership and roster before resuming. A successful deletion clears the saved test. When the first post arrives, Buzz displays it, removes the sender and subscription, and deletes the temporary channel. You can also choose **End test and delete channel** while waiting. If cleanup fails, use **Retry cleanup**. The integration stays active. To stop deliveries everywhere, disable the webhook at the service and confirm **Delete webhook** in Buzz. This only archives the sender if you own it and archiving is available.
 
 ## Provider setup
 
@@ -68,7 +74,7 @@ For **Buildkite**, create the webhook and use its URL in a [Buildkite webhook no
 
 Verify delivery by completing a build in a pipeline that posts to a subscribed channel. A ping signed with the new token returns HTTP 401 before you save it and HTTP 400 afterward because the gateway accepts only `build.finished`. The preset posts one card per completion, even when no jobs ran. Select the pipeline title to open the build. Paused builds show **Blocked** even when their state is `passed`.
 
-Under **Advanced formatting**, enter a **Message data expression** to preview the card. Choose **Edit sample payload** to try your own JSON. For GitHub, enter the `X-GitHub-Event` header value in **GitHub event name**. The preview combines it with the payload’s `action` when present, so `pull_request` and `opened` give `event.type` the value `pull_request.opened`. The preview runs locally, keeps the sample out of the webhook settings and disables links and action buttons.
+Under **Advanced**, enter a **Message data expression** to preview the card. Choose **Edit sample payload** to try your own JSON. For GitHub, enter the `X-GitHub-Event` header value in **GitHub event name**. The preview combines it with the payload’s `action` when present, so `pull_request` and `opened` give `event.type` the value `pull_request.opened`. The preview runs locally, keeps the sample out of the webhook settings and disables links and action buttons.
 
 Open a webhook you own and choose **Edit expressions** to change its message, message data, group ID, or caller-selected channel expression. Clear the message expression to use the gateway's default, or clear the group ID to post each delivery as a new message. The gateway sets the provider, delivery mode and group action at creation.
 

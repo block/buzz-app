@@ -10,7 +10,7 @@ import {
   messageCard,
 } from "./message-data";
 import { executeUserAction } from "./user-actions";
-import { webhookSettings } from "./WebhookSettings";
+import { recoverWebhookTests, webhookSettings } from "./WebhookSettings";
 
 export const inject = [
   "conversation",
@@ -63,6 +63,7 @@ export function apply(ctx: Context) {
     component: subscriptions.Panel,
   });
   if (ctx.federatedIdentity.apiAvailable) {
+    ctx.effect(() => recoverWebhookTests(ctx));
     const create = createTrigger();
     const listed = registerWhereGatewayAdvertised(ctx, ctx.host, {
       id: "webhooks",

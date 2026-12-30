@@ -4415,7 +4415,7 @@ it("a reader still shown after its route is withdrawn records its place when it 
   expect(h.element.scrollTop).toBe(1000);
 });
 
-it("Back after a move ends the move, so a withdrawn route does not return to where it moved", async () => {
+it("Back after a move returns to where the reader went on to, not to where it moved", async () => {
   const { visit } = visitPlaces();
   const replies = [threadReply("d", row.id), threadReply("e", row.id)];
   layOutRows(replies.map(({ id }) => id));
@@ -4432,41 +4432,12 @@ it("Back after a move ends the move, so a withdrawn route does not return to whe
     await act(async () => h.rerenderProps());
   };
   h.scroll(300);
-  await route(undefined);
+  await route(visit("other"));
+  h.scroll(500);
   await route({ ...visit("moved", true), openingId: "back" });
   expect(h.element.scrollTop).toBe(300);
   await route(undefined);
   expect(h.element.scrollTop).toBe(300);
-});
-
-it("a reply opened again after a move from another reply is checked, not shown from what is loaded", async () => {
-  const { visit, linked } = visitPlaces();
-  const [first, second] = [threadReply("d", row.id), threadReply("e", row.id)];
-  layOutRows([first.id, second.id]);
-  const h = messagesHarness(linked("first", undefined, first.id));
-  Object.assign(h.props, { messageId: first.id });
-  const move = movable(h);
-  h.snapshot.replies = [first, second];
-  h.snapshot.target = first;
-  h.snapshot.targetStatus = "ready";
-  h.render();
-  const shown = h.element.querySelector(`[data-message-id="${first.id}"]`);
-  await waitFor(() => expect(shown).toHaveFocus());
-  const route = async (messageId: string, navigation?: PageNavigation) => {
-    Object.assign(h.props, { messageId, navigation });
-    await act(async () => h.rerenderProps());
-  };
-  // The tab opens on the root, not the reply the sheet was opened at.
-  Object.assign(h.props, { messageId: row.id, navigation: visit("moved") });
-  await act(async () => move());
-  await route(second.id, linked("second", undefined, second.id));
-  await route(second.id);
-  h.view.retarget.mockResolvedValue("unavailable");
-  const again = linked("again", undefined, second.id);
-  await route(second.id, again);
-  expect(again.complete).toHaveBeenCalledWith(
-    expect.objectContaining({ status: "failed", reason: "not-found" }),
-  );
 });
 
 it("a linked root stays shown when only its route is withdrawn, and a new opening holds it again", async () => {

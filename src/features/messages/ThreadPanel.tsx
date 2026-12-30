@@ -590,12 +590,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         prior.revealRequest === revealRequest &&
         !retrying.current
       ) {
-        const next = {
-          ...prior,
-          navigation,
-          revealSelected,
-          unreadRequest,
-        };
+        const next = { ...prior, navigation, revealSelected, unreadRequest };
         current.current = next;
         show(next);
         return;

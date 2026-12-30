@@ -916,6 +916,78 @@ it("preserves the last successful discovery on failed or malformed refresh, with
   }
 });
 
+it("updates published verified marks across discovery failure, recovery, and issuer metadata changes", async () => {
+  vi.useFakeTimers();
+  const { createProfileDirectory } = await import("./profile-directory");
+  const singleIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: false,
+  };
+  const multiIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: true,
+  };
+  const refresh = vi
+    .fn<(_signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(singleIssuer)
+    .mockResolvedValueOnce(multiIssuer);
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: singleIssuer,
+      refresh,
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+  );
+  try {
+    await directory.ensure([alice.pubkey]);
+    assert(sink);
+    sink.event(projection());
+    sink.eose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Discovery failure downgrades the published mark to cached.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "cached", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().size).toBe(0);
+
+    // Recovery restores checked status on the published snapshot.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Issuer metadata change republishes the updated mark.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: true });
+  } finally {
+    directory.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("fences stale discovery after reconnect and clears history on relay-key rotation", async () => {
   let resolveOld!: (value: VerifiedProfileAuthority | null) => void;
   let oldSignal: AbortSignal | undefined;

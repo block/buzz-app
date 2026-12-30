@@ -317,9 +317,10 @@ export function createProfileDirectory(
   // A collision whose archive read was skipped offline, run on reconnect.
   let waiting = false;
   let generation = 0;
-  // Verified heads arrive one relay frame at a time, and each publish refolds
-  // every profile. Coalesce them to one publish per macrotask so socket frames,
-  // input and paint run between refolds instead of behind a burst.
+  // Verified heads arrive one relay frame at a time, and each publish replaces
+  // the snapshot and wakes subscribers. Coalesce them to one publish per
+  // macrotask so socket frames, input and paint run between publishes instead
+  // of behind a burst.
   let verifiedFlush: ReturnType<typeof setTimeout> | undefined;
   let verifiedReplaySettled = false;
   let verifiedRevision = 0;
@@ -346,7 +347,7 @@ export function createProfileDirectory(
     if (!closed) publish();
   }
   // A background read of many pages publishes once, when its pages settle:
-  // every publish refolds all profiles and wakes every listener, and an open
+  // every publish replaces the snapshot and wakes every listener, and an open
   // mention menu re-ranks its whole roster on each one. The session accepts
   // each page before the read returns it, with that read's signal. Live
   // traffic has no read signal and publishes at once.
@@ -381,7 +382,7 @@ export function createProfileDirectory(
     }
     if (changed && fold) folded = true;
     else if (changed) publish(true);
-    // One notification per batch: every publish refolds all profiles, and
+    // One notification per batch: every publish wakes every listener, and
     // listeners refold every cached channel.
     if (attested.length)
       void Promise.all(attested).then((settled) => {

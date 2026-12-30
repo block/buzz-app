@@ -16,15 +16,19 @@ it("notifies a selection only when one of its own profiles changes", () => {
   ]);
   const listener = vi.fn();
   const stop = selection.subscribe(listener);
-  directory.accept(others);
+  directory.accept(others.slice(1));
   expect(listener).not.toHaveBeenCalled();
   directory.accept([mine]);
   expect(listener).toHaveBeenCalledTimes(1);
   const resolved = selection.snapshot();
   expect(resolved.get(mine.pubkey)?.name).toBe("S0");
-  // Unrelated updates keep the projected map identity even with duplicate ids.
+  // Unrelated updates change the directory snapshot while keeping the
+  // projected map identity and staying quiet, even with duplicate ids.
+  const directoryBefore = directory.queries.snapshot();
   directory.accept(others.slice(0, 1));
+  expect(directory.queries.snapshot()).not.toBe(directoryBefore);
   expect(selection.snapshot()).toBe(resolved);
+  expect(listener).toHaveBeenCalledTimes(1);
   stop();
   directory.dispose();
 });

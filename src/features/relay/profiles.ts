@@ -4,7 +4,7 @@ import type { EventData } from "./events";
 import type { Profile } from "./contracts";
 import { profileTimeZone } from "../profiles/local-time";
 
-// Events are immutable; the directory refolds every retained profile per change.
+// Events are immutable; cache projections across incremental folds and rebuilds.
 const projected = new WeakMap<EventData, Profile>();
 
 /** A profile name fit to display, trimmed; undefined when blank or when it

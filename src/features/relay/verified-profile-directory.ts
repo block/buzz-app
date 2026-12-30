@@ -303,8 +303,8 @@ export function createVerifiedProfileDirectory(
             // A key evicted since may have moved to a newer batch, which
             // owns its head now; it still counts toward truncation.
             const current = batch.subjects.includes(subject);
-            // Each notification refolds the whole profile directory, so a
-            // replay notifies once at EOSE (or failure), not per event.
+            // Each notification wakes profile subscribers, so a replay
+            // notifies once at EOSE (or failure), not per event.
             if (!ready) {
               if (!known.has(subject)) count++;
               seen.add(subject);

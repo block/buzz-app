@@ -72,7 +72,6 @@ const noOperators = {
   in: null,
   to: null,
   is: [],
-  has: [],
   since: null,
   until: null,
   invalidDates: [],
@@ -267,28 +266,22 @@ it("opens the channel and author pickers on a spaced in: # or from: @", () => {
   assert.equal([author?.[1], author?.[2]], ["@", ""]);
 });
 
-it("reads to:, is: and has:, and the last to: wins", () => {
-  const parsed = parseSearchOperators(
-    "notes to:@alice to:@bob is:dm is:thread has:link",
-  );
+it("reads to: and is:, and the last to: wins", () => {
+  const parsed = parseSearchOperators("notes to:@alice to:@bob is:dm");
   assert.equal(parsed.to, "@bob");
-  assert.deepEqual(parsed.is, ["dm", "thread"]);
-  assert.deepEqual(parsed.has, ["link"]);
+  assert.deepEqual(parsed.is, ["dm"]);
   assert.equal(parsed.text, "notes");
 });
 
-it("reads is: and has: values in any case, once each", () => {
-  const parsed = parseSearchOperators("IS:DM is:dm Has:Link");
-  assert.deepEqual(parsed.is, ["dm"]);
-  assert.deepEqual(parsed.has, ["link"]);
+it("reads is: values in any case, once each", () => {
+  assert.deepEqual(parseSearchOperators("IS:DM is:dm").is, ["dm"]);
 });
 
-it("keeps is: and has: values it does not read as text", () => {
-  const parsed = parseSearchOperators("notes is:saved has:image has:");
-  assert.equal(parsed.text, "notes is:saved has:image has:");
-  assert.deepEqual(parsed.invalidFlags, ["is:saved", "has:image"]);
+it("keeps is: values it does not read, and has:, as text", () => {
+  const parsed = parseSearchOperators("notes is:saved is: has:link");
+  assert.equal(parsed.text, "notes is:saved is: has:link");
+  assert.deepEqual(parsed.invalidFlags, ["is:saved"]);
   assert.deepEqual(parsed.is, []);
-  assert.deepEqual(parsed.has, []);
 });
 
 it("lists date operators it cannot read, and keeps them as text", () => {

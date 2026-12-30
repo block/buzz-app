@@ -34,7 +34,7 @@ export function personChip(
   };
 }
 
-/** The chip for an `is:` or `has:` filter, such as `has:link`. */
+/** The chip for an `is:` filter, such as `is:dm`. */
 export function flagChip(operand: string): SearchChip {
   return {
     operand,
@@ -68,8 +68,8 @@ export function dateChip(operand: string): SearchChip {
   };
 }
 
-/** `is:` and `has:`, whose values are each a filter of their own. */
-export const isFlag = (kind: string) => kind === "is" || kind === "has";
+/** `is:`, whose values are each a filter of their own. */
+export const isFlag = (kind: string) => kind === "is";
 
 const operatorOf = (operand: string) =>
   operand.slice(0, operand.indexOf(":")).toLowerCase();
@@ -169,10 +169,7 @@ export function useSearchChips({
           operand,
         });
       else if (channel) restored.push({ ...channelChip(channel), operand });
-      else if (
-        (kind === "is" || kind === "has") &&
-        parseSearchOperators(operand)[kind].length
-      )
+      else if (kind === "is" && parseSearchOperators(operand).is.length)
         restored.push(flagChip(operand));
       // Only a date the parser reads; anything else is literal text.
       else if (
@@ -238,7 +235,7 @@ export function useSearchChips({
     const kind = operatorOf(chip.operand);
     setChipQuery(
       [
-        // Each `is:` and `has:` value is its own filter.
+        // Each `is:` value is its own filter.
         ...chips.filter((other) =>
           isFlag(kind)
             ? other.operand !== chip.operand

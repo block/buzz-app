@@ -19,8 +19,8 @@
   }
 
   /* Each filter keeps the hue of what it names: people, conversations and
-     agents as their results show them, dates orange. is: and has: name no kind
-     of result, so they stay neutral. A chosen filter leads with its dot; Ask
+     agents as their results show them, dates orange. is: names no kind of
+     result, so it stays neutral. A chosen filter leads with its dot; Ask
      keeps its icon in the same hue. */
   .search-palette :is([data-operator="from"], [data-operator="to"]) {
     --filter-fill: var(--surface-categorical-green);

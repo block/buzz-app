@@ -21,10 +21,8 @@ export type ParsedSearchOperators = {
   in: string | null;
   /** Raw `to:` value (pubkey hex, npub, @name, `me`, …), if present. */
   to: string | null;
-  /** The `is:` kinds named: `dm` and `thread` (a reply). Every one applies. */
+  /** The `is:` kinds named: `dm`. */
   is: readonly SearchIs[];
-  /** The `has:` kinds named: `link`. Every one applies. */
-  has: readonly SearchHas[];
   /**
    * Inclusive lower bound (unix seconds) from `after:`, `on:` and `during:`:
    * the local start of the named day or period. Several bounds intersect.
@@ -42,15 +40,13 @@ export type ParsedSearchOperators = {
    * `text`, so they are still searched for; this lets the caller say so.
    */
   invalidDates: readonly string[];
-  /** `is:` and `has:` operators (`is:saved`) whose value is none they read.
-   * They stay in `text` too. */
+  /** `is:` operators (`is:saved`) whose value is none it reads. They stay in
+   * `text` too. */
   invalidFlags: readonly string[];
 };
 
-export type SearchIs = "dm" | "thread";
-export type SearchHas = "link";
-const IS_KINDS: readonly SearchIs[] = ["dm", "thread"];
-const HAS_KINDS: readonly SearchHas[] = ["link"];
+export type SearchIs = "dm";
+const IS_KINDS: readonly SearchIs[] = ["dm"];
 
 /**
  * A space between the colon and a value that starts with one of `signs`, as in
@@ -71,7 +67,7 @@ const PLACE_PROMPT_GAP = promptGap("@#");
 
 /** Token-start only — not `\b`, which fires after hyphens and slashes. */
 const OPERATOR_RE = new RegExp(
-  String.raw`(?:^|\s)(?:(from|to):${PERSON_GAP}|(in):${PLACE_GAP}|(after|before|on|during|is|has):)(\S+)`,
+  String.raw`(?:^|\s)(?:(from|to):${PERSON_GAP}|(in):${PLACE_GAP}|(after|before|on|during|is):)(\S+)`,
   "gi",
 );
 
@@ -99,8 +95,8 @@ export const CHANNEL_PROMPT_RE = new RegExp(
   String.raw`(?:^|\s)in:${PLACE_PROMPT_GAP}(?!@)(#?)([^\s]*)$`,
   "gi",
 );
-/** An unfinished `is:` or `has:` at the end of a query. */
-export const FLAG_PROMPT_RE = /(?:^|\s)(is|has):([^\s]*)$/gi;
+/** An unfinished `is:` at the end of a query. */
+export const FLAG_PROMPT_RE = /(?:^|\s)is:([^\s]*)$/gi;
 /** The typed `operator:` tokens of `kind`, to drop when a chip replaces them. */
 export const operatorTokenRe = (kind: string) =>
   new RegExp(
@@ -235,14 +231,14 @@ export function operatorTokens(raw: string) {
 }
 
 /**
- * Extract `from:` / `in:` / `to:` / `is:` / `has:` / `after:` / `before:` /
+ * Extract `from:` / `in:` / `to:` / `is:` / `after:` / `before:` /
  * `on:` / `during:` operators from `raw`, with dates in `now`'s local timezone.
  *
  * Later `from:` / `in:` / `to:` occurrences win; date bounds intersect, and
- * `is:` / `has:` kinds all apply. An operator whose value is not recognized
+ * `is:` kinds all apply. An operator whose value is not recognized
  * (a date such as `after:soon`, or `is:other`) and operators inside quotes
  * stay in the returned `text`; unreadable dates are also listed in
- * `invalidDates`, and unknown `is:` / `has:` kinds in `invalidFlags`.
+ * `invalidDates`, and unknown `is:` kinds in `invalidFlags`.
  *
  * A space may follow `from:` / `to:` before an `@name`, and `in:` before an
  * `@name` or `#channel`: `from: @alice` reads as `from:@alice`.
@@ -260,7 +256,6 @@ export function parseSearchOperators(
   let since: number | null = null;
   let until: number | null = null;
   const is = new Set<SearchIs>();
-  const has = new Set<SearchHas>();
   const invalidDates: string[] = [];
   const invalidFlags: string[] = [];
 
@@ -284,15 +279,12 @@ export function parseSearchOperators(
       to = value;
       continue;
     }
-    if (kind === "is" || kind === "has") {
+    if (kind === "is") {
       const named = value.toLowerCase();
-      if (kind === "is" && IS_KINDS.includes(named as SearchIs))
-        is.add(named as SearchIs);
-      else if (kind === "has" && HAS_KINDS.includes(named as SearchHas))
-        has.add(named as SearchHas);
+      if (IS_KINDS.includes(named as SearchIs)) is.add(named as SearchIs);
       else {
         kept.push(typed);
-        if (value) invalidFlags.push(`${kind}:${value}`);
+        if (value) invalidFlags.push(`is:${value}`);
       }
       continue;
     }
@@ -315,7 +307,6 @@ export function parseSearchOperators(
     in: inValue,
     to,
     is: [...is],
-    has: [...has],
     since,
     until,
     invalidDates,

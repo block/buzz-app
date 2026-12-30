@@ -49,7 +49,6 @@ import {
   GearIcon,
   HashIcon,
   InfoIcon,
-  LinkIcon,
   RobotIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -255,7 +254,7 @@ const joined = (channel: ChannelSummary) =>
 /** The filter tokens a space has finished in `query`, past the chip operands
  * that end at `from`. A kind typed twice stays as typed: dates intersect and
  * the parser reads the last `from:`, `to:` or `in:`, so one chip can't stand
- * for both. Each `is:` and `has:` is a filter of its own. */
+ * for both. Each `is:` is a filter of its own. */
 function finishedFilters(query: string, from: number) {
   const filters = operatorTokens(query).filter(({ start }) => start >= from);
   return filters.filter(
@@ -568,44 +567,34 @@ export function SearchResults({
       run: () => completeDate(operand),
     };
   });
-  // `is:` and `has:` take a few fixed words, offered as the date presets are.
-  const flagPrompt = asking
-    ? undefined
-    : operatorMatches(query, FLAG_PROMPT_RE).at(-1);
-  // An unfinished word (`has:l`) offers the values it starts; a finished
-  // unknown one (`has:image`) is searched as text, so the results stay.
-  const flagChoices: SearchDestination[] = (
-    !flagPrompt || parseSearchOperators(flagPrompt[0]).text === ""
-      ? []
-      : flagPrompt[1]?.toLowerCase() === "is"
-        ? ([
-            // One conversation's search can't narrow to direct messages.
-            ...(scopedChannelId
-              ? []
-              : ([
-                  ["dm", "Direct messages and group chats", ChatsCircleIcon],
-                ] as const)),
-            ["thread", "Thread replies", ThreadIcon],
-          ] as const)
-        : ([["link", "Messages with a link", LinkIcon]] as const)
-  )
-    .filter(([word]) => word.startsWith((flagPrompt?.[2] ?? "").toLowerCase()))
-    .map(([word, label, icon]) => {
-      const operand = `${flagPrompt?.[1]?.toLowerCase()}:${word}`;
-      return {
-        key: `flag:${operand}`,
-        label,
-        detail: operand,
-        icon,
-        run: () =>
-          selectChip(
-            (flagPrompt?.index ?? query.length) +
-              (flagPrompt?.[0].match(/^\s*/)?.[0].length ?? 0),
-            query.length,
-            flagChip(operand),
-          ),
-      };
-    });
+  // `is:` takes a fixed word, offered as the date presets are, except in one
+  // conversation, whose search can't narrow to direct messages.
+  const flagPrompt =
+    asking || scopedChannelId
+      ? undefined
+      : operatorMatches(query, FLAG_PROMPT_RE).at(-1);
+  // An unfinished word (`is:d`) offers the value it starts; a finished unknown
+  // one (`is:saved`) is searched as text, so the results stay.
+  const flagChoices: SearchDestination[] =
+    flagPrompt &&
+    parseSearchOperators(flagPrompt[0]).text !== "" &&
+    "dm".startsWith((flagPrompt[1] ?? "").toLowerCase())
+      ? [
+          {
+            key: "flag:is:dm",
+            label: "Direct messages and group chats",
+            detail: "is:dm",
+            icon: ChatsCircleIcon,
+            run: () =>
+              selectChip(
+                flagPrompt.index +
+                  (flagPrompt[0].match(/^\s*/)?.[0].length ?? 0),
+                query.length,
+                flagChip("is:dm"),
+              ),
+          },
+        ]
+      : [];
   const showFlagChoices = flagChoices.length > 0;
   // Every keystroke renders; DM names only change with their inputs.
   const names = useMemo(
@@ -802,8 +791,6 @@ export function SearchResults({
       : {
           directMessages: directIds,
           sent: parsed.to !== null && parsed.from === null,
-          thread: parsed.is.includes("thread"),
-          link: parsed.has.includes("link"),
         };
   const toProblem =
     !toName ||
@@ -966,7 +953,6 @@ export function SearchResults({
     parsed.until === null &&
     parsed.to === null &&
     !parsed.is.length &&
-    !parsed.has.length &&
     (parsed.in === null || !!effectiveChannelId) &&
     !searchTextSyntax(parsed.text).fullText
       ? searched
@@ -1032,7 +1018,6 @@ export function SearchResults({
     parsed.in !== null ||
     parsed.to !== null ||
     parsed.is.length > 0 ||
-    parsed.has.length > 0 ||
     parsed.since !== null ||
     parsed.until !== null;
   const sampleChannel = channels.find(
@@ -2860,8 +2845,8 @@ export function SearchResults({
       : operatorChannelAmbiguous
         ? `More than one conversation is named “${operatorChannel}”. Search in that conversation instead.`
         : `No conversation named “${operatorChannel}”.`;
-  // A date operator that is not a date, or an `is:` or `has:` kind there is
-  // none of, is searched for as text. Say so.
+  // A date operator that is not a date, or an `is:` kind there is none of,
+  // is searched for as text. Say so.
   const asText = (operands: readonly string[], what: string, use: ReactNode) =>
     operands.length > 0 && (
       <p className="search-peek-note text-body-sm text-subtle">
@@ -2880,12 +2865,6 @@ export function SearchResults({
     );
   const invalidDates = [...new Set(parsed.invalidDates)];
   const invalidFlags = [...new Set(parsed.invalidFlags)];
-  const flagUse = (kind: "is" | "has", values: string) =>
-    invalidFlags.some((flag) => flag.startsWith(`${kind}:`)) && (
-      <>
-        <code>{kind}:</code> takes {values}.{" "}
-      </>
-    );
   const searchedAsText =
     invalidDates.length || invalidFlags.length ? (
       <>
@@ -2906,10 +2885,11 @@ export function SearchResults({
         {asText(
           invalidFlags,
           "filter",
-          <>
-            {flagUse("is", scopedChannelId ? "thread" : "dm or thread")}
-            {flagUse("has", "link")}
-          </>,
+          !scopedChannelId && (
+            <>
+              Use <code>is:dm</code>.
+            </>
+          ),
         )}
       </>
     ) : undefined;

@@ -6895,7 +6895,6 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
       expect.stringMatching(/^Who you wrote to/),
       expect.stringMatching(/^Where it was sent/),
       expect.stringMatching(/^What kind it is/),
-      expect.stringMatching(/^What it contains/),
       expect.stringMatching(/^When it was sentduring:today/),
       expect.stringMatching(/^Before a daybefore:today/),
       expect.stringMatching(/^After a dayafter:yesterday/),
@@ -6930,8 +6929,8 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
     // An example tried from the preview adds its chip ahead of the text.
     fireEvent.change(field, { target: { value: "deploy" } });
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    // Down to the When it was sent row, past from, to, in, is and has.
-    for (let row = 0; row < 5; row++)
+    // Down to the When it was sent row, past from, to, in and is.
+    for (let row = 0; row < 4; row++)
       fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.click(
       within(screen.getByRole("complementary", { name: "Preview" })).getByRole(
@@ -7480,8 +7479,7 @@ it.each([
   ["deploy during:7d ", "during:7d deploy "],
   ["deploy from:me ", "from:me deploy "],
   [`deploy from:${alice.pubkey} `, `from:${alice.pubkey} deploy `],
-  ["deploy has:link ", "has:link deploy "],
-  ["deploy is:thread, ", "is:thread deploy "],
+  ["deploy is:dm, ", "is:dm deploy "],
   [`deploy to: @${alice.pubkey} `, `to:@${alice.pubkey} deploy `],
 ])("chips a finished %s as picking it would", async (query, chipped) => {
   const relay = keypair(),
@@ -7504,7 +7502,7 @@ it.each([
   }
 });
 
-it("chips each finished is: and has:, but neither of two authors", async () => {
+it("chips a finished is:, but neither of two authors", async () => {
   const relay = keypair(),
     viewer = keypair();
   const { owner } = operatorSession(viewer, relay, [
@@ -7525,12 +7523,10 @@ it("chips each finished is: and has:, but neither of two authors", async () => {
     );
   };
   try {
-    const { container, unmount } = render(
-      <Field initial="deploy is:dm is:thread has:link " />,
-    );
+    const { container, unmount } = render(<Field initial="deploy is:dm " />);
     await waitFor(() =>
       expect(container.querySelector("output")?.textContent).toBe(
-        "is:dm is:thread has:link deploy ",
+        "is:dm deploy ",
       ),
     );
     unmount();
@@ -12889,91 +12885,38 @@ it("limits is:dm to direct messages and group chats", async () => {
   }
 });
 
-it.each([
-  ["deploy has:link ", ["a link", "a reply link"]],
-  ["deploy is:thread ", ["a reply", "a reply link"]],
-  ["deploy is:thread has:link ", ["a reply link"]],
-])("filters hits for %s", async (query, shown) => {
-  const relay = keypair(),
-    viewer = keypair();
-  const root = "a".repeat(64);
-  const reply = [["e", root, "", "root"]].concat([["e", root, "", "reply"]]);
-  const { owner } = operatorSession(
-    viewer,
-    relay,
-    [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
-    [
-      message(
-        viewer,
-        "crew",
-        "deploy a link https://example.com/a",
-        1700000004,
-      ),
-      message(
-        viewer,
-        "crew",
-        "deploy `https://example.com/b` in code",
-        1700000003,
-      ),
-      message(viewer, "crew", "deploy a reply", 1700000002, reply),
-      message(
-        viewer,
-        "crew",
-        "deploy a reply link https://example.com/c",
-        1700000001,
-        reply,
-      ),
-    ],
-  );
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query={query}
-        {...operatorProps}
-      />,
-    );
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("option").map((option) => option.textContent),
-      ).toEqual(shown.map((text) => expect.stringContaining(`deploy ${text}`))),
-    );
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("keeps results for an unknown has: word and offers values for a partial one", async () => {
+it("keeps results for an unknown is: word and offers the value a partial one starts", async () => {
   const relay = keypair(),
     viewer = keypair();
   const { owner } = operatorSession(
     viewer,
     relay,
     [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
-    [message(viewer, "crew", "notes has:image attached", 1700000001)],
+    [message(viewer, "crew", "notes is:saved attached", 1700000001)],
   );
   try {
     const { rerender } = render(
       <SearchResults
         session={owner.session}
-        query="notes has:image"
+        query="notes is:saved"
         {...operatorProps}
       />,
     );
     expect(
-      await screen.findByRole("option", { name: /notes has:image attached/ }),
+      await screen.findByRole("option", { name: /notes is:saved attached/ }),
     ).toBeVisible();
     expect(screen.queryByText("No matching filters.")).toBeNull();
     rerender(
       <SearchResults
         session={owner.session}
-        query="notes has:l"
+        query="notes is:d"
         {...operatorProps}
       />,
     );
     expect(
-      await screen.findByRole("option", { name: /Messages with a link/ }),
+      await screen.findByRole("option", {
+        name: /Direct messages and group chats/,
+      }),
     ).toBeVisible();
   } finally {
     cleanup();
@@ -13085,7 +13028,7 @@ it.each(["Robinexample", "robinz"])(
   },
 );
 
-it("shows to:, is: and has: filters as chips that remove them", async () => {
+it("shows to: and is: filters as chips that remove them", async () => {
   const relay = keypair(),
     viewer = keypair(),
     alice = keypair();
@@ -13098,7 +13041,7 @@ it("shows to:, is: and has: filters as chips that remove them", async () => {
     render(
       <SearchResults
         session={owner.session}
-        query={`to:@${alice.pubkey} is:dm has:link deploy`}
+        query={`to:@${alice.pubkey} is:dm deploy`}
         {...operatorProps}
         onQueryChange={change}
       />,
@@ -13106,12 +13049,7 @@ it("shows to:, is: and has: filters as chips that remove them", async () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Remove filter is:dm" }),
     );
-    expect(
-      screen.getByRole("button", { name: "Remove filter has:link" }),
-    ).toBeVisible();
-    expect(change).toHaveBeenLastCalledWith(
-      `to:@${alice.pubkey} has:link deploy`,
-    );
+    expect(change).toHaveBeenLastCalledWith(`to:@${alice.pubkey} deploy`);
     expect(
       await screen.findByRole("button", { name: "Remove messages to Alice" }),
     ).toHaveTextContent("to:@Alice");
@@ -13154,9 +13092,8 @@ it("says when a date operator is not a date and was searched as text", async () 
 it.each([
   ["deploy after:soon ", undefined, /after:soon isn’t a date/, /today or/],
   ["deploy during:soon ", undefined, /during:soon isn’t a date/, /month name/],
-  ["deploy is:saved ", undefined, /is:saved isn’t a filter/, /dm or thread/],
-  ["deploy is:saved ", "crew", /is:saved isn’t a filter/, /takes thread/],
-  ["deploy has:image ", undefined, /has:image isn’t a filter/, /takes link/],
+  ["deploy is:saved ", undefined, /is:saved isn’t a filter/, /Use is:dm/],
+  ["deploy is:saved ", "crew", /is:saved isn’t a filter/, /as text\.$/],
 ])(
   "says above the results that part of %s was searched as text",
   async (query, scope, what, use) => {
@@ -13212,12 +13149,13 @@ it.each([
           {...(scope ? { scopedChannelId: scope } : {})}
         />,
       );
-      await screen.findByRole("option", { name: /Thread replies/ });
-      expect(
-        !!screen.queryByRole("option", {
-          name: /Direct messages and group chats/,
-        }),
-      ).toBe(offered);
+      await waitFor(() =>
+        expect(owner.session.channels.get?.("crew")).toBeDefined(),
+      );
+      const name = /Direct messages and group chats/;
+      if (offered)
+        expect(await screen.findByRole("option", { name })).toBeVisible();
+      else expect(screen.queryByRole("option", { name })).toBeNull();
     } finally {
       cleanup();
       owner.dispose();

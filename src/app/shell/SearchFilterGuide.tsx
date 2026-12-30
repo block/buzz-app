@@ -3,7 +3,6 @@ import {
   ChatCircleIcon,
   ChatsCircleIcon,
   HashIcon,
-  LinkIcon,
   RobotIcon,
   UserIcon,
   UsersIcon,
@@ -19,7 +18,6 @@ export type GuideFilter = {
     | "to"
     | "in"
     | "is"
-    | "has"
     | "during"
     | "before"
     | "after"
@@ -95,29 +93,14 @@ export function guideFilters({
       examples: channel ? [[`in:#${channel}`, `In #${channel}`]] : [],
       icon: HashIcon,
     },
-    {
+    // One conversation's search can't narrow to direct messages.
+    !scoped && {
       key: "is",
       label: "What kind it is",
       syntax: "is:",
-      about: scoped
-        ? "is:thread finds replies in threads."
-        : "is:dm finds messages in direct messages and group chats. is:thread finds replies in threads.",
-      examples: [
-        // One conversation's search can't narrow to direct messages.
-        ...(scoped
-          ? []
-          : [["is:dm", "Direct messages and group chats"] as const]),
-        ["is:thread", "Thread replies"],
-      ],
+      about: "is:dm finds messages in direct messages and group chats.",
+      examples: [["is:dm", "Direct messages and group chats"]],
       icon: ChatsCircleIcon,
-    },
-    {
-      key: "has",
-      label: "What it contains",
-      syntax: "has:",
-      about: "has:link finds messages with a link. Links in code don’t count.",
-      examples: [["has:link", "With a link"]],
-      icon: LinkIcon,
     },
     ask && {
       key: "ask",

@@ -34,7 +34,6 @@ import {
 } from "../../features/relay/verified-profile";
 import { verifiedName } from "../../features/profiles/useVerifiedNames";
 import { normalizeName } from "../../features/search/person-match";
-import { messageHasLink } from "../../features/search/message-links";
 import { isNamed } from "./named-person";
 import {
   AUTHOR_PROMPT_RE,
@@ -54,8 +53,8 @@ export const PAGE_SIZE = 20;
 export type SearchSort = "relevance" | "newest";
 
 /**
- * What a search needs beyond the relay's own filter: the conversations,
- * authorship and message traits that `to:`, `is:` and `has:` ask for.
+ * What `to:` and `is:dm` ask of a search: which conversations, and whose
+ * messages.
  */
 export type SearchConstraints = Readonly<{
   /**
@@ -65,17 +64,11 @@ export type SearchConstraints = Readonly<{
   directMessages: readonly string[] | null;
   /** `to:` without `from:`: the viewer's own messages. */
   sent: boolean;
-  /** `is:thread`: replies in a thread. */
-  thread: boolean;
-  /** `has:link`: a message that draws a link. */
-  link: boolean;
 }>;
 
 export const noConstraints: SearchConstraints = {
   directMessages: null,
   sent: false,
-  thread: false,
-  link: false,
 };
 
 /** The most channels one relay filter may name. Past it the relay is not asked
@@ -83,8 +76,6 @@ export const noConstraints: SearchConstraints = {
 const SCOPE_MAX = 2048;
 /** The most channels one `resolve` takes. */
 const RESOLVE_BATCH = 128;
-/** Pages read to fill one page of hits when a read drops some of them. */
-const SCAN_PAGES = 5;
 
 export type SearchMessage = Readonly<{
   id: string;
@@ -123,20 +114,6 @@ type IndexedEvent = {
   content: string;
   tags: readonly (readonly string[])[];
 };
-
-/** Whether `has:link` matches an indexed event: a link in its body as the
- * conversation renders it, with attachments projected out whether or not it
- * mentions anyone. A patch renders as a diff, not links. */
-export function eventHasLink(event: IndexedEvent) {
-  if (event.kind === 40008) return false;
-  const { content } = projectMessageBody(
-    event.kind,
-    eventText(event),
-    imetaAttachmentUrls(event),
-    readForward(event),
-  );
-  return messageHasLink(content);
-}
 
 /** An indexed event's text as it reads, without Markdown syntax and with
  * spoilers hidden, for snippets and previews. It keeps the raw body, with
@@ -220,17 +197,6 @@ export function searchChannelId(
   return channelId;
 }
 
-/** The one known, non-huddle channel a searchable message is in, else
- * undefined. */
-function knownChannelId(
-  session: RelaySession,
-  event: Pick<EventData, "kind" | "tags">,
-) {
-  const channelId = searchChannelId(event);
-  const channel = channelId && session.channels.get?.(channelId);
-  return channel && !channel.huddle ? channelId : undefined;
-}
-
 /** Converts a message event into a search row (`SearchMessage`): one of
  * `SEARCH_KINDS` in exactly one known, non-huddle channel, else undefined.
  * Relay hits and the device index share it. */
@@ -238,8 +204,10 @@ export function searchMessageFromEvent(
   session: RelaySession,
   event: EventData,
 ): SearchMessage | undefined {
-  const channelId = knownChannelId(session, event);
+  const channelId = searchChannelId(event);
   if (!channelId) return undefined;
+  const channel = session.channels.get?.(channelId);
+  if (!channel || channel.huddle) return undefined;
   // Callers apply the message's latest edit first (latest-edits.ts). Exact
   // navigation owns current content/deletion checks when opened.
   const text = searchText(event);
@@ -274,9 +242,7 @@ async function readPage(
   filter: ReadFilter,
   page: number,
   signal: AbortSignal,
-  limits: SearchConstraints = noConstraints,
-  /** The relay already applies every limit: nothing is dropped here. */
-  exact = true,
+  directMessages: SearchConstraints["directMessages"] = null,
 ) {
   // Revalidate public previews on every scoped read. Joined members are
   // skipped by resolve; a retained public preview is not live authority.
@@ -288,63 +254,32 @@ async function readPage(
         { signal, priority: "foreground" },
       );
     const known = scope.filter((id) => session.channels.get?.(id));
-    if (!known.length) return { messages: [], more: false, nextPage: page + 1 };
+    if (!known.length) return { messages: [], more: false };
     // The session refuses a read that names any conversation it still holds
     // only from the cache, so one of those can't fail the search of the rest.
     const live = known.filter((id) => !session.channels.get?.(id)?.cached);
     filter = { ...filter, "#h": live.length ? live : known };
   }
   const options = { signal, priority: "foreground", fresh: true } as const;
-  const direct = limits.directMessages && new Set(limits.directMessages);
-  // Whether a hit is where, and in the thread, the search asks. An edit
-  // changes neither.
-  const placed = (event: EventData) => {
-    const id = knownChannelId(session, event);
-    return (
-      !!id &&
-      (!channelId || id === channelId) &&
-      (!direct || direct.has(id)) &&
-      (!limits.thread || !!threadReference(event)?.rootId)
-    );
-  };
-  // Offsets shift while a read spans pages, so a hit can come back twice.
-  const found = new Map<string, EventData>();
-  /** Hits that count toward a page: for `has:link`, by their original text. */
-  let kept = 0;
-  let more = false;
-  let at = page;
-  let limit = filter.limit ?? PAGE_SIZE;
-  // A first read can span several pages at once: the next one follows them.
-  let nextPage = page + Math.max(1, Math.round(limit / PAGE_SIZE));
-  for (let scanned = 1; ; scanned++) {
-    const { events, relayCount } = await session.readPage(
-      [at > 1 ? { ...filter, limit, page: at } : { ...filter, limit }],
-      options,
-    );
-    signal.throwIfAborted();
-    for (const event of events) {
-      if (found.has(event.id) || !placed(event)) continue;
-      found.set(event.id, event);
-      if (!limits.link || eventHasLink(event)) kept++;
-    }
-    // The relay pages by offset, so only a full page can have a successor.
-    more = relayCount >= limit;
-    // Hits this client drops leave a short page: read on, within bounds,
-    // until a page's worth is kept.
-    if (exact || !more || kept >= PAGE_SIZE || scanned >= SCAN_PAGES) break;
-    at = nextPage++;
-    limit = PAGE_SIZE;
-  }
+  const direct = directMessages && new Set(directMessages);
+  const { events, relayCount } = await session.readPage(
+    [page > 1 ? { ...filter, page } : filter],
+    options,
+  );
+  signal.throwIfAborted();
   // The relay answers with original messages. Shown as they are, a hit would
-  // still show what an edit took out, and `has:link` would judge it. One read
-  // covers every page scanned.
-  const current = await readLatestEdits(session, [...found.values()], options);
+  // still show what an edit took out.
+  const current = await readLatestEdits(session, events, options);
   const messages = current.flatMap((event) => {
-    if (limits.link && !eventHasLink(event)) return [];
     const message = searchMessageFromEvent(session, event);
-    return message ? [message] : [];
+    return message &&
+      (!channelId || message.channelId === channelId) &&
+      (!direct || direct.has(message.channelId))
+      ? [message]
+      : [];
   });
-  return { messages, more, nextPage };
+  // The relay pages by offset, so only a full page can have a successor.
+  return { messages, more: relayCount >= (filter.limit ?? PAGE_SIZE) };
 }
 
 /** Later pages extend the list. Offsets can shift between reads, so a repeated
@@ -386,7 +321,7 @@ export function useSearchMessages(
   /** Pages the first relevance-ranked read asks for at once, so a reranker
    * sees more than one. Later pages are read one at a time. */
   rankedPages = 1,
-  /** `to:`, `is:` and `has:`, which the caller resolves from the query. */
+  /** `to:` and `is:dm`, which the caller resolves from the query. */
   constraints: SearchConstraints = noConstraints,
   /** What this search found before it closed. Read once. */
   kept?: FoundMessages,
@@ -439,7 +374,6 @@ export function useSearchMessages(
           : null,
     [channelId, direct],
   );
-  const exact = !limits.thread && !limits.link && (!direct || !!scope);
   const unresolvedChannel =
     !scopedChannelId &&
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
@@ -454,9 +388,7 @@ export function useSearchMessages(
     !!(parsed.in && normalizeInChannel(parsed.in)) ||
     parsed.since !== null ||
     parsed.until !== null ||
-    direct !== null ||
-    limits.thread ||
-    limits.link;
+    direct !== null;
   // An unfinished author token is an identity prompt, not free-text search.
   // Both from:name and from:@name take the same picker path until an exact key
   // is selected (or the token is completed with a space).
@@ -783,8 +715,7 @@ export function useSearchMessages(
             { ...filter, limit },
             1,
             controller.signal,
-            limits,
-            exact,
+            direct,
           );
         let pages = firstPages;
         let page: Awaited<ReturnType<typeof read>>;
@@ -802,7 +733,7 @@ export function useSearchMessages(
           page = await read(PAGE_SIZE);
         }
         // Offsets count in the later pages' size: after n first pages, the
-        // next is page n + 1, further on when a read went past dropped hits.
+        // next is page n + 1.
         return {
           messages: page.messages,
           ...(namedAuthor ? { namedAuthor } : {}),
@@ -810,7 +741,7 @@ export function useSearchMessages(
             ? {
                 next: {
                   filter: { ...filter, limit: PAGE_SIZE },
-                  page: page.nextPage,
+                  page: pages + 1,
                 },
               }
             : {}),
@@ -856,9 +787,9 @@ export function useSearchMessages(
     authorKind,
     verification,
     firstPages,
-    limits,
+    limits.sent,
+    direct,
     scope,
-    exact,
   ]);
   const loadMore = useCallback(() => {
     const base = copied.current;
@@ -868,15 +799,7 @@ export function useSearchMessages(
     more.current = controller;
     const { moreError: _, ...rest } = base;
     replace({ ...rest, loadingMore: true });
-    void readPage(
-      session,
-      channelId,
-      filter,
-      page,
-      controller.signal,
-      limits,
-      exact,
-    )
+    void readPage(session, channelId, filter, page, controller.signal, direct)
       .then((next) => {
         const previous = copied.current;
         if (controller.signal.aborted || !previous) return;
@@ -884,7 +807,7 @@ export function useSearchMessages(
         replace({
           ...rest,
           messages: appendPage(previous.messages, next.messages, newestFirst),
-          ...(next.more ? { next: { filter, page: next.nextPage } } : {}),
+          ...(next.more ? { next: { filter, page: page + 1 } } : {}),
         });
       })
       .catch((error: unknown) => {
@@ -896,7 +819,7 @@ export function useSearchMessages(
           moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
         });
       });
-  }, [owner, replace, session, channelId, newestFirst, limits, exact]);
+  }, [owner, replace, session, channelId, newestFirst, direct]);
   // Typing a first short word after a filter asks nothing new, so the owner
   // stays, but its history doesn't answer that text.
   const current = canSearch && result?.owner === owner ? result : undefined;

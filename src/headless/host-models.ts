@@ -40,6 +40,11 @@ async function list(type: Listed | undefined, key: string) {
     const models = (await type.hostModels()).filter(
       (model) => !model.id.startsWith("route:"),
     );
+    // A lookup that quietly found nothing never replaces an earlier list.
+    if (!models.length) {
+      console.warn(`No ${key} models were listed`);
+      return undefined;
+    }
     const content = agentModelsContent(key, models);
     if (content === undefined)
       console.warn(`The ${key} model list is too large or invalid to publish`);
@@ -60,7 +65,11 @@ export async function publishModels(
   signal: AbortSignal,
 ) {
   const content = await models?.();
-  if (!writer || content === undefined || signal.aborted) return;
+  if (content === undefined || signal.aborted) return;
+  if (!writer)
+    return console.warn(
+      "The relay takes no artifacts: the models were not written",
+    );
   const d = await artifactD(AGENT_MODELS_TYPE, channel);
   const head = await readHead(read, channel, d, signal);
   if (head && (artifactOp(head) === "delete" || head.content === content))

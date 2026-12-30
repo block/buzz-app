@@ -1,4 +1,10 @@
 import { relayCapabilities } from "../features/relay/capabilities";
+import {
+  ARTIFACT_KIND,
+  signedEventBytes,
+} from "../features/agents/agent-config-artifacts";
+import type { RelayWriter } from "../features/relay/transport";
+import { configSupport } from "../features/agents/config-channels";
 import { communityDestination } from "../features/communities/destination";
 import type { PresenceActivity } from "../features/presence/activity";
 import { liveReplayLag } from "../features/relay/live";
@@ -91,12 +97,23 @@ export async function connectAgent(
     undefined,
     liveReplayLag(info),
   );
+  const support = configSupport(info);
   // The relay itself keeps the NIP-IA archive (NIP-11 `self`), which the
   // host watches for its own agent.
   const transport = {
     ...signed,
     ...relayCapabilities(info),
     archiveAuthority: author,
+    // The host writes one artifact, its model list (host-models.ts).
+    ...(signed.writer && support.supported
+      ? {
+          configArtifacts: artifactWriter(
+            signed.writer,
+            signed.viewer,
+            support.maxEventBytes,
+          ),
+        }
+      : {}),
   };
   const presence = alwaysOnline();
   const created = createRelaySession(transport, {
@@ -142,6 +159,32 @@ export async function connectAgent(
       await new Promise((done) => setTimeout(done, OFFLINE_GRACE_MS));
       relay.disconnect();
       created.dispose();
+    },
+  };
+}
+
+/** Signs and publishes only this agent's own kind-45010 revisions, within
+ * the relay's event limit. */
+function artifactWriter(
+  writer: RelayWriter,
+  viewer: string,
+  maxEventBytes: number,
+): RelayWriter {
+  const own = (event: { kind: number; pubkey?: string }) =>
+    event.kind === ARTIFACT_KIND && event.pubkey === viewer;
+  return {
+    kinds: [ARTIFACT_KIND],
+    async sign(template, signal) {
+      if (template.kind !== ARTIFACT_KIND) throw new Error("Not an artifact");
+      const event = await writer.sign(template, signal);
+      if (!own(event)) throw new Error("Invalid artifact signature");
+      if (signedEventBytes(event) > maxEventBytes)
+        throw new Error("The artifact is over the relay's size limit");
+      return event;
+    },
+    publish(event, signal) {
+      if (!own(event)) throw new Error("Not this agent's artifact");
+      return writer.publish(event, signal);
     },
   };
 }

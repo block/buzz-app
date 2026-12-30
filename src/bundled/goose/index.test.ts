@@ -140,6 +140,65 @@ it("lists the models of the providers that answer when another's list fails", as
   ]);
 });
 
+const hostList = async (
+  providers: readonly Record<string, unknown>[],
+  failing: readonly string[] = [],
+) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  vi.spyOn(GooseSetup.prototype, "providers").mockResolvedValue({
+    providers,
+  } as unknown as Awaited<ReturnType<GooseSetup["providers"]>>);
+  vi.spyOn(GooseSetup.prototype, "models").mockImplementation(async (id) => {
+    if (failing.includes(id)) throw new Error("provider is down");
+    return [{ id: `${id}-model`, label: "Model" }] as Awaited<
+      ReturnType<GooseSetup["models"]>
+    >;
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let type: AgentType | undefined;
+  apply({
+    pluginOwner: { id: "buzz.goose", revision: "r1" },
+    host: { request: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    agents: {
+      register: (registered: AgentType) => {
+        type = registered;
+      },
+      relay: () => undefined,
+    },
+    effect: vi.fn(),
+  } as never);
+  return type?.hostModels?.();
+};
+const keyed = [{ name: "KEY", required: true, secret: true, default: null }];
+
+it("lists for the server the saved provider and one keyed by the environment, not a keyless one", async () => {
+  expect(
+    await hostList(
+      [
+        { id: "openai", configured: true, saved: true, keys: keyed },
+        { id: "anthropic", configured: true, saved: false, keys: keyed },
+        { id: "atomic_chat", configured: true, saved: false, keys: [] },
+      ],
+      ["atomic_chat"],
+    ),
+  ).toEqual([
+    { provider: "openai", id: "openai-model", label: "Model" },
+    { provider: "anthropic", id: "anthropic-model", label: "Model" },
+  ]);
+});
+
+it("keeps the server's other providers when one fails, and fails when all do", async () => {
+  const providers = [
+    { id: "openai", configured: true, saved: true, keys: keyed },
+    { id: "anthropic", configured: true, saved: false, keys: keyed },
+  ];
+  expect(await hostList(providers, ["anthropic"])).toEqual([
+    { provider: "openai", id: "openai-model", label: "Model" },
+  ]);
+  await expect(hostList(providers, ["openai", "anthropic"])).rejects.toThrow();
+});
+
 it("discovers review models without the device's environment variables", async () => {
   const fake = fakeSpawn({
     providers: [

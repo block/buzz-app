@@ -74,11 +74,15 @@ it("test_failed_or_oversized_lists_give_nothing_to_write", async () => {
   const models = hostModels(() => [
     { key: "a", hostModels: async () => Promise.reject(new Error("down")) },
     { key: "b", hostModels: async () => huge },
+    { key: "c", hostModels: async () => [] },
+    {
+      key: "d",
+      hostModels: async () => [{ id: "route:auto", label: "Auto" }],
+    },
   ]);
-  expect(await models("a")).toBeUndefined();
-  expect(await models("b")).toBeUndefined();
-  expect(await models("pi")).toBeUndefined();
-  expect(warn).toHaveBeenCalledTimes(2);
+  for (const key of ["a", "b", "c", "d", "pi"])
+    expect(await models(key)).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(4);
   warn.mockRestore();
 });
 

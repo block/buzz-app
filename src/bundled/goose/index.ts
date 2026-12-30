@@ -318,9 +318,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
     hostModels: async () => {
       const { providers } = await setup.providers();
-      const listed = await Promise.all(
+      const listed = await Promise.allSettled(
         providers
-          .filter((provider) => provider.configured)
+          .filter(
+            // Set up in goose, or available with a key it requires: one given
+            // only by the environment. A keyless available one may be a
+            // local server nobody runs.
+            (provider) =>
+              provider.saved ||
+              (provider.configured &&
+                provider.keys.some(
+                  (key) => key.required && key.default === null,
+                )),
+          )
           .map(async (provider) =>
             (await setup.models(provider.id)).map((model) => ({
               provider: provider.id,
@@ -329,7 +339,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
             })),
           ),
       );
-      return listed.flat();
+      for (const result of listed)
+        if (result.status === "rejected")
+          console.warn(
+            "A goose provider's models were not listed",
+            result.reason,
+          );
+      // Every provider failed: nothing to replace an earlier list with.
+      if (
+        listed.length &&
+        listed.every((result) => result.status === "rejected")
+      )
+        throw new Error("No goose provider listed its models");
+      return listed.flatMap((result) =>
+        result.status === "fulfilled" ? result.value : [],
+      );
     },
     recommends: offered,
     ...gooseRun(runtime),

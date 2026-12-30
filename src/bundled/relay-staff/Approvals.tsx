@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -6,7 +7,9 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import {
   commandLabel,
   commandSummary,
+  deletionTarget,
   intentPeople,
+  isDeletion,
   normalizedPubkey,
   startReceipt,
   unsupported,
@@ -155,6 +158,9 @@ export function Approvals() {
       ? list.value.commands.flatMap((c) => [
           c.proposed_by,
           ...intentPeople(c.intent).map(([, pubkey]) => pubkey),
+          ...[deletionTarget(c)].flatMap((t) =>
+            t && "pubkey" in t ? [t.pubkey] : [],
+          ),
         ])
       : [];
   const names = usePeople(keys);
@@ -266,6 +272,20 @@ function Pending({
   // only the CLI can supply.
   const cliOnly = command.kind === "channel_rename";
   const { origin } = useSession().context;
+  const deletion = isDeletion(command.kind);
+  const target = deletionTarget(command);
+  // Approving a deletion the relay didn't name would approve it blind.
+  const unnamed = deletion && !target;
+  const [confirming, setConfirming] = useState(false);
+  const deletes =
+    target &&
+    ("pubkey" in target ? (
+      <Person pubkey={target.pubkey} detail="deleted user" />
+    ) : (
+      <span className="text-body-sm">
+        Community <span className="font-medium">{target.community_host}</span>
+      </span>
+    ));
   return (
     <li>
       <SettingsGroup>
@@ -280,7 +300,7 @@ function Pending({
           trailing={
             canMutate && (
               <span className="flex items-center gap-1">
-                {!cliOnly && (
+                {!cliOnly && !unnamed && (
                   <Button
                     size="sm"
                     variant="prominent"
@@ -293,7 +313,11 @@ function Pending({
                         : undefined
                     }
                     loading={working === "approveCommand"}
-                    onClick={() => onDecide("approveCommand")}
+                    onClick={() =>
+                      deletion
+                        ? setConfirming(true)
+                        : onDecide("approveCommand")
+                    }
                   >
                     Approve
                   </Button>
@@ -312,6 +336,41 @@ function Pending({
             )
           }
         />
+        {unnamed && (
+          <p className="py-2 text-body-sm text-secondary">
+            This relay didn't say what this deletes, so it can't be approved
+            here. You can still cancel it.
+          </p>
+        )}
+        {deletes && <div className="py-2">Deletes: {deletes}</div>}
+        {confirming && target && (
+          <AlertDialog
+            title={`Approve ${commandLabel(command.kind).toLowerCase()}?`}
+            description={
+              "pubkey" in target
+                ? "This deletes the user below. It can't be undone."
+                : `This deletes the community ${target.community_host}. It can't be undone.`
+            }
+            onClose={() => setConfirming(false)}
+            actions={
+              <>
+                <Button onClick={() => setConfirming(false)}>Cancel</Button>
+                <Button
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirming(false);
+                    onDecide("approveCommand");
+                  }}
+                >
+                  Approve
+                </Button>
+              </>
+            }
+          >
+            {"pubkey" in target && deletes}
+          </AlertDialog>
+        )}
         {cliOnly && (
           <p className="py-2 text-body-sm text-secondary">
             Approve with{" "}

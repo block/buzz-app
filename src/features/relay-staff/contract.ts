@@ -277,7 +277,44 @@ export type CommandDto = {
   receipt: unknown;
   status: "pending" | "executed" | "cancelled";
   signers_required: number;
+  /** What a pending deletion deletes; see `deletionTarget`. */
+  target?: unknown;
 };
+
+const DELETIONS = ["community_deletion_approve", "user_deletion_approve"];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HOST = /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i;
+
+/** A deletion command's kind: its intent holds only a request ID and digest. */
+export const isDeletion = (kind: string) => DELETIONS.includes(kind);
+
+export type DeletionTarget =
+  | { community_id: string; community_host: string }
+  | { pubkey: string };
+
+/**
+ * What a deletion command deletes, as the relay reports it on a pending
+ * command, or null when it's missing, malformed or for the other kind. Only
+ * a named target can be approved: the intent alone doesn't say what goes.
+ */
+export function deletionTarget(command: CommandDto): DeletionTarget | null {
+  const target = command.target as Record<string, unknown> | null | undefined;
+  if (!target || typeof target !== "object") return null;
+  if (command.kind === "community_deletion_approve") {
+    const { community_id: id, community_host: host } = target;
+    return typeof id === "string" &&
+      UUID.test(id) &&
+      typeof host === "string" &&
+      HOST.test(host)
+      ? { community_id: id, community_host: host.toLowerCase() }
+      : null;
+  }
+  if (command.kind === "user_deletion_approve") {
+    const pubkey = normalizedPubkey(target.pubkey);
+    return pubkey ? { pubkey } : null;
+  }
+  return null;
+}
 
 /**
  * An executed `backfill_start`'s receipt: the body the direct start route

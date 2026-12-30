@@ -1995,6 +1995,77 @@ it("Approvals lists pending commands; only another operator's can be approved", 
   ]);
 });
 
+describe("deletion approvals", () => {
+  const deletion = (kind: string, target: unknown) =>
+    pendingCommand({
+      id: "3b7d0a4f-5e3c-4e9a-9c65-4d8f2f3a1c33",
+      kind,
+      intent: {
+        request_id: "9e1f0b2a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
+        inventory_digest: "e".repeat(64),
+      },
+      proposed_by: "c".repeat(64),
+      target,
+    });
+  const open = async (command: unknown) => {
+    routes.probe = () => probe({ role: "operator", canStaff: true });
+    routes.listCommands = () => ok({ signers: 2, commands: [command] });
+    routes.approveCommand = () =>
+      ok({ ...(command as object), status: "executed" });
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  };
+
+  it("a community deletion names the host and asks before approving", async () => {
+    await open(
+      deletion("community_deletion_approve", {
+        community_id: "4c8e1b5a-6f4d-4fab-8d76-5e9a3a4b2d44",
+        community_host: "Doomed.Example",
+      }),
+    );
+    expect(await screen.findByText("doomed.example")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve / }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("deletes the community doomed.example");
+    expect(sent("approveCommand")).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(sent("approveCommand")).toHaveLength(1));
+  });
+
+  it("a user deletion names the user with a short key in the row and the confirmation", async () => {
+    await open(deletion("user_deletion_approve", { pubkey: member }));
+    const short = formatPublicKey(member) as string;
+    await waitFor(() =>
+      expect(screen.getByText(/Deletes:/).parentElement).toHaveTextContent(
+        short,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Approve / }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(short);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["null", null],
+    ["malformed", { pubkey: "not-a-key" }],
+    [
+      "the other kind's",
+      {
+        community_id: "4c8e1b5a-6f4d-4fab-8d76-5e9a3a4b2d44",
+        community_host: "x.example",
+      },
+    ],
+  ])(
+    "a user deletion with a %s target can't be approved but can be cancelled",
+    async (_, target) => {
+      await open(deletion("user_deletion_approve", target));
+      await screen.findByText(/didn't say what this deletes/);
+      expect(screen.queryByRole("button", { name: /^Approve / })).toBeNull();
+      expect(screen.getByRole("button", { name: /^Cancel / })).toBeEnabled();
+    },
+  );
+});
+
 it("a pending channel rename is approved from the CLI, not the app", async () => {
   const rename = pendingCommand({
     id: "2a6c9f3e-4d2b-4d8f-8b54-3c7e1e2f0b22",

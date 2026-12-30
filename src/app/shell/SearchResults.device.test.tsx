@@ -421,13 +421,18 @@ it("reopens on Most recent with as many messages, and opens only the row left hi
     Array.from({ length: 20 }, (_, n) =>
       message(viewer, "crew", `rollback ${from + n}`, 1700000900 - from - n),
     );
-  const [newer, older] = [page(0), page(20)];
+  // The relay's count includes a hit this person can't see.
+  const newer = [
+    ...page(0).slice(1),
+    message(viewer, "elsewhere", "rollback hidden", 1700000890),
+  ];
+  const older = page(20).slice(0, 1);
   try {
     await answer(newer);
     openGroup(/^Messages/);
     fireEvent.click(screen.getByRole("option", { name: /Show more messages/ }));
     await act(async () => wire.next().respond(older));
-    const last = screen.getByRole("option", { name: /rollback 39/ });
+    const last = screen.getByRole("option", { name: /rollback 20/ });
     fireEvent.pointerMove(last, { clientX: 1, clientY: 1 });
     fireEvent.pointerMove(last, { clientX: 2, clientY: 2 });
     cleanup();

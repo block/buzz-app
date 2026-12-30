@@ -144,6 +144,8 @@ type Result = {
   namedAuthor?: string;
   /** The resolved filter and the page that follows, while one may exist. */
   next?: { filter: ReadFilter; page: number };
+  /** Pages read. Hits left out make `messages` too few to tell. */
+  pages?: number;
   loadingMore?: boolean;
   moreError?: string;
 };
@@ -252,9 +254,6 @@ function appendPage(
       )
     : merged;
 }
-
-const pagesRead = ({ next, messages }: Result) =>
-  next ? next.page - 1 : Math.ceil(messages.length / PAGE_SIZE);
 
 /** The part of typed `text` a message search asks the relay for. A prefix
  * search answers a short last word with no hits, so it is left out; quotes and
@@ -459,6 +458,7 @@ export function useSearchMessages(
       void (async (): Promise<{
         messages: readonly SearchMessage[];
         next?: Result["next"];
+        pages?: number;
         ambiguousAuthor?: boolean;
         namedAuthor?: string;
       }> => {
@@ -653,6 +653,7 @@ export function useSearchMessages(
         // next is page n + 1.
         return {
           messages: page.messages,
+          pages,
           ...(namedAuthor ? { namedAuthor } : {}),
           ...(page.more
             ? {
@@ -664,12 +665,13 @@ export function useSearchMessages(
             : {}),
         };
       })()
-        .then(({ messages, next, ambiguousAuthor, namedAuthor }) => {
+        .then(({ messages, next, pages, ambiguousAuthor, namedAuthor }) => {
           if (controller.signal.aborted) return;
           replace({
             owner,
             messages,
             ...(next ? { next } : {}),
+            ...(pages ? { pages } : {}),
             ...(ambiguousAuthor ? { ambiguousAuthor } : {}),
             ...(namedAuthor ? { namedAuthor } : {}),
           });
@@ -720,6 +722,7 @@ export function useSearchMessages(
         replace({
           ...rest,
           messages: appendPage(previous.messages, next.messages, newestFirst),
+          pages: page,
           ...(next.more ? { next: { filter, page: page + 1 } } : {}),
         });
       })
@@ -753,7 +756,7 @@ export function useSearchMessages(
     newestFirst,
     hasMore: !!current?.next,
     /** How many pages the messages came from, once read. */
-    pages: current && pagesRead(current),
+    pages: current?.pages,
     loadingMore: !!current?.loadingMore,
     moreError: current?.moreError,
     loadMore,

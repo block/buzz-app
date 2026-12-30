@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { READ_TIMEOUT_MS } from "../agent-harness/core-memory";
 import { CoreMemoryCache, forgetCoreMemory } from "./core-memory-cache";
 import type { AgentReads, MemoryListing } from "./reads";
 
@@ -44,7 +43,10 @@ function held() {
   return { promise, release };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 it("waits on one read with nothing cached, then answers from the cache with none", async () => {
   const f = setup();
@@ -72,11 +74,23 @@ it("waits on one read with nothing cached, then answers from the cache with none
   );
 });
 
-it("gives a refresh the time any read gets, its wait for a turn included", async () => {
-  const limit = vi.spyOn(AbortSignal, "timeout");
-  await setup().cache.refresh(agent);
-  // Its own limit, then the shared read's.
-  expect(limit.mock.calls).toEqual([[READ_TIMEOUT_MS], [READ_TIMEOUT_MS]]);
+it("keeps what a refresh reads after more than ten seconds", async () => {
+  vi.useFakeTimers();
+  // The platform's own timeout ignores the mock clock.
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), ms);
+    return limit.signal;
+  });
+  const f = setup();
+  await f.cache.core(agent);
+  f.memoryListing.mockImplementationOnce(
+    () => new Promise((resolve) => setTimeout(resolve, 15_000, listing("two"))),
+  );
+  const refreshed = f.cache.refresh(agent);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await refreshed;
+  await expect(f.cache.core(agent)).resolves.toBe("two");
 });
 
 it("never saves core memory to web storage", async () => {

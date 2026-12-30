@@ -99,10 +99,9 @@ export function AgentConversations<T extends ConversationRow>({
   const tab = useContext(TranscriptTab);
   const listed = [...rows, ...standalone, ...(here ? [here] : [])];
   // The open transcript follows its conversation's current row.
-  const shown =
-    tab?.key !== undefined
-      ? tabRow(listed, tab)
-      : open && (listed.find((row) => row.key === open.key) ?? open);
+  const shown = tab?.row
+    ? tabRow(listed, tab.row)
+    : open && (listed.find((row) => row.key === open.key) ?? open);
   // Newest first, the opened conversation's channel above the rest.
   const order = (a: T, b: T) =>
     Number(b.channelId === conversation?.channelId) -
@@ -118,7 +117,7 @@ export function AgentConversations<T extends ConversationRow>({
     .sort(order);
   return (
     <div className={styles.activity}>
-      {tab?.key !== undefined
+      {tab?.row
         ? !shown &&
           (pending || (
             <p className="m-0 text-body-sm text-subtle">

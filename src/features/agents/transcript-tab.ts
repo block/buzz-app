@@ -3,25 +3,32 @@
 import { createContext } from "react";
 import type { ConversationRow } from "./AgentConversations";
 
-type Tab = Readonly<{
+type NamedRow = Readonly<{
   key?: string | undefined;
   channelId?: string | undefined;
+  rootId?: string | undefined;
 }>;
-/** Set in a tab that shows one transcript and nothing else. `key` names the
- * row of a session no conversation leads to, such as a timer's, and
- * `channelId` its channel, which the host checked the owner can read. */
+type Tab = Readonly<{ row?: NamedRow | undefined }>;
+/** Set in a tab that shows one transcript and nothing else. `row` names a
+ * listed session no conversation leads to now: a timer's by its `key`, or one
+ * from before the agent kept its sessions another way by its place. The host
+ * checked that the owner can read its `channelId`. */
 export const TranscriptTab = createContext<Tab | undefined>(undefined);
 
 /** The channel `row`'s session belongs to, when it belongs to one. */
 export const rowChannel = (row: ConversationRow) =>
   (!row.community && row.channelId) || undefined;
 
-/** The row `tab` names by its key, in the channel that was checked for it. */
+/** The row a tab names, in the channel that was checked for it. */
 export const tabRow = <T extends ConversationRow>(
   rows: readonly T[],
-  tab: Tab,
+  { key, channelId, rootId }: NamedRow,
 ) =>
-  rows.find((row) => row.key === tab.key && rowChannel(row) === tab.channelId);
+  rows.find(
+    (row) =>
+      rowChannel(row) === channelId &&
+      (key === undefined ? !row.title && row.root === rootId : row.key === key),
+  );
 
 /** Opens a listed session's transcript in its own tab. False where the host
  * has no tabs for it, so the list shows it over itself instead. */

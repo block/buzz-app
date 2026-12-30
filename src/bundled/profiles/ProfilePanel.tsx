@@ -309,7 +309,7 @@ function OwnedAgentProfile({
   };
   // A listed session's transcript opens in its own tab, where there are any.
   const openTranscriptTab = (row: ConversationRow) => {
-    const transcript = rowTranscript(owned.agent, row);
+    const transcript = rowTranscript(owned.agent.pubkey, row);
     if (!context?.canOpen(transcript)) return false;
     openLink(transcript);
     return true;

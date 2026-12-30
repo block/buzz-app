@@ -22,6 +22,7 @@ import {
   profileTranscriptInvocation,
   profileTranscriptRequest,
   subscribeProfileTranscripts,
+  type TranscriptAddress,
   transcriptAddress,
   transcriptTarget,
 } from "../../features/profiles/target";
@@ -82,19 +83,38 @@ export function askedTranscript(
   });
 }
 
-/** The address of a listed session's transcript. A session its conversation
- * does not lead to, as when the agent now keeps its sessions another way, is
- * named by its row. */
-export function rowTranscript(agent: Agent, row: ConversationRow): string {
-  const scope = scopeOf(agent);
-  const named = row.title || !!row.community !== (scope === "community");
-  return transcriptTarget({
-    agent: agent.pubkey,
+/** The address of a listed session's transcript: its own place, however the
+ * agent keeps its sessions now, or its row when it has none. */
+export const rowTranscript = (agent: string, row: ConversationRow) =>
+  transcriptTarget({
+    agent,
     channelId: rowChannel(row),
     rootId: row.root,
-    exact: scope === "channel",
-    ...(named && { key: row.key }),
+    exact: true,
+    ...(row.title && { key: row.key }),
   });
+
+/** Whether an agent keeping its sessions by `scope` keeps one at the address,
+ * so its conversation leads to it. */
+const leadsTo = (
+  scope: ReturnType<typeof scopeOf>,
+  { channelId, rootId, exact, key }: TranscriptAddress,
+) =>
+  key === undefined &&
+  (exact ||
+    (channelId
+      ? scope !== "community" && !(rootId && scope === "channel")
+      : scope === "community"));
+
+/** How often `channels` has lost one. */
+function useLosses(channels: readonly { id: string }[]) {
+  const [seen, setSeen] = useState({ channels, losses: 0 });
+  if (seen.channels === channels) return seen.losses;
+  const ids = new Set(channels.map(({ id }) => id));
+  const lost = seen.channels.some(({ id }) => !ids.has(id));
+  const losses = seen.losses + Number(lost);
+  setSeen({ channels, losses });
+  return losses;
 }
 
 export function AgentTranscriptPanel({
@@ -141,27 +161,30 @@ export function AgentTranscriptPanel({
   const subscribeList = session?.channels.subscribeList ?? noSubscribe;
   // The owner may lose the conversation while its tab stays open.
   const access = useSyncExternalStore(subscribeList, () => {
-    if (!channelId) return "readable";
-    const list = session?.channels.list();
-    // A saved list answers only once the relay can't.
-    const saved = list?.channels.find(({ id }) => id === channelId)?.cached;
-    if (saved && list?.status !== "error") return "loading";
-    const reads = ownerReads(relay, pubkey, owned?.agent.owner);
-    if (reads?.ownerReadable(channelId)) return "readable";
-    return list?.status === "idle" || list?.status === "loading"
-      ? "loading"
-      : "lost";
+    if (!session) return "loading";
+    const { status, channels } = session.channels.list();
+    // Without a channel of its own, a session holds turns of many.
+    const read = address?.channelId
+      ? channels.filter(({ id }) => id === channelId)
+      : channels;
+    const beside = channelId ? session.channels.get?.(channelId) : undefined;
+    // A saved channel may since have been lost: only the relay can tell.
+    if (beside?.cached || read.some(({ cached }) => cached))
+      return status === "error" ? "lost" : "loading";
+    const readable = channelId
+      ? ownerReads(relay, pubkey, owned?.agent.owner)?.ownerReadable(channelId)
+      : status === "ready" || channels.length > 0;
+    if (readable) return "readable";
+    return status === "idle" || status === "loading" ? "loading" : "lost";
   });
-  // A session outside any one channel holds turns of many, each checked as it
-  // is read, so it is read afresh once those channels change.
-  const channels = useSyncExternalStore(subscribeList, () =>
-    address?.channelId
-      ? ""
-      : session?.channels
-          .list()
-          .channels.map(({ id }) => id)
-          .sort()
-          .join(),
+  // Turns of many channels are each checked as they are read, so they are
+  // read afresh once one of those is lost.
+  const losses = useLosses(
+    useSyncExternalStore(subscribeList, () =>
+      session && !address?.channelId
+        ? session.channels.list().channels
+        : noChannels,
+    ),
   );
   if (!address) return <Said>Unsupported transcript.</Said>;
   if (connection.status !== "ready")
@@ -178,19 +201,14 @@ export function AgentTranscriptPanel({
           : "You can’t read this conversation right now."}
       </Said>
     );
-  if (
-    key === undefined &&
-    !exact &&
-    !address.channelId !== (scopeOf(owned.agent) === "community")
-  )
-    return <Said>This transcript isn’t available here right now.</Said>;
+  const leads = leadsTo(scopeOf(owned.agent), address);
   const section = agentSections({
     agents,
     agent: owned.agent,
     type: owned.type,
     memories: undefined,
     ...(channelId &&
-      key === undefined && {
+      leads && {
         conversation: {
           channelId,
           ...(rootId && { rootId }),
@@ -203,11 +221,11 @@ export function AgentTranscriptPanel({
   }).find((item) => item.value === "agent:activity");
   return (
     <TranscriptFocus.Provider value={focus}>
-      <TranscriptTab value={{ key, channelId: address.channelId }}>
+      <TranscriptTab value={{ row: leads ? undefined : address }}>
         <SubviewTab value={{ name: owned.agent.name }}>
           <div
             className="p-4"
-            key={`${connection.scope}:${connection.generation}:${target}:${channels}`}
+            key={`${connection.scope}:${connection.generation}:${target}:${losses}`}
           >
             <AgentTabName name={owned.agent.name} />
             {section?.render()}
@@ -226,6 +244,7 @@ function AgentTabName({ name }: { name: string }) {
 }
 
 const noSubscribe = () => () => {};
+const noChannels: readonly { id: string }[] = [];
 
 const Said = ({ children }: { children: string }) => (
   <p className="m-0 p-4 text-body-sm text-subtle">{children}</p>

@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useShownValue } from "../../features/panels/pane-shown";
+import { useShownChanges } from "../../features/panels/pane-shown";
 import { errorText } from "../../buzz-mcp/rpc";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { safeLinkUrl } from "../../features/relay/message-content";
@@ -916,7 +916,7 @@ export function createTabs({
       () => runtime.working(agent.key),
     );
     // Read again as turns start and end, which can add a conversation.
-    const turns = useShownValue(working.join());
+    const turns = useShownChanges(working.join());
     const [listing, reload] = useRead(
       () => runtime.places(agent.key),
       `${agent.key}\u0000${turns}`,

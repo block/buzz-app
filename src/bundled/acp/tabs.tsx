@@ -991,7 +991,9 @@ export function createTabs({
           row.channelId === conversation?.channelId &&
           row.root === root,
       );
-    const from = conversation && (at(conversation.rootId) ?? at());
+    const from =
+      conversation &&
+      (at(conversation.rootId) ?? (conversation.invocation ? undefined : at()));
     const transcript = useOpenTranscript(
       conversation,
       label,
@@ -1000,7 +1002,7 @@ export function createTabs({
     );
     const openTab = useContext(OpenTranscriptTab);
     const tab = useContext(TranscriptTab);
-    const shown = tab?.key === undefined ? transcript.open : tabRow(rows, tab);
+    const shown = tab?.row ? tabRow(rows, tab.row) : transcript.open;
     const open = shown?.key;
     // Read again once the open conversation's session changes, and as its
     // work starts and ends: never on a timer, since each read starts a

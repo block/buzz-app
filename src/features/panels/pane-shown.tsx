@@ -12,13 +12,16 @@ export function usePanelShown() {
   return useContext(PaneShown);
 }
 
-/** `value` as last seen on screen. Hidden content that reads again as it
- * changes keeps what it has, and catches up when it shows. */
-export function useShownValue<T>(value: T): T {
+/** Counts `value`'s changes, for content that reads again on each. Hidden, the
+ * count waits; it catches up when shown, even if `value` has changed back. */
+export function useShownChanges(value: string): number {
   const shown = usePanelShown();
-  const [held, setHeld] = useState(value);
-  if (shown && !Object.is(held, value)) setHeld(value);
-  return shown ? value : held;
+  const [seen, setSeen] = useState({ value, changes: 0, shown: 0 });
+  const changes = seen.changes + Number(value !== seen.value);
+  const held = shown ? changes : seen.shown;
+  if (changes !== seen.changes || held !== seen.shown)
+    setSeen({ value, changes, shown: held });
+  return held;
 }
 
 /** Content under a host that may hide it; nested hosts all have to show it.

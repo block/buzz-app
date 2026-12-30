@@ -1,5 +1,5 @@
 import activityStyles from "../../features/agents/ActivityLayout.module.css";
-import { useShownValue } from "../../features/panels/pane-shown";
+import { useShownChanges } from "../../features/panels/pane-shown";
 import { sessionScope } from "../../features/agent-harness/session-scope";
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 import {
@@ -1402,7 +1402,7 @@ export function createTabs(
    * transcripts. */
   function ActivityTab(props: Parameters<typeof ActivityContent>[0]) {
     const agent = props.agent.key;
-    const revision = useShownValue(
+    const revision = useShownChanges(
       useSyncExternalStore(
         runtime.subscribe,
         () =>

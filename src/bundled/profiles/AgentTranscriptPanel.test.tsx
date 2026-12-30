@@ -49,20 +49,23 @@ const agentIn = (scope: Scope) =>
     config: { scope },
   }) as unknown as Agent;
 
-/** An agent whose saved sessions are `rows`, in the owner's `channels`. */
+/** An agent whose saved sessions are `rows`, in the owner's channel `list`. */
 function setup(
   target: string,
   {
-    scope = "thread",
+    scope: started = "thread",
     rows = [community, channel, thread],
     beside = "alpha",
     list = {},
+    get,
     unfiltered = false,
   }: {
     scope?: Scope;
     rows?: readonly ConversationRow[];
     beside?: string;
     list?: Partial<ChannelList>;
+    /** A channel the relay session knows but does not list. */
+    get?: ChannelList["channels"][number];
     /** The type lists sessions its owner can't read. */
     unfiltered?: boolean;
   } = {},
@@ -82,7 +85,7 @@ function setup(
     ...owner.session,
     channels: {
       ...owner.session.channels,
-      get: undefined,
+      get: (id: string) => (get?.id === id ? get : undefined),
       list: () => channels,
       subscribeList: (listener: () => void) => {
         listeners.add(listener);
@@ -113,20 +116,17 @@ function setup(
       </p>
     );
   }
+  let agent = agentIn(started);
   function Activity({ conversation, initialTranscript }: AgentViewProps) {
     const readable = unfiltered
       ? rows
       : ownerRows(rows, ownerReads(relay, pubkey, viewer));
     const opened = useOpenedSession(
       readable,
-      // As Goose does, a community agent answers with its one session even
-      // when a thread's own is asked for.
-      conversation && scope === "community"
-        ? { channelId: conversation.channelId }
-        : conversation,
+      conversation,
       async () => undefined,
       undefined,
-      scope,
+      (agent.config as { scope: Scope }).scope,
     );
     return (
       <AgentConversations
@@ -151,9 +151,8 @@ function setup(
     },
   ];
   const snapshot = { status: "ready", agents: [], teams: [] };
-  const agent = agentIn(scope);
   const agents = {
-    subscribe: () => () => {},
+    subscribe: session.channels.subscribeList,
     snapshot: () => snapshot,
     types: () => types,
     find: () => agent,
@@ -172,31 +171,42 @@ function setup(
       />
     </PanelSubviewHost>,
   );
+  const change = (apply: () => void) =>
+    act(() => {
+      apply();
+      for (const listener of listeners) listener();
+    });
   return {
     update: (next: Partial<ChannelList>) =>
-      act(() => {
+      change(() => {
         channels = { ...channels, ...next };
-        for (const listener of listeners) listener();
+      }),
+    rescope: (scope: Scope) =>
+      change(() => {
+        agent = agentIn(scope);
       }),
   };
 }
 
 it.each([
-  ["thread", "shared"],
-  ["thread", "channel"],
-  ["thread", "threaded"],
-  ["channel", "shared"],
-  ["channel", "channel"],
-  ["channel", "threaded"],
-  ["community", "shared"],
-  ["community", "channel"],
-  ["community", "threaded"],
-] as const)(
-  "opens the chosen session of an agent now scoped to its %s: %s",
-  async (scope, key) => {
-    const row = [community, channel, thread].find((row) => row.key === key);
-    if (!row) throw new Error(`No session ${key}`);
-    setup(rowTranscript(agentIn(scope), row), { scope });
+  ["shared", rowTranscript(pubkey, community)],
+  ["channel", rowTranscript(pubkey, channel)],
+  ["threaded", rowTranscript(pubkey, thread)],
+  // As a working agent's own thread opens it.
+  [
+    "threaded",
+    transcriptTarget({ agent: pubkey, channelId: "alpha", rootId: root }),
+  ],
+])(
+  "keeps showing the %s session however its agent keeps sessions: %s",
+  async (key, target) => {
+    const { rescope } = setup(target);
+    for (const scope of ["channel", "community", "thread"] as const) {
+      expect(await screen.findByText(/^Transcript of/)).toHaveTextContent(
+        `Transcript of ${key}`,
+      );
+      rescope(scope);
+    }
     expect(await screen.findByText(/^Transcript of/)).toHaveTextContent(
       `Transcript of ${key}`,
     );
@@ -224,23 +234,53 @@ it.each([
   },
 );
 
-it("reads a community session afresh once the owner loses a channel", async () => {
+it("reads a community session afresh only once the owner loses a channel", async () => {
   const { update } = setup(transcriptTarget({ agent: pubkey }), {
     scope: "community",
   });
   expect(await screen.findByText(/from alpha beta$/)).toBeVisible();
-  update({ channels: [{ id: "alpha", name: "Alpha" }] });
-  expect(await screen.findByText(/from alpha$/)).toBeVisible();
+  const alpha = { id: "alpha", name: "Alpha" };
+  const beta = { id: "beta", name: "Beta" };
+  const joined = { id: "joined", name: "Joined" };
+  update({ channels: [joined, alpha, beta] });
+  expect(screen.getByText(/from alpha beta$/)).toBeVisible();
+  update({ channels: [joined, alpha] });
+  expect(screen.getByText(/from joined alpha$/)).toBeVisible();
 });
 
-it("waits for the relay before a saved channel's transcript shows", async () => {
-  const saved = [{ id: "alpha", name: "Alpha", cached: true as const }];
-  const target = transcriptTarget({ agent: pubkey, channelId: "alpha" });
-  const { update } = setup(target, { list: { channels: saved } });
-  expect(screen.getByText("Loading transcript…")).toBeVisible();
-  // Offline, the saved list is all there is.
-  update({ status: "error" });
-  expect(await screen.findByText("Transcript of channel")).toBeVisible();
-  update({ status: "ready", channels: [] });
-  expect(screen.queryByText(/^Transcript of/)).toBeNull();
-});
+const saved = { id: "alpha", name: "Alpha", cached: true as const };
+it.each([
+  ["its channel", { channelId: "alpha" }, { list: { channels: [saved] } }],
+  [
+    "a channel known but not listed",
+    { channelId: "alpha" },
+    { list: { channels: [] }, get: saved },
+  ],
+  ["a community session", {}, { list: { channels: [saved] } }],
+  [
+    "a session named by its key",
+    { key: "timer" },
+    { list: { channels: [saved] } },
+  ],
+] as const)(
+  "shows nothing on a saved list's word, by %s",
+  async (_, address, options) => {
+    const { update } = setup(transcriptTarget({ agent: pubkey, ...address }), {
+      scope: "channelId" in address ? "thread" : "community",
+      rows: [
+        community,
+        channel,
+        { key: "timer", channelId: "", title: "Timer" },
+      ],
+      unfiltered: true,
+      ...options,
+    });
+    expect(screen.getByText("Loading transcript…")).toBeVisible();
+    update({ status: "error" });
+    expect(screen.getByText(/right now\.$/)).toBeVisible();
+    expect(screen.queryByText(/^Transcript of/)).toBeNull();
+    if ("get" in options) return;
+    update({ status: "ready", channels: [{ id: "alpha", name: "Alpha" }] });
+    expect(await screen.findByText(/^Transcript of/)).toBeVisible();
+  },
+);

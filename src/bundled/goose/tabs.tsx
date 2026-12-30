@@ -1044,14 +1044,15 @@ export function createTabs({
     const here =
       conversation &&
       (() => {
-        const { channelId, rootId } = conversation;
-        const shared = readConfig(agent.config).scope === "community";
+        const { channelId, rootId, invocation } = conversation;
+        const { scope } = readConfig(agent.config);
+        const shared = scope === "community" && !invocation;
         const found = shared
           ? conversations.find((row) => row.community)
-          : (rootId && match(channelId, rootId)) || match(channelId);
+          : (rootId && match(channelId, rootId)) ||
+            (invocation ? undefined : match(channelId));
         if (found) return found;
-        const root =
-          readConfig(agent.config).scope !== "thread" ? undefined : rootId;
+        const root = scope === "thread" || invocation ? rootId : undefined;
         return {
           key: shared
             ? COMMUNITY_SESSION

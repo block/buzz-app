@@ -1812,6 +1812,110 @@ it("a channel that fills a page within one second is not read again, and others 
   expect(await repairAgain(h)).toMatchObject([{ since: t - 2000 - 960 }]);
 });
 
+it("a message in a second another channel fills does not end its own channel's gap", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const older = message(h.peer, "room-1", "older", t - 50_000);
+  // Its id sorts first, so every page that stops in this second holds it.
+  const tied = {
+    ...message(h.peer, "room-1", "tied", t - 5000),
+    id: "0".repeat(64),
+  };
+  serveWindow(h, () => [
+    ...flood(h, "other", 20, (i) => t - 2000 - i),
+    ...flood(h, "other", 600, () => t - 5000),
+    tied,
+    older,
+  ]);
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h);
+  h.ids.splice(h.ids.indexOf("other"), 1);
+  h.receive([roster(h.relay, "other", [], 30)]);
+  await repairAgain(h);
+  expect(listed(h)).toEqual({ ids: [tied.id, older.id], incomplete: false });
+});
+
+it("a second that fills the newest page is downloaded once per repair", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  serveWindow(h, () => [...flood(h, "other", 600, () => t - 100), quiet]);
+  await discovered(h);
+  await h.session.unread.ensure();
+  await repairAgain(h, 2);
+  expect(listed(h).ids).toEqual([quiet.id]);
+  const reads = await repairAgain(h);
+  expect(reads.filter((read) => read?.["#h"]?.includes("other"))).toHaveLength(
+    1,
+  );
+});
+
+it("a burst larger than the overlap pages stays capped and spares other channels", async () => {
+  const h = setup(2);
+  const t = nowSeconds();
+  const quiet = message(h.peer, "room-1", "quiet", t - 50_000);
+  let rows: readonly RelayEvent[] = [
+    message(h.peer, "other", "first", t - 900),
+    quiet,
+  ];
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  // More than evidence holds, all inside the overlap.
+  rows = [...rows, ...flood(h, "other", 5000, (i) => t - 50 - (i % 800))];
+  await repairAgain(h, 2);
+  for (let i = 0; i < 4; i++) {
+    // The newest page, two of the overlap, and one of the gap.
+    expect((await repairAgain(h)).length).toBeLessThanOrEqual(4);
+    expect(h.session.unread.messages?.("room-1").items).toMatchObject([
+      { id: quiet.id },
+    ]);
+    expect(listed(h, "other").incomplete).toBe(true);
+  }
+});
+
+it("a failed overlap page keeps the newest messages and is read again", async () => {
+  const h = setup(130);
+  const t = nowSeconds();
+  // The last two ids form the second batch.
+  const [later = ""] = [...h.ids].sort().slice(128);
+  let rows: readonly RelayEvent[] = h.ids.map((id) =>
+    message(h.peer, id, "first", id >= later ? t - 5000 : t - 300),
+  );
+  serveWindow(h, () => rows);
+  const answer = h.query.getMockImplementation();
+  assert(answer);
+  let fail = false;
+  h.query.mockImplementation(async (filters, signal) => {
+    if (fail && filters[0]?.until !== undefined) throw new Error("timeout");
+    return answer(filters, signal);
+  });
+  await discovered(h);
+  await h.session.unread.ensure();
+  const [quiet = ""] = h.ids.filter((id) => id !== "other" && id < later);
+  const fresh = message(h.peer, quiet, "new", t - 20);
+  const late = message(h.peer, quiet, "late", t - 1100);
+  const next = message(h.peer, later, "next batch", t - 30);
+  rows = [
+    ...rows,
+    fresh,
+    late,
+    next,
+    ...flood(h, "other", 600, (i) => t - 50 - i),
+  ];
+  fail = true;
+  await repairAgain(h);
+  expect(h.snapshot()).toMatchObject({ freshness: "observed" });
+  expect(listed(h, quiet).ids).toContain(fresh.id);
+  expect(listed(h, quiet).incomplete).toBe(true);
+  expect(listed(h, later).ids).toContain(next.id);
+  fail = false;
+  await repairAgain(h, 2);
+  expect(listed(h, quiet).ids).toContain(late.id);
+  expect(listed(h, quiet).incomplete).toBe(false);
+});
+
 it("a gap page too large for its limit shrinks only that read", async () => {
   const h = setup(2);
   const t = nowSeconds();

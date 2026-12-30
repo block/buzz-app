@@ -514,6 +514,8 @@ const REPAIR_OVERLAP = LIVE_RESUME_LAG;
 /** Rows one repair read asks for per batch. A read that returns this many may
  * have been cut off, and says nothing about what lay beyond the cut. */
 const REPAIR_LIMIT = 500;
+/** Most extra pages a repair reads of a batch's overlap. */
+const OVERLAP_PAGES = 2;
 const MESSAGES_LIMIT = 200;
 const MESSAGES_MAX = 500;
 const DELETION_EVENTS = 1024;
@@ -654,6 +656,15 @@ const channelOf = (event: EventData) => {
   channelIds.set(event, channelId);
   return channelId;
 };
+/** The channel with the most of these events. */
+function busiestChannel(events: readonly RelayEvent[]) {
+  const counts = new Map<string | undefined, number>();
+  for (const event of events) {
+    const channel = channelOf(event);
+    counts.set(channel, (counts.get(channel) ?? 0) + 1);
+  }
+  return [...counts].sort(([, a], [, b]) => b - a)[0]?.[0];
+}
 const auxiliaryKind = (event: RelayEvent) =>
   event.kind === 40003 || event.kind === 5 || event.kind === 9005;
 /** Resolve every owning channel through bounded reference-only auxiliary ancestry.
@@ -825,11 +836,16 @@ export function createUnread({
   /** Channels a repair read only in part because its batch filled the limit:
    * rows from `cut`, the oldest message returned, back to `since` (or the
    * channel's start) may be missing. Later repairs page back through them,
-   * unless the channel is `stuck`: it alone fills a page within one second. */
+   * unless the channel is `stuck`: it holds most of a page that `cut`'s second
+   * fills, so paging cannot get past it. */
   const capped = new Map<
     string,
     { cut: number; since?: number; stuck?: true }
   >();
+  const stuckAt = (channelId: string, cut: number | undefined) => {
+    const gap = capped.get(channelId);
+    return gap?.stuck === true && gap.cut === cut;
+  };
   /** Channels that lost rows to capacity since evidence was last emptied. */
   const narrowed = new Set<string>();
   const handles = new Set<() => void>();
@@ -4046,25 +4062,31 @@ export function createUnread({
           const asked = Math.floor(Date.now() / 1000);
           const since =
             mark === undefined ? undefined : Math.max(0, mark - REPAIR_OVERLAP);
-          let { result, limit, cut } = await readBatch(
+          const { result, limit, ...head } = await readBatch(
             batch,
             since === undefined ? {} : { since },
           );
+          const pages = [result];
+          let cut = head.cut;
           // Reaching back to the mark leaves no new gap, only the rest of the
-          // overlap, where a late event can be. Reduced limits do not page.
+          // overlap, where a late event can be. Reduced limits do not page, nor
+          // does a second already known to fill a page.
           while (
             mark !== undefined &&
             cut !== undefined &&
             cut <= mark &&
             limit === REPAIR_LIMIT &&
+            pages.length <= OVERLAP_PAGES &&
+            !batch.some((id) => stuckAt(id, cut)) &&
             current()
           ) {
+            // What a failed page leaves unread is a gap like any other.
             const page = await readBatch(batch, {
               since: since ?? 0,
               until: cut,
-            });
-            result = [...result, ...page.result];
-            limit = page.limit;
+            }).catch(() => undefined);
+            if (!page) break;
+            pages.push(page.result);
             if (page.cut === cut) break;
             cut = page.cut;
           }
@@ -4080,15 +4102,18 @@ export function createUnread({
               // already dropped the channel's older rows.
               const from =
                 gap && !narrowed.has(id) ? gap.since : (gap?.since ?? since);
-              capped.set(
-                id,
-                from === undefined ? { cut } : { cut, since: from },
-              );
+              capped.set(id, {
+                cut,
+                ...(from === undefined ? {} : { since: from }),
+                ...(stuckAt(id, cut) ? { stuck: true } : {}),
+              });
             } else if (since === undefined) capped.delete(id);
           }
           // Accepting notifies subscribers (the Inbox after its window), and one
-          // may refresh from there.
-          if (!accept(result, unedited) || !current()) return;
+          // may refresh from there. Each page goes in alone: accepting spares the
+          // rows it is given, at the cost of other channels' rows.
+          for (const page of pages)
+            if (!accept(page, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. A read that filled its limit is complete only after
@@ -4133,14 +4158,14 @@ export function createUnread({
           const { result, cut } = page;
           // The newest second that may still hold missing rows.
           const missing = cut ?? since - 1;
-          const filling = new Set(cut === until ? result.map(channelOf) : []);
+          const filling = cut === until ? busiestChannel(result) : undefined;
           for (const { id, gap } of batch)
             if (missing < (gap.since ?? 0)) capped.delete(id);
             else
               capped.set(id, {
                 ...gap,
                 cut: Math.min(gap.cut, missing),
-                ...(filling.has(id) ? { stuck: true } : {}),
+                ...(filling === id ? { stuck: true } : {}),
               });
           if (!accept(result, unedited) || !current()) return;
         }

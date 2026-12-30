@@ -4,6 +4,7 @@ import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
+import { afterIdle } from "../../shared/after-idle";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import { isThreadTitleLine } from "./thread-title-line";
 import { useThreadTitlePresentation } from "./thread-title-preference";
@@ -209,17 +210,6 @@ const TIMELINE_PLACE = "timeline";
 // the opening position with estimated heights.
 const OPEN_BUFFER_PX = 200;
 const SCROLL_BUFFER_PX = 1600;
-/** Run `callback` once the main thread is idle: within 500ms, or after 50ms
- * without idle callbacks. Returns a cancel. */
-function afterIdle(callback: () => void) {
-  if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(callback, { timeout: 500 });
-    return () => cancelIdleCallback(id);
-  }
-  const id = setTimeout(callback, 50);
-  return () => clearTimeout(id);
-}
-
 /** Virtua starts with 40px per row, so a viewport of tall messages mounts
  * most of a page only to discard it after measuring. Seed the default with a
  * bounded sample of recent rows. Leave every row unmeasured so Virtua still

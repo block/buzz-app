@@ -107,7 +107,7 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await expectInOrder(title, ...parts, action, shared);
   };
 
-  for (const scale of [1, 2]) {
+  const setTextScale = async (scale) => {
     await page.evaluate((scale) => {
       localStorage.setItem("buzz-font-scale.v1", String(scale));
       window.dispatchEvent(
@@ -118,6 +118,10 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
       "--buzz-text-scale",
       String(scale),
     );
+  };
+
+  for (const scale of [1, 2]) {
+    await setTextScale(scale);
     await rest();
     await expect(shared).toBeVisible();
     await row.hover();
@@ -143,13 +147,42 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     generateSecretKey(),
   );
   await rest();
+  // At this text size the name and the mark need the whole row, so working is
+  // only spoken.
+  await expect(row.getByRole("img", { name: /working in Alpha$/ })).toHaveCount(
+    1,
+  );
+  await expectInOrder(title, shared);
+  await setTextScale(1);
+  await rest();
   await expect(badge).toBeVisible();
   await expect(shared).toBeVisible();
-  await expectInOrder(badge, shared);
+  await expectInOrder(title, badge, shared);
   await row.hover();
   await action.hover();
   await expect(badge).toBeVisible();
   await expectRevealed(badge);
+
+  // A private row's menu lines up with a shared row's. The spot after it is
+  // still the row: a click there opens the chat.
+  const menu = await action.boundingBox();
+  const mark = await shared.boundingBox();
+  const privateRow = page.locator(`[data-solo-destination-id="${other}"]`);
+  const privateOuter = page
+    .locator("[data-channel-sidebar-row]")
+    .filter({ has: privateRow });
+  await expect(privateOuter.locator("[data-solo-shared]")).toHaveCount(0);
+  await privateRow.hover();
+  const privateAction = privateOuter.locator("[data-solo-row-action]");
+  await expect(privateAction).toHaveCSS("opacity", "1");
+  const privateMenu = await privateAction.boundingBox();
+  expect(privateMenu.x).toBeCloseTo(menu.x, 1);
+  await expect(privateRow).not.toHaveAttribute("aria-current", "page");
+  await page.mouse.click(
+    mark.x + mark.width / 2,
+    privateMenu.y + privateMenu.height / 2,
+  );
+  await expect(privateRow).toHaveAttribute("aria-current", "page");
 });
 /** Each part has room and starts after the one before it ends. A title clipped
  * under the row's controls counts only as far as it is painted. */

@@ -4,6 +4,7 @@ import {
   AGENT_MODELS_TITLE,
   AGENT_MODELS_TYPE,
   agentModelsContent,
+  parseAgentModels,
 } from "../features/agents/agent-models";
 import {
   artifactD,
@@ -12,6 +13,8 @@ import {
   deliver,
   readHead,
 } from "../features/agents/agent-config-artifacts";
+import { isAbsolute } from "node:path";
+import { carried, edited } from "../features/agents/config-writes";
 import type { RelaySession } from "../features/relay/session";
 import type { AgentType } from "../features/agents/types";
 
@@ -37,8 +40,10 @@ export function hostModels(types: () => readonly Listed[]) {
 async function list(type: Listed | undefined, key: string) {
   if (!type?.hostModels) return undefined;
   try {
+    // Routes are this host's own, and a path (llama.cpp's model file) is
+    // machine-local: neither is a model the owner can pick elsewhere.
     const models = (await type.hostModels()).filter(
-      (model) => !model.id.startsWith("route:"),
+      (model) => !model.id.startsWith("route:") && !isAbsolute(model.id),
     );
     // A lookup that quietly found nothing never replaces an earlier list.
     if (!models.length) {
@@ -72,8 +77,14 @@ export async function publishModels(
     );
   const d = await artifactD(AGENT_MODELS_TYPE, channel);
   const head = await readHead(read, channel, d, signal);
-  if (head && (artifactOp(head) === "delete" || head.content === content))
-    return;
+  if (head && artifactOp(head) === "delete") return;
+  // Fields and tags a newer host wrote are kept, never dropped.
+  const merged = edited(head, JSON.parse(content));
+  if (head?.content === merged) return;
+  if (!parseAgentModels(merged))
+    return console.warn(
+      "The merged model list is too large or invalid to publish",
+    );
   const event = await writer.sign(
     artifactTemplate({
       channel,
@@ -81,7 +92,8 @@ export async function publishModels(
       d,
       op: head ? "update" : "create",
       title: AGENT_MODELS_TITLE,
-      content,
+      content: merged,
+      extra: carried(head),
       ...(head ? { prev: head.id } : {}),
     }),
     signal,

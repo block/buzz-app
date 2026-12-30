@@ -88,7 +88,8 @@ it("test_failed_or_oversized_lists_give_nothing_to_write", async () => {
 
 it("test_publish_creates_then_updates_with_prev_and_skips_unchanged", async () => {
   const signal = new AbortController().signal;
-  const content = async () => '{"version":1}';
+  const content = async () =>
+    '{"version":1,"agentType":"codex","models":[{"id":"a","label":"A"}]}';
   const empty = writer();
   await publishModels(async () => [], empty.writer, CHANNEL, content, signal);
   expect(empty.published[0]?.tags).toContainEqual(["op", "create"]);
@@ -110,7 +111,10 @@ it("test_publish_creates_then_updates_with_prev_and_skips_unchanged", async () =
   expect(changed.published[0]?.tags).toContainEqual(["prev", old.id]);
 
   for (const current of [
-    await head("update", '{"version":1}'),
+    await head(
+      "update",
+      '{"version":1,"agentType":"codex","models":[{"id":"a","label":"A"}]}',
+    ),
     await head("delete", ""),
   ]) {
     const same = writer();
@@ -135,4 +139,82 @@ it("test_publish_creates_then_updates_with_prev_and_skips_unchanged", async () =
   );
   expect(read).not.toHaveBeenCalled();
   expect(none.published).toEqual([]);
+});
+
+it("test_paths_are_left_out_but_org_model_ids_kept", async () => {
+  const models = hostModels(() => [
+    {
+      key: "goose",
+      hostModels: async () => [
+        { provider: "llama", id: "/models/qwen3.gguf", label: "Qwen" },
+        { provider: "openrouter", id: "openai/gpt-5", label: "GPT-5" },
+      ],
+    },
+  ]);
+  expect(JSON.parse((await models("goose")) ?? "").models).toEqual([
+    { id: "openai/gpt-5", label: "GPT-5", provider: "openrouter" },
+  ]);
+});
+
+it("test_an_update_keeps_a_newer_hosts_fields_and_tags", async () => {
+  const signal = new AbortController().signal;
+  const listed =
+    '{"version":1,"agentType":"codex","models":[{"id":"b","label":"B"}]}';
+  const newer = {
+    ...(await head(
+      "update",
+      '{"version":1,"agentType":"codex","models":[{"id":"a","label":"A"}],"future":true}',
+    )),
+  };
+  newer.tags.push(["future", "x"]);
+  const changed = writer();
+  await publishModels(
+    async () => [newer] as never,
+    changed.writer,
+    CHANNEL,
+    async () => listed,
+    signal,
+  );
+  const [event] = changed.published;
+  expect(JSON.parse(event?.content ?? "")).toMatchObject({
+    future: true,
+    models: [{ id: "b", label: "B" }],
+  });
+  expect(event?.tags).toContainEqual(["future", "x"]);
+
+  const current = { ...newer, content: event?.content ?? "" };
+  const same = writer();
+  await publishModels(
+    async () => [current] as never,
+    same.writer,
+    CHANNEL,
+    async () => listed,
+    signal,
+  );
+  expect(same.published).toEqual([]);
+});
+
+it("test_a_merged_list_over_the_limit_is_not_written", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const big = await head(
+    "update",
+    JSON.stringify({
+      version: 1,
+      agentType: "codex",
+      models: [],
+      future: "x".repeat(131_072),
+    }),
+  );
+  const none = writer();
+  await publishModels(
+    async () => [big] as never,
+    none.writer,
+    CHANNEL,
+    async () =>
+      '{"version":1,"agentType":"codex","models":[{"id":"a","label":"A"}]}',
+    new AbortController().signal,
+  );
+  expect(none.published).toEqual([]);
+  expect(warn).toHaveBeenCalled();
+  warn.mockRestore();
 });

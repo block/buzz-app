@@ -657,6 +657,7 @@ export class GooseSetup {
       const { fields } = (await goose.request(
         "_goose/unstable/providers/config/read",
         { providerId: id },
+        REQUEST_TIMEOUT_MS,
       )) as { fields: { key: string; isSet: boolean }[] };
       return new Set(
         fields.filter((field) => field.isSet).map((field) => field.key),

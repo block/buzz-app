@@ -6208,6 +6208,12 @@ export class AgentsService extends Service implements Agents {
       )
     )
       throw new Error(`Hosted agents cannot call ${call.name}`);
+    // Nothing tells Buzz when a per-agent answer changes, and a tool taken
+    // away and given back between two posts would look unchanged.
+    if (provider.namesFor && !signal)
+      throw new Error(
+        "A provider with per-agent tool names passes a signal that ends with the agent's grant",
+      );
     const key = JSON.stringify([agent.key, call.id]);
     const exact = JSON.stringify([
       call.turn,

@@ -1716,10 +1716,13 @@ runs the tool on this device and posts through the provider as the agent.
 - A provider whose agents differ in what they may call adds
   `namesFor({ pubkey, community })` to `remote.tools`. Buzz then checks each
   call against that agent's answer and never against `names`: an agent it
-  answers no names for calls none, and a running call posts nothing more
-  once the answer drops its tool. Answer at once from what the provider
+  answers no names for calls none. Answer at once from what the provider
   already holds, and answer nothing until it has confirmed the agent for the
   current sign-in. `community` is the value `publish` gets.
+- Such a provider must pass `callHostedTool` a signal, or the call is
+  refused, and aborts it when that agent loses the tool. Buzz is not told
+  when the answer changes: it reads it again only before each post, so a tool
+  taken away and given back would otherwise leave a running call alive.
 - A tool's plugin reads `ctx.agents.hostedToolNames?.(agentKey)` to learn
   whether a hosted agent can call its tool now, before it hands the agent
   work that needs the tool. It is empty unless the agent is hosted here, set

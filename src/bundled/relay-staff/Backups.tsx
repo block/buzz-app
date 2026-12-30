@@ -355,7 +355,6 @@ function Backup({
           <Details
             backup={b}
             listed={listed}
-            listedVerify={listedBackup.verify}
             onVerify={(verify, at) => setRead({ verify, listed: at })}
           />
         )}
@@ -368,13 +367,11 @@ function Backup({
 function Details({
   backup,
   listed,
-  listedVerify,
   onVerify,
 }: {
+  /** Shows the verify the row shows. */
   backup: BackupDto;
   listed: number;
-  /** The list's own verify, without Details' newer one. */
-  listedVerify: BackupDto["verify"];
   /** `at` is the list answer the read started after. */
   onVerify: (verify: BackupDto["verify"], at: number) => void;
 }) {
@@ -384,16 +381,11 @@ function Details({
     backup.id,
   ]);
   const started = useRef(listed);
-  const [answer, setAnswer] = useState<{
-    verify: BackupDto["verify"];
-    at: number;
-  } | null>(null);
   const verify = detail.state === "ok" ? detail.value.verify : null;
   const report = useRef(onVerify);
   report.current = onVerify;
   useEffect(() => {
     if (!verify) return;
-    setAnswer({ verify, at: started.current });
     report.current(verify, started.current);
   }, [verify]);
   // After the tagging effect above, so an old answer landing in the same
@@ -405,15 +397,11 @@ function Details({
     reload();
   }, [listed, reload]);
   useReloadOn(listed, rereadAfter);
-  // Findings from before the list's latest answer show only while the list
-  // still shows that same run.
-  // A detail answer not yet tagged started after the latest `started`.
-  const at = answer?.verify === verify ? answer.at : started.current;
+  // Findings show only for the run the row shows.
   const current =
     verify !== null &&
-    (at === listed ||
-      (verify.requestId === listedVerify.requestId &&
-        verify.state === listedVerify.state));
+    verify.requestId === backup.verify.requestId &&
+    verify.state === backup.verify.state;
   return (
     <div className="flex flex-col gap-4 py-3">
       <Loaded read={detail} onRetry={reload}>

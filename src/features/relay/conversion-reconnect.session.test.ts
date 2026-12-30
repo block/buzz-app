@@ -20,7 +20,8 @@ import { PublishRejected } from "./outbox";
 import { canConvertDirectMessage } from "../direct-messages/ConvertDirectMessage";
 
 const viewer = keypair(),
-  relay = keypair();
+  relay = keypair(),
+  authority = keypair();
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
@@ -162,6 +163,13 @@ it("alerts on a message by channel rules once the conversation's change has arri
 it.each([
   ["this conversion succeeds", "success"],
   ["a retry finds the viewer's conversion under the same name", "same"],
+  // The roster is signed by a membership authority, not by the relay.
+  ["this conversion succeeds under a membership authority", "success", true],
+  [
+    "a retry finds the viewer's conversion under a membership authority",
+    "same",
+    true,
+  ],
   [
     "a retry finds a channel of that name, its conversions unreadable",
     "unread",
@@ -171,7 +179,7 @@ it.each([
   ["its notice arrives", "notice"],
 ] as const)(
   "lists the conversation as a channel with its roles, and offers no conversion, when %s",
-  async (_case, path) => {
+  async (_case, path, authorized: boolean = false) => {
     const id = "11111111-1111-4111-8111-111111111111";
     const peer = keypair();
     const members = [viewer.pubkey, peer.pubkey, keypair().pubkey];
@@ -186,6 +194,7 @@ it.each([
         metadata(relay, id, type === "dm" ? "Group DM" : "launch", at, [
           ["t", type],
           ["private"],
+          ...(authorized ? [["membership_authority", authority.pubkey]] : []),
         ]),
         signed(relay, {
           kind: 39001,
@@ -193,12 +202,19 @@ it.each([
           created_at: at,
           tags: [["d", id], ...(owner ? [["p", owner, "owner"]] : [])],
         }),
-        signed(relay, {
+        signed(authorized ? authority : relay, {
           kind: 39002,
           content: "",
           created_at: at,
           tags: [
             ["d", id],
+            ...(authorized
+              ? [
+                  ["t", type],
+                  ["P", authority.pubkey],
+                  ["valid_until", "4000000000"],
+                ]
+              : []),
             ...members.map((member) => [
               "p",
               member,
@@ -248,6 +264,7 @@ it.each([
         },
       },
       directMessageConversion: true,
+      ...(authorized ? { membershipAuthority: true } : {}),
       subscribe(callbacks) {
         live = callbacks;
         return { update() {}, retry() {}, dispose() {} };
@@ -258,6 +275,12 @@ it.each([
     live.receive(records());
     const listed = () =>
       owner.session.channels.list().channels.find((item) => item.id === id);
+    // Every role the list ever showed for it as a channel.
+    const roles = new Set<string | undefined>();
+    owner.session.channels.subscribeList(() => {
+      const channel = listed();
+      if (channel?.channelType === "stream") roles.add(channel.viewerRole);
+    });
     const offered = () => {
       const channel = listed();
       return !!channel && canConvertDirectMessage(owner.session, channel);
@@ -295,6 +318,8 @@ it.each([
     }
     await vi.waitFor(() => expect(listed()?.channelType).toBe("stream"));
     expect(listed()?.viewerRole).toBe(own ? "owner" : "member");
+    // Never listed as a channel without its roles.
+    expect([...roles]).toEqual([own ? "owner" : "member"]);
     expect(offered()).toBe(false);
   },
 );

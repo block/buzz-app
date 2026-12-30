@@ -61,13 +61,12 @@ function setup(
   {
     refuse = false,
     messages = true,
-    signedBy,
+    authorized = false,
   }: {
     refuse?: boolean | string;
     messages?: boolean;
-    /** The roster is signed by a membership authority, which the relay
-     * advertises ("held") or the session only names ("named"). */
-    signedBy?: "held" | "named";
+    /** The roster is signed by a membership authority. */
+    authorized?: boolean;
   } = {},
 ) {
   let type = "dm";
@@ -83,11 +82,10 @@ function setup(
   const record = (kind: number, tags: string[][]) =>
     finalizeEvent(
       { kind, tags: [["d", id], ...tags], content: "", created_at: 100 },
-      kind === 39002 && signedBy ? authorityKey : relayKey,
+      kind === 39002 && authorized ? authorityKey : relayKey,
     );
-  // What discovery was handed, one entry per call, and whether it can still
-  // say which roster counts.
-  const discovery: RelayEvent[][] = [];
+  // The roster discovery holds, and whether it can still say it counts.
+  let held: RelayEvent | undefined;
   let settled = true;
   const read = vi.fn(
     async (
@@ -110,7 +108,7 @@ function setup(
           39002,
           // An authority's roster carries each member's role.
           [viewer, ...others].map((member) =>
-            signedBy && type !== "dm" && member === viewer
+            authorized && type !== "dm" && member === viewer
               ? ["p", member, "", "owner"]
               : ["p", member],
           ),
@@ -150,19 +148,16 @@ function setup(
     relayAuthor,
     directMessageConversion: supported,
     canAccess: () => true,
-    acceptDiscovery: (events) => discovery.push([...events]),
-    ...(signedBy ? { rosterAuthors: async () => [authority] } : {}),
-    ...(signedBy === "held"
+    acceptDiscovery: (events) => {
+      held = events.find((event) => event.kind === 39002) ?? held;
+    },
+    ...(authorized
       ? {
+          rosterAuthors: async () => [authority],
           held: () => ({
             status: settled ? ("settled" as const) : ("transition" as const),
             authors: [authority],
-            roster: settled
-              ? discovery
-                  .flat()
-                  .filter((event) => event.kind === 39002)
-                  .at(-1)
-              : undefined,
+            roster: settled ? held : undefined,
           }),
         }
       : {}),
@@ -193,13 +188,8 @@ function setup(
     stored,
     details: details.capability,
     list: changed,
-    discovery,
     unsettle: () => {
       settled = false;
-    },
-    convertedElsewhere: () => {
-      type = "stream";
-      name = "theirs";
     },
   };
 }
@@ -489,44 +479,9 @@ it("checks, without converting twice, when the answer to a conversion was lost",
   expect(converted).toHaveBeenCalledOnce();
 });
 
-it.each(["held", "named"] as const)(
-  "converts and recognises a conversion under a membership authority's roster (%s)",
-  async (signedBy) => {
-    const { details, discovery, convertedElsewhere } = setup(true, false, {
-      signedBy,
-    });
-    // A channel is never listed without its roles: every call that lists it
-    // carries its details, its admin list and the authority's roster.
-    const listings = () =>
-      discovery
-        .filter((events) =>
-          events.some(
-            (event) =>
-              event.kind === 39000 &&
-              event.tags.some(([tag, value]) => tag === "t" && value !== "dm"),
-          ),
-        )
-        .map((events) => events.map((event) => [event.kind, event.pubkey]));
-    const whole = [
-      [39000, relayAuthor],
-      [39002, authority],
-      [39001, relayAuthor],
-    ];
-    await details.convertDirectMessage?.(id, "launch");
-    expect(listings()).toEqual([expect.arrayContaining(whole)]);
-    discovery.length = 0;
-    convertedElsewhere();
-    await details.listConverted?.(id);
-    expect(listings()).toEqual([expect.arrayContaining(whole)]);
-    await expect(
-      details.convertDirectMessage?.(id, "launch"),
-    ).rejects.toBeInstanceOf(AlreadyConverted);
-  },
-);
-
 it("reports a conversion as unconfirmed, not done or refused, while membership is changing", async () => {
   const { details, publish, unsettle } = setup(true, false, {
-    signedBy: "held",
+    authorized: true,
   });
   publish.mockImplementationOnce(async () => unsettle());
   const attempt = details.convertDirectMessage?.(id, "launch");

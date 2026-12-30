@@ -2,7 +2,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useReading } from "./use-reading";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import type { ReadStateSigning } from "../relay/read-state-host";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
 import {
@@ -14,7 +14,15 @@ import {
   totals,
 } from "../relay/activity-relay-fixture";
 import { createRelaySession } from "../relay/session";
-import { keypair, message, metadata, roster } from "../relay/testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  threadWindowBounds,
+  type ThreadRelay,
+} from "../relay/testing";
 import {
   decodeReadState,
   signReadState,
@@ -32,13 +40,43 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** What a restart keeps: the identities and what this device saved. */
+const device = () => ({
+  viewer: keypair(),
+  relay: keypair(),
+  alice: keypair(),
+  journal: undefined as ReadJournal | undefined,
+  activity: memoryStorage(
+    {
+      v: 2,
+      marker: "100.5",
+      rows: [conversationRow("room", { unread: true })],
+      totals: totals({ channel: 1 }),
+    },
+    { v: 1, carried: true, mutesMoved: true },
+  ),
+});
+
 /** A real unread session with one channel, and a focused 500px list. */
 async function setup(
   build: (
     post: (content: string, at: number, tags?: string[][]) => RelayEvent,
     viewer: string,
   ) => RelayEvent[],
-  { dm = false, activity = false } = {},
+  {
+    dm = false,
+    activity = false,
+    saved = device(),
+    query = async () => [],
+  }: {
+    dm?: boolean;
+    activity?: boolean;
+    saved?: ReturnType<typeof device>;
+    query?: (
+      filters: readonly ReadFilter[],
+      by: ThreadRelay,
+    ) => Promise<RelayEvent[]>;
+  } = {},
 ) {
   // A relay that serves `/buzz/v1`, in a build that takes unread from it.
   if (activity) vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "on");
@@ -57,17 +95,17 @@ async function setup(
     }
     return request(path, body, signal);
   };
-  const viewer = keypair(),
-    relay = keypair(),
-    alice = keypair();
-  let journal: ReadJournal | undefined;
+  const { viewer, relay, alice } = saved;
+  const scope = "wss://relay.example";
   let failing = false;
   let receive: (events: readonly RelayEvent[]) => void = () => {};
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
-      query: async () => [],
+      scope,
+      query: (filters) =>
+        query(filters, { relay, scope, viewer: viewer.pubkey }),
       media: () => undefined,
       ...(activity && { activityApi: scripted.host }),
       readState: {
@@ -86,22 +124,14 @@ async function setup(
       readStateFloor: () => 0,
       ...(activity && {
         activityMode: "on" as const,
-        activityStorage: memoryStorage(
-          {
-            v: 2,
-            marker: "100.5",
-            rows: [conversationRow("room", { unread: true })],
-            totals: totals({ channel: 1 }),
-          },
-          { v: 1, carried: true, mutesMoved: true },
-        ),
+        activityStorage: saved.activity,
       }),
       readStateStorage: {
-        capture: async () => structuredClone(journal),
+        capture: async () => structuredClone(saved.journal),
         async update(change) {
           if (failing) throw new Error("Storage unavailable");
-          journal = readJournal(change(journal), viewer.pubkey);
-          return journal;
+          saved.journal = readJournal(change(saved.journal), viewer.pubkey);
+          return saved.journal;
         },
         close() {},
       },
@@ -741,5 +771,95 @@ it.each([
     await pause(-300);
     await pause(-200);
     expect(h.session.unread.snapshot(channel).manual).not.toBe("none");
+  },
+);
+
+it.each([
+  { title: "a plain reply", activity: true },
+  { title: "a mention", mention: true, activity: true },
+  { title: "a mention without relay unread", mention: true },
+  { title: "a mention whose root had loaded", mention: true, loaded: true },
+  { title: "an unconfirmed root's reply", activity: true, confirmed: false },
+])(
+  "under a deleted root, reading $title reads its thread only once confirmed, and a restart keeps it",
+  async ({
+    mention = false,
+    activity = false,
+    loaded = false,
+    confirmed = true,
+  }) => {
+    const saved = device();
+    const root = message(saved.alice, "room", "deleted", 11);
+    const reply = message(saved.alice, "room", "reply", 12, [
+      ["e", root.id, "", "reply"],
+      ...(mention ? [["p", saved.viewer.pubkey]] : []),
+    ]);
+    const deletion = signed(saved.alice, {
+      kind: 5,
+      created_at: 13,
+      content: "",
+      tags: [["e", root.id]],
+    });
+    saved.activity.value = {
+      v: 2,
+      marker: "100.5",
+      rows: [
+        conversationRow("room", { unread: false }),
+        threadRow(root.id, "room", { preview: reply.id }),
+      ],
+      totals: totals({ thread: 1 }),
+    };
+    const start = (events: RelayEvent[]) =>
+      setup(() => events, {
+        activity,
+        saved,
+        query: async ([filter], by) =>
+          filter?.thread_window
+            ? [
+                reply,
+                ...(confirmed ? [deletion] : []),
+                await threadWindowBounds(by, filter),
+              ]
+            : [],
+      });
+    const thread = {
+      kind: "thread",
+      channelId: "room",
+      rootId: root.id,
+    } as const;
+    let h = await start(loaded ? [root, reply, deletion] : [reply]);
+    const count = () => h.session.unread.snapshot(thread).row?.observedCount;
+    if (activity) {
+      expect(count()).toBe(1);
+      for (let i = 0; i < 2; i++)
+        h.relay.write(
+          applied(1, [
+            threadRow(root.id, "room", { unread: false, preview: reply.id }),
+          ]),
+        );
+    } else expect(h.unread(reply)).toBe(true);
+    const view = h.session.thread("room", root.id, { deletedRoot: true });
+    await view.refresh();
+    h.show([[reply, 40, 80]], true);
+    h.read(reply, { rootId: root.id });
+    await h.dwell();
+    if (!confirmed) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sent()).toEqual([]);
+      expect(count()).toBe(1);
+      return;
+    }
+    await vi.waitFor(() => expect(h.unread(reply)).toBe(false));
+    if (activity) {
+      await vi.waitFor(() => expect(h.sent()).toContain("mark_through"));
+      expect(count()).toBe(0);
+    } else expect(h.session.unread.snapshot(thread).observedCount).toBe(0);
+    view.dispose();
+
+    cleanup();
+    stops.pop()?.();
+    h = await start([reply]);
+    expect(h.unread(reply)).toBe(false);
+    if (activity) expect(count()).toBe(0);
   },
 );

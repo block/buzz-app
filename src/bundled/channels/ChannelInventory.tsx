@@ -359,12 +359,16 @@ function StubRowShell({
   ref,
   channelId,
   ordinary,
+  unread,
+  muted,
   hidden,
   onSelect,
 }: {
   ref?: Ref<HTMLDivElement> | undefined;
   channelId: string;
   ordinary: boolean;
+  unread: boolean;
+  muted: boolean;
   hidden: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -383,9 +387,20 @@ function StubRowShell({
         <button
           type="button"
           data-channel-id={channelId}
+          data-channel-indicators=""
           tabIndex={-1}
           onClick={() => onSelect(channelId)}
-        />
+        >
+          {/* The full row's unread marker, so a collapsed heading still
+              counts rows past the card's window. The button holds nothing
+              else, so its changes never re-measure the scroll position. */}
+          {unread && (
+            <span
+              data-channel-unread=""
+              data-channel-muted={muted || undefined}
+            />
+          )}
+        </button>
       )}
     </div>
   );
@@ -409,7 +424,7 @@ const ContributedStubRow = memo(function ContributedStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   const row = useContributedSidebarRow(session, channel, sectionKey, false);
   const hidden =
     evaluateSidebarRowRender(row, rowContributions, STUB_RENDER_SENTINEL) ===
@@ -422,6 +437,8 @@ const ContributedStubRow = memo(function ContributedStubRow({
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={hidden}
       onSelect={onSelect}
     />
@@ -440,12 +457,14 @@ const PlainStubRow = memo(function PlainStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   return (
     <StubRowShell
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={false}
       onSelect={onSelect}
     />

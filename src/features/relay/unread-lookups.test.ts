@@ -111,7 +111,8 @@ async function setup(initial?: ReadJournal) {
     reader.read.mock.calls.filter(
       ([[filter]]) => filter?.ids || filter?.authors,
     ).length;
-  return { owner, store, asked, reader, lookups };
+  const frontiers = () => journal?.state.frontiers;
+  return { owner, store, asked, reader, lookups, frontiers };
 }
 
 it("a lookup batch larger than the witness bound keeps every membership deletable", async () => {
@@ -403,7 +404,7 @@ it("replies keep their thread and its read state after the root leaves the windo
     ]),
   );
   // The viewer read the thread through its second reply.
-  const { owner, lookups } = await setup({
+  const { owner, lookups, frontiers } = await setup({
     ...newReadJournal(),
     state: { frontiers: { [`thread:${root.id}`]: 21 }, overrides: {} },
   });
@@ -457,6 +458,11 @@ it("replies keep their thread and its read state after the root leaves the windo
     rootId: root.id,
   };
   expect(owner.capability.snapshot(target).observedCount).not.toBeNull();
+  // The thread's mark still reads them: showing one again saves no other.
+  const reading = owner.capability.reading("c0", root.id);
+  expect(await reading.observe([late.id])).toEqual([late.id]);
+  reading.dispose();
+  expect(frontiers()).toEqual({ [`thread:${root.id}`]: 21 });
   // Deleted replies prove nothing either.
   owner.accept(replies.map((r, i) => event(peer, 5, 40 + i, [["e", r.id]])));
   expect(owner.capability.snapshot(target)).toMatchObject({

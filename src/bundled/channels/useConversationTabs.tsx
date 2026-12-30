@@ -31,6 +31,7 @@ import { PanelMediaCard } from "./PanelMediaCard";
 import { PanelSubviewHost } from "../../features/panels/PanelSubview";
 import { PanelView } from "../../features/panels/PanelView";
 import panelStyles from "../../features/panels/Panels.module.css";
+import type { ThreadHandover } from "../../features/messages/ThreadPanel";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
 import {
   ConfirmedChannel,
@@ -213,6 +214,7 @@ export function useConversationTabs({
   visits = true,
   navigation,
   routed,
+  moved,
   onCloseThread,
   moveThreadInline,
   onRetryNavigation,
@@ -280,6 +282,8 @@ export function useConversationTabs({
   routed?:
     | { channelId: string; messageId: string; navigation: PageNavigation }
     | undefined;
+  /** The thread last moved here, handed only to the tab it opened. */
+  moved?: { tabId: string; thread: ThreadHandover } | undefined;
   onCloseThread?(
     tab: Extract<Tab, { kind: "thread" }>,
     active: boolean,
@@ -1447,6 +1451,7 @@ export function useConversationTabs({
               scope={scope}
               extensions={extensions}
               navigation={route}
+              continues={moved?.tabId === tab.id ? moved.thread : undefined}
               onRetryNavigation={onRetryNavigation}
               onResolvedRoot={(rootId) =>
                 tabState.resolveThreadRoot(tab.id, rootId)

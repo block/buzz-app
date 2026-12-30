@@ -564,6 +564,44 @@ test("closing the selected thread returns to its surviving neighbour and Back le
   await expect(tabs).toHaveCount(1);
 });
 
+test("closing a main-pane thread keeps the side pane opened beside it", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-thread-placement.v1", "main"),
+  );
+  const { roots, address } = await start(page, app);
+  const channelVisit = (await address()).entry.id;
+  const main = page.locator("[data-main-workspace]");
+  const thread = main.locator('[role="tab"][data-tab-value^="thread:"]');
+  await activate(
+    page
+      .locator(
+        `[data-channel-timeline="alpha"] [data-message-id="${roots[0].id}"]`,
+      )
+      .getByRole("button", { name: /^View thread:/ }),
+  );
+  await expect(thread).toHaveCount(1);
+  await openChannelDetails(page);
+  const settings = page.getByRole("tab", {
+    name: "Channel settings",
+    exact: true,
+  });
+  await expect(settings).toBeVisible();
+  await thread
+    .locator("xpath=..")
+    .getByRole("button", { name: /^Close / })
+    .click();
+  // The history return lands after the close, on a visit left with no side pane.
+  await expect.poll(async () => (await address()).entry.id).toBe(channelVisit);
+  await expect(
+    main.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+  ).toBeVisible();
+  await expect(settings).toHaveAttribute("aria-selected", "true");
+  await expect(settings).toBeVisible();
+});
+
 async function openGitHub(page, app) {
   await page.route(
     "https://api.github.com/repos/sample/project/pulls/*",

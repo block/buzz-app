@@ -39,7 +39,7 @@ import type { ThreadView } from "../relay/threads";
 import { openingFrame } from "../relay/media";
 import { compareMessages } from "../relay/message-order";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
-import { rowProfileIds } from "../relay/membership";
+import { rowsProfileIds } from "../relay/membership";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import {
@@ -1050,7 +1050,9 @@ const MediaThreadReplies = memo(function MediaThreadReplies({
     waitForOwner,
     mountedTick,
   ]);
-  const authors = [...new Set(replies.flatMap(rowProfileIds))].sort().join(":");
+  const authors = rowsProfileIds(replies, session.profiles.limit?.())
+    .sort()
+    .join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;

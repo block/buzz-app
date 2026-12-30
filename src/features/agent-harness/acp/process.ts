@@ -1,4 +1,5 @@
 import { writeJSON } from "../../agent-protection/json-stream";
+import { abortable } from "../../../shared/abortable";
 // One ACP harness process, driven over line-delimited JSON-RPC. Each
 // conversation is one ACP session in it. Each session gets its own loopback
 // HTTP MCP server for its agent's Buzz tools, which the app serves and
@@ -65,6 +66,40 @@ export const PROTECTED_ENV: Readonly<Record<string, null>> = {
 /** Exit codes for a program that cannot be found or run, as a launcher
  * script's shell or `env` reports them. */
 const MISSING_CODES = new Set([126, 127]);
+
+/** A way a harness offers to sign its user in. Without a `type`, or with
+ * "agent", the harness does it all itself; other types need input. */
+export type AuthMethod = Readonly<{
+  id: string;
+  name: string;
+  description?: string;
+  type?: string;
+}>;
+
+/** The well-formed sign-in methods in an `initialize` reply, each id once. */
+export function authMethodsOf(raw: unknown): AuthMethod[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const methods: AuthMethod[] = [];
+  for (const m of raw) {
+    if (typeof m !== "object" || m === null) continue;
+    const { id, name, description, type } = m as Record<string, unknown>;
+    if (typeof id !== "string" || !id || typeof name !== "string" || !name)
+      continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    methods.push({
+      id,
+      name,
+      ...(typeof description === "string" && { description }),
+      // A type that isn't text is unknown, never "agent".
+      ...(type !== undefined && {
+        type: typeof type === "string" ? type : "unknown",
+      }),
+    });
+  }
+  return methods;
+}
 
 type Wire = {
   jsonrpc?: string;
@@ -143,6 +178,8 @@ export class AcpProcess {
   private alive = true;
   private code: number | null | undefined;
   private capabilities: Readonly<Record<string, unknown>> = {};
+  /** The ways the harness offered to sign its user in, from `initialize`. */
+  authMethods: readonly AuthMethod[] = [];
   /** Whether what the harness says of this session is its past: it replays
    * one it loads before it answers. */
   replays(sessionId: string) {
@@ -272,9 +309,11 @@ export class AcpProcess {
         agentCapabilities?: Record<string, unknown> & {
           mcpCapabilities?: { http?: boolean };
         };
+        authMethods?: unknown;
       };
       signal?.throwIfAborted();
       acp.capabilities = init.agentCapabilities ?? {};
+      acp.authMethods = authMethodsOf(init.authMethods);
       if (init.agentCapabilities?.mcpCapabilities?.http !== true)
         throw new Error(
           `This ${hooks.label} cannot reach Buzz tools (no HTTP MCP support)`,
@@ -682,6 +721,38 @@ export class AcpProcess {
         timer = setTimeout(resolve, timeout);
       }),
     ]).finally(() => clearTimeout(timer));
+  }
+
+  /** Signs the user in with `methodId`, which can wait as long as they take.
+   * Once `signal` aborts it asks the harness to cancel the request, gives
+   * that a moment to be delivered and answered, and rejects with the
+   * signal's reason, whatever the harness answers. */
+  async authenticate(methodId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const answer = this.request("authenticate", { methodId });
+    answer.catch(() => undefined);
+    // `request` numbers its call before it returns.
+    const requestId = this.requests;
+    try {
+      await abortable(answer, signal);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([
+          this.write({
+            jsonrpc: "2.0",
+            method: "$/cancel_request",
+            params: { requestId },
+          }),
+          answer,
+        ]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      throw signal.reason;
+    }
   }
 
   /** Sends a request and resolves with its result. When the harness does not

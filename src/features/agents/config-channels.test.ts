@@ -384,10 +384,20 @@ describe("config channel membership and lifecycle", () => {
       };
       return { published, publish };
     };
+    /** Runs `work` to its end, firing each timer it sets only once its real
+     * work so far has run: a slow signature check can't leave a recheck
+     * waiting on a clock that stopped, or fire the recheck limit early. */
     async function settle<T>(work: Promise<T>) {
-      for (let ms = 0; ms < 15_000; ms += 100)
-        await vi.advanceTimersByTimeAsync(100);
-      return work;
+      let done = false;
+      const end = () => {
+        done = true;
+      };
+      work.then(end, end);
+      for (;;) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (done) return work;
+        await vi.advanceTimersToNextTimerAsync();
+      }
     }
     beforeEach(() =>
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),

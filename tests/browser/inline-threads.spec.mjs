@@ -1,6 +1,8 @@
 import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import { openPage } from "./navigation.mjs";
+import { populateThread, THREAD_CHANNEL } from "./perf/thread-corpus.mjs";
 import { markAllRead } from "./reading.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
@@ -605,9 +607,12 @@ test.describe("Inline", () => {
     const row = replies.find(({ id }) => id === place);
     expect(row).toBeDefined();
     const before = await top(sheet(page), row);
-    const windows = () =>
-      app.report.queries.filter(({ filter }) => filter.thread_window).length;
-    const asked = windows();
+    // The loaded thread moves as it is: nothing reads it again.
+    const asks = () =>
+      app.report.queries.filter(({ filter }) =>
+        [...(filter.ids ?? []), ...(filter["#e"] ?? [])].includes(root.id),
+      ).length;
+    const asked = asks();
     await sheet(page)
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
@@ -615,13 +620,94 @@ test.describe("Inline", () => {
     await expect
       .poll(async () => Math.abs((await top(side(page), row)) - before))
       .toBeLessThan(2);
-    expect(windows()).toBe(asked);
     await side(page)
       .locator("[data-message-scroller]")
       .evaluate((pane) => {
         pane.scrollTop = 0;
       });
     await expect(line(side(page))).toBeInViewport();
+    expect(asks()).toBe(asked);
+  });
+
+  test.describe("a long unread thread", () => {
+    test.use({
+      inboxThreadWindow: true,
+      channelIds: ["alpha", THREAD_CHANNEL],
+      historyCounts: { alpha: 20, [THREAD_CHANNEL]: 0 },
+    });
+
+    test("moved while its older replies fail to load gets its New messages line once they load", async ({
+      page,
+      app,
+    }) => {
+      const root = populateThread(app, { replies: 80 });
+      const first = app.inboxWindow.replies[0];
+      let outage = true;
+      let refused = 0;
+      await page.route("**/query", async (route) => {
+        const older = route
+          .request()
+          .postDataJSON()
+          .some((filter) => filter.thread_window && filter.until !== undefined);
+        if (!outage || !older) return route.fallback();
+        refused++;
+        app.report.relayFailures ??= [];
+        app.report.relayFailures.push(route.request().url());
+        // An edge page, as a dropped VPN serves: an outage, not a denial.
+        await route.fulfill({
+          status: 403,
+          contentType: "text/html",
+          body: "<html><body>Forbidden</body></html>",
+        });
+      });
+      await page.clock.install();
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+      await page.locator(`button[data-channel-id="${THREAD_CHANNEL}"]`).click();
+      const row = page.locator(
+        `[data-channel-timeline] [data-message-id="${root.id}"]`,
+      );
+      await hoverMessage(row);
+      await page
+        .locator('[role="group"][aria-label="Message actions"]:popover-open')
+        .getByRole("button", { name: "Reply", exact: true })
+        .click();
+      await expect.poll(() => refused).toBeGreaterThan(0);
+      await expect(
+        sheet(page).locator("[data-message-scroller]"),
+      ).not.toHaveAttribute("data-positioning");
+      await sheet(page)
+        .getByRole("button", { name: "Move to side panel", exact: true })
+        .click();
+      await expect(sheet(page)).toHaveCount(0);
+      await expect(
+        side(page).locator(
+          `[data-message-id="${app.inboxWindow.replies.at(-1).id}"]`,
+        ),
+      ).toBeInViewport();
+      // Longer than reading the replies on screen takes: the ones that failed
+      // to load must not be read with them, or the line has nothing to mark.
+      await page.clock.runFor(3000);
+
+      outage = false;
+      app.relay.disconnect("primary");
+      await page.clock.runFor(30_000);
+      const line = side(page).locator("[data-new-messages-boundary]");
+      await expect(line).toBeInViewport();
+      expect(
+        await line.evaluate(
+          (element, id) =>
+            !!(
+              element.compareDocumentPosition(
+                element
+                  .closest("[data-message-scroller]")
+                  .querySelector(`[data-message-id="${id}"]`),
+              ) & Node.DOCUMENT_POSITION_FOLLOWING
+            ),
+          first.id,
+        ),
+      ).toBe(true);
+    });
   });
 
   test("Move inline hands a thread tab and its draft back to the sheet", async ({

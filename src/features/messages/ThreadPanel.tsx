@@ -373,8 +373,9 @@ type CaptureReading = () => Omit<ThreadReading, "routed"> | undefined;
 export type ThreadHandover = Readonly<{
   messageId: string;
   reading: ThreadReading | undefined;
-  /** Takes ownership of the view, once. Unclaimed, it closes with its panel. */
-  claim(): ThreadView | undefined;
+  /** Takes ownership of the view, once, for its own conversation. Unclaimed,
+   * it closes with its panel. */
+  claim(session: RelaySession, channelId: string): ThreadView | undefined;
 }>;
 /** Reader lifetime follows the open thread; navigation owns only a reveal request. */
 /** The reply an opening asked to reveal in its branch. */
@@ -449,6 +450,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     // Settles with its selection, so a retarget's line is decided for it.
     unreadRequest: ThreadPanelProps["unreadRequest"];
     reading?: ThreadReading | undefined;
+    /** Moved here, and the route of that move has yet to arrive. */
+    awaitsRoute?: boolean | undefined;
     revision: number;
   };
   const current = useRef<Opening | undefined>(undefined);
@@ -540,7 +543,9 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setError(message);
     };
     async function select() {
-      const moved = current.current ? undefined : continues?.claim();
+      const moved = current.current
+        ? undefined
+        : continues?.claim(session, channelId);
       if (continues && moved)
         current.current = {
           view: moved,
@@ -550,6 +555,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           revealRequest,
           unreadRequest,
           reading: continues.reading,
+          awaitsRoute: continues.reading?.routed,
           revision: 0,
         };
       const prior = current.current;
@@ -561,12 +567,19 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         prior &&
         // The same route re-renders here when its view resolves the root;
         // that is still the shown selection, not a new one to retarget.
-        (!navigation || navigation === prior.navigation) &&
+        // So is the route of the move that brought the thread here.
+        (!navigation || navigation === prior.navigation || prior.awaitsRoute) &&
         prior.messageId === messageId &&
         prior.revealRequest === revealRequest &&
         !retrying.current
       ) {
-        const next = { ...prior, navigation, revealSelected, unreadRequest };
+        const next = {
+          ...prior,
+          navigation,
+          revealSelected,
+          unreadRequest,
+          awaitsRoute: prior.awaitsRoute && !navigation,
+        };
         current.current = next;
         show(next);
         return;
@@ -804,17 +817,18 @@ function OwnedThreadPanel({
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
       });
+      // Released once taken, so a finished move keeps nothing of the view.
+      let held: ThreadView | undefined = owned;
+      const release = () => {
+        const view = held;
+        held = undefined;
+        return view;
+      };
       const cancel = () => {
-        owned.dispose();
+        release()?.dispose();
         setView(undefined);
       };
       let moving = false;
-      let claimed = false;
-      const claim = () => {
-        if (claimed) return;
-        claimed = true;
-        return owned;
-      };
       if (handover)
         handover.current = (routed) => {
           moving = true;
@@ -822,7 +836,10 @@ function OwnedThreadPanel({
           return {
             messageId,
             reading: reading && { ...reading, routed },
-            claim,
+            claim: (toSession, toChannelId) =>
+              toSession === session && toChannelId === channelId
+                ? release()
+                : undefined,
           };
         };
       setError(undefined);
@@ -836,8 +853,8 @@ function OwnedThreadPanel({
         navigation?.signal.removeEventListener("abort", cancel);
         if (handover) handover.current = undefined;
         // The thread's next host mounts after this cleanup, in the same task.
-        if (moving) setTimeout(() => claim()?.dispose());
-        else claim()?.dispose();
+        if (moving) setTimeout(() => release()?.dispose());
+        else release()?.dispose();
       };
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
@@ -2968,7 +2985,8 @@ function ThreadMessages({
       (navigation && !rootTarget && revealed.current !== navigation.signal)
     )
       return;
-    if (snapshot.status === "ready") {
+    // A selected target can be ready while an older read still waits on recovery.
+    if (snapshot.status === "ready" && !snapshot.recovering) {
       readingSettled.current = true;
       readingPositioned(scroller.current);
     }

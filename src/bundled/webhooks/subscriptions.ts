@@ -145,7 +145,10 @@ export async function ensureSubscription(
   channel: string,
   agent: string,
   filter: string,
-  { adding = false } = {},
+  {
+    adding = false,
+    expectedId,
+  }: { adding?: boolean; expectedId?: string | undefined } = {},
 ) {
   const outbox = writer(session);
   const d = await subscriptionId(channel, agent);
@@ -155,6 +158,10 @@ export async function ensureSubscription(
   if (!adding && (!current || current.deleted))
     throw new Error(
       "This subscription was removed. Subscribe the integration again.",
+    );
+  if (expectedId && current?.id !== expectedId)
+    throw new Error(
+      "This integration changed while you were editing. Reopen it to review the latest filters.",
     );
   const op = !current ? "create" : current.deleted ? "restore" : "update";
   await outbox.ready();

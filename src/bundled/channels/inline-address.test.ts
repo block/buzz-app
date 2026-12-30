@@ -3,6 +3,7 @@ import {
   type OpenTarget,
   parseOpenTarget,
 } from "../../features/navigation/targets";
+import type { RegisteredPanel } from "../../features/panels/service";
 import {
   type ConversationTarget,
   canonicalInline,
@@ -11,6 +12,7 @@ import {
   layerDismissal,
   layerVisit,
   linkedInline,
+  panelVisit,
   routedInline,
 } from "./inline-address";
 
@@ -105,6 +107,18 @@ describe("inline address", () => {
     // The side pane keeps its own selection: the fallback names no tab.
     expect(parseOpenTarget(closed?.fallback)).toEqual(conversation);
     expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
+  });
+
+  it("keeps the inline thread in a transcript's visit until either closes", () => {
+    const visit = panelVisit(inline, {
+      channelId: "alpha",
+      target: "buzz:transcript",
+      panel: { key: "buzz.profiles/transcript" } as RegisteredPanel,
+    });
+    expect(visit).toEqual({ ...inline, detail: { target: "buzz:transcript" } });
+    expect(inlineDismissal(visit, root)?.fallback).toEqual(conversation);
+    const layer = { channelId: "alpha", rootId: root, target: "nostr:someone" };
+    expect(layerVisit(visit, layer)).toEqual(layerVisit(inline, layer));
   });
 
   it("renames a reply's inline visits to its root, and only when they differ", () => {

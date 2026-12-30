@@ -11,6 +11,7 @@ import { useProfileGeneration } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { avatarMedia } from "../../shared/avatar-source";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { message } from "./fields";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
 
 type Session = RelaySession;
@@ -68,14 +69,25 @@ export async function readIntegrationSources(
   return found;
 }
 
+/** The latest profile of every integration sender, and of `named` agents even
+ * when their profile lost the tag. */
 export async function latestIntegrationSources(
   session: Pick<Session, "readRemote">,
+  named: readonly string[] = [],
 ) {
+  const events = (
+    await Promise.all([
+      readIntegrationSources(session),
+      named.length
+        ? session.readRemote([{ kinds: [0], authors: [...named], limit: 200 }])
+        : [],
+    ])
+  ).flat();
   const latest = new Map<
     string,
     Awaited<ReturnType<typeof readIntegrationSources>>[number]
   >();
-  for (const event of await readIntegrationSources(session))
+  for (const event of events)
     if ((latest.get(event.pubkey)?.created_at ?? -1) < event.created_at)
       latest.set(event.pubkey, event);
   return [...latest.values()].map(parseIntegration);
@@ -84,6 +96,26 @@ export async function latestIntegrationSources(
 const noSubscribe = () => () => {};
 const sortedKey = (ids: readonly (string | undefined)[]) =>
   [...new Set(ids.filter((id): id is string => !!id))].sort().join(",");
+
+/** Verified owners of agents whose profiles the caller loads. */
+export function useOwners(
+  profiles: Session["profiles"],
+  agents: readonly string[],
+) {
+  const key = sortedKey(agents);
+  const owners = useSyncExternalStore(profiles.subscribe, () =>
+    key
+      .split(",")
+      .map((agent) => profiles.owner?.(agent) ?? "")
+      .join(","),
+  );
+  return useMemo(() => {
+    const found = owners.split(",");
+    return new Map(
+      key.split(",").map((agent, index) => [agent, found[index] || undefined]),
+    );
+  }, [key, owners]);
+}
 
 export type Identity = Readonly<{
   pubkey: string;
@@ -135,18 +167,17 @@ export function useIdentities(
   );
 }
 
-/** "Yours", "Owner <name>" or "Unknown owner" for an integration's owner,
- * where only text fits, such as a select option. */
+/** An owner comes only from the verified profile directory. */
 export const ownerLabel = (
   viewer: string | undefined,
   owner: string | undefined,
   identity: (pubkey: string) => Identity,
 ) =>
   !owner
-    ? "Unknown owner"
+    ? "No verified owner"
     : owner === viewer
-      ? "Yours"
-      : `Owner ${identity(owner).name}`;
+      ? "Owned by you"
+      : `Owned by ${identity(owner).name}`;
 
 /** Channel names from the channel store, including open channels the viewer
  * hasn't joined, which it looks up while mounted, as channel links do. Falls
@@ -189,64 +220,107 @@ export function useChannelNames(
 export function useIntegrations(
   session: Session,
   extra: readonly string[] = [],
-  revision = 0,
 ) {
+  const [revision, setRevision] = useState(0);
   const [found, setFound] = useState<readonly Integration[]>();
   const [error, setError] = useState("");
-  const named = [...new Set(extra)].sort().join(",");
+  const named = sortedKey(extra);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision reads again.
   useEffect(() => {
     let live = true;
-    const sources = readIntegrationSources(session);
-    const others = named
-      ? session.readRemote([
-          { kinds: [0], authors: named.split(","), limit: 200 },
-        ])
-      : Promise.resolve([]);
-    Promise.all([sources, others])
-      .then(([tagged, named]) => {
+    latestIntegrationSources(session, named ? named.split(",") : []).then(
+      (sources) => {
         if (!live) return;
-        const latest = new Map<string, (typeof tagged)[number]>();
-        for (const event of [...tagged, ...named])
-          if ((latest.get(event.pubkey)?.created_at ?? -1) < event.created_at)
-            latest.set(event.pubkey, event);
-        setFound([...latest.values()].map(parseIntegration));
+        setFound(sources);
         setError("");
-      })
-      .catch(
-        (reason) =>
-          live &&
-          setError(reason instanceof Error ? reason.message : String(reason)),
-      );
+      },
+      (reason) => live && setError(message(reason)),
+    );
     return () => {
       live = false;
     };
   }, [session, named, revision]);
-  const profiles = session.profiles;
-  const agents =
-    found
-      ?.map((entry) => entry.agent)
-      .sort()
-      .join(",") ?? "";
-  const owners = useSyncExternalStore(profiles.subscribe, () =>
-    agents
-      .split(",")
-      .map((agent) => profiles.owner?.(agent) ?? "")
-      .join(","),
-  );
+  const { profiles } = session;
+  const owners = useOwners(profiles, found?.map(({ agent }) => agent) ?? []);
   useEffect(() => {
-    if (agents) void profiles.ensure(agents.split(",")).catch(() => {});
-  }, [profiles, agents]);
-  const integrations = useMemo(() => {
-    const verified = new Map(
-      agents
-        .split(",")
-        .map((agent, index) => [agent, owners.split(",")[index] || undefined]),
+    if (found?.length)
+      void profiles.ensure(found.map(({ agent }) => agent)).catch(() => {});
+  }, [profiles, found]);
+  const integrations = useMemo(
+    () => found?.map((entry) => ({ ...entry, owner: owners.get(entry.agent) })),
+    [found, owners],
+  );
+  return {
+    integrations,
+    error,
+    retry() {
+      setError("");
+      setRevision((count) => count + 1);
+    },
+  };
+}
+
+// Reuse only the provider from the viewer's existing gateway reads. Opening a
+// channel shouldn't fetch management URLs or depend on management access.
+const providers = new WeakMap<Session, Map<string, string>>();
+
+export function rememberProviders(
+  session: Session,
+  entries: readonly { source_agent: string; provider: string }[],
+) {
+  providers.set(
+    session,
+    new Map(
+      entries.map(({ source_agent, provider }) => [source_agent, provider]),
+    ),
+  );
+}
+
+export function managedProvider(session: Session, agent: string | undefined) {
+  return agent ? providers.get(session)?.get(agent) : undefined;
+}
+
+// A name can suggest a starting point for the editor and a logo. It
+// tells us nothing about the sender's identity or invitation policy.
+export function providerHint(name: string | undefined) {
+  return /^(buildkite|github|pagerduty|datadog)\b/i
+    .exec(name ?? "")?.[1]
+    ?.toLowerCase();
+}
+
+type Policy = "anyone" | "owner_only" | "nobody" | "unknown";
+
+/** A hint for the selected source only. The relay decides on the actual add. */
+export function useAddPolicy(session: Session, agent: string | undefined) {
+  const [read, setRead] = useState<{ agent: string; policy: Policy }>();
+  useEffect(() => {
+    if (!agent) return;
+    let live = true;
+    const finish = (policy: Policy) => {
+      if (live) setRead({ agent, policy });
+    };
+    session.readRemote([{ kinds: [10100], authors: [agent], limit: 1 }]).then(
+      (events) => {
+        const event = events.find(
+          (item) => item.pubkey === agent && item.kind === 10100,
+        );
+        if (!event) return finish("anyone");
+        try {
+          const policy = JSON.parse(event.content).channel_add_policy;
+          if (
+            policy === "anyone" ||
+            policy === "owner_only" ||
+            policy === "nobody"
+          )
+            return finish(policy);
+        } catch {}
+        finish("unknown");
+      },
+      () => finish("unknown"),
     );
-    return found?.map((entry) => ({
-      ...entry,
-      owner: verified.get(entry.agent),
-    }));
-  }, [found, agents, owners]);
-  return { integrations, error };
+    return () => {
+      live = false;
+    };
+  }, [session, agent]);
+  return read?.agent === agent ? read?.policy : undefined;
 }

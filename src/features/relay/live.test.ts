@@ -4687,11 +4687,15 @@ it("observer route is optional, live-only at dispatch/retry, separately fenced a
     });
   const event = frame(since);
   await h.first.receive(["EVENT", first[1], event]);
-  expect(telemetry).toHaveBeenCalledWith(event, 1, false);
+  expect(telemetry).toHaveBeenCalledWith([
+    { event, generation: 1, stale: false },
+  ]);
   // A frame from before the route started may carry only an answer to a stop.
   const behind = frame(since - 60);
   await h.first.receive(["EVENT", first[1], behind]);
-  expect(telemetry).toHaveBeenLastCalledWith(behind, 1, true);
+  expect(telemetry).toHaveBeenLastCalledWith([
+    { event: behind, generation: 1, stale: true },
+  ]);
   await h.first.receive(["EVENT", first[1], frame(since - 301)]);
   expect(telemetry).toHaveBeenCalledTimes(2);
   expect(h.callbacks.receive).not.toHaveBeenCalled();

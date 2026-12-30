@@ -40,6 +40,7 @@ import {
 import {
   BrowserIcon,
   SidebarBottomIcon,
+  SidebarRightIcon,
   ThreadIcon,
   InfoIcon,
 } from "../../shared/design-system/icons";
@@ -63,7 +64,7 @@ import { createPortal, flushSync } from "react-dom";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
-import { placeOpening } from "./placement";
+import { opensOverView, placeOpening, transcriptPanel } from "./placement";
 import { threadInChannel } from "./inline-address";
 import { focusDock } from "./useCoveredByDock";
 import {
@@ -423,8 +424,16 @@ export function useConversationTabs({
     },
     [mainPane, tabState.getMainEntries, tabState.select, tabState.selectMain],
   );
+  // A flat solo chat shows no main tab strip.
+  const mainTabStrip = !!mainPane && current?.channelType !== "solo";
   const open = useCallback(
-    (next: Opening | undefined, append = false, pane?: TabPane) => {
+    (
+      next: Opening | undefined,
+      append = false,
+      pane?: TabPane,
+      /** The pane of the tab it was opened from, when it was from one. */
+      from?: TabPane,
+    ) => {
       const found = next
         ? entryList.current.find(
             (entry) =>
@@ -468,11 +477,41 @@ export function useConversationTabs({
       if (selected && historyPanel(selected))
         panelHistory.current.onVisitPanel?.(selected);
       setEntries(updated);
-      if (selected && pane) tabState.moveEntry(panelTabId(selected), pane);
-      selectOpening(selected, pane);
+      // A transcript left in a side pane since hidden opens as a new one does.
+      const kept = existing ?? replace;
+      const onScreen =
+        !!kept &&
+        (tabState.getSelection().paneShown ||
+          entryPane(tabState.getMainEntries(), kept) === "main");
+      const placed =
+        pane ??
+        (selected && !onScreen && mainTabStrip && opensOverView(selected.panel)
+          ? (from ?? threadPane ?? "main")
+          : undefined);
+      if (selected && placed) tabState.moveEntry(panelTabId(selected), placed);
+      selectOpening(selected, placed);
     },
-    [selectOpening, setEntries, tabState.moveEntry],
+    [
+      selectOpening,
+      setEntries,
+      tabState.getMainEntries,
+      tabState.getSelection,
+      tabState.moveEntry,
+      mainTabStrip,
+      threadPane,
+    ],
   );
+  /** Closes transient details without choosing what shows next, so a hidden
+   * side pane stays hidden. */
+  const retireDetails = useCallback(() => {
+    const kept = entryList.current.filter(
+      (entry) => entry.channelContext || entry.panel.keepOpen,
+    );
+    entryList.current = kept;
+    if (opening.current && !kept.includes(opening.current))
+      opening.current = undefined;
+    setEntries(kept);
+  }, [setEntries]);
   const panelTabs = entries.filter(
     (entry) =>
       available.includes(entry.panel) &&
@@ -547,7 +586,12 @@ export function useConversationTabs({
       const next = panelOpening(panels, entry.channelId, target, entry.rootId);
       if (!next) return false;
       // A child's tab is beside the conversation its parent's is.
-      open(panelBeside(next, panelSide(entry)), true);
+      open(
+        panelBeside(next, panelSide(entry)),
+        true,
+        undefined,
+        inMain(entry) ? "main" : "side",
+      );
       return true;
     },
   });
@@ -620,14 +664,16 @@ export function useConversationTabs({
     ...mainPanelTabs.map(tabId),
   ];
   // App-like panels keep their page wherever they go, so they may move panes.
-  // A flat solo chat shows no main tab strip.
   const movableEntry = (entry: Opening) =>
-    mainPane &&
-    current?.channelType !== "solo" &&
-    !!entry.panel.keepOpen &&
-    !entry.channelContext;
+    mainTabStrip && !!entry.panel.keepOpen && !entry.channelContext;
   const placeEntry = (id: string, pane: TabPane) => {
-    flushSync(() => tabState.moveEntry(id, pane));
+    const moved = panelTabs.find((entry) => tabId(entry) === id);
+    flushSync(() => {
+      // A transcript leaves the view it was opened from in its place.
+      if (moved && transcriptPanel(moved.panel) && pane === "side")
+        afterMainClose(id);
+      tabState.moveEntry(id, pane);
+    });
     // Whichever panel tab the side pane now shows is its active one.
     const shown = tabState.getSelected();
     opening.current = panelTabs.find((entry) => tabId(entry) === shown);
@@ -941,7 +987,7 @@ export function useConversationTabs({
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      open(next, true);
+      open(next, true, undefined, pane);
       return true;
     }
     return openLink(url, pane);
@@ -1214,6 +1260,22 @@ export function useConversationTabs({
             placeEntry(tabId(entry), main ? "side" : "main");
         },
       }),
+      ...(main &&
+        transcriptPanel(entry.panel) &&
+        movableEntry(entry) && {
+          toolbar: (
+            <IconButton
+              hint="familiar"
+              size="toolbar"
+              aria-label="Move to side panel"
+              title="Move to side panel"
+              icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
+              onClick={() => {
+                if (currentVisit()) placeEntry(id, "side");
+              }}
+            />
+          ),
+        }),
       content:
         !entry.panel.deferUntilShown || visitTab.shown.has(id) ? (
           <PanelMediaCard
@@ -1371,6 +1433,7 @@ export function useConversationTabs({
     panel,
     panelTabs,
     selectOpening,
+    retireDetails,
     selectPanelTab,
     afterClose,
     closePane,

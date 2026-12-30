@@ -343,7 +343,6 @@ function InboxPreviewCard({
                         item={row.item}
                         identity={identity}
                         session={session}
-                        feed={feed}
                         time={shortRelativeTimestamp(item.createdAt)}
                         onClick={() => open(row)}
                       />

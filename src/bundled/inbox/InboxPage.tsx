@@ -1631,7 +1631,6 @@ function InboxList({
           item={item}
           identity={identity}
           session={session}
-          feed={feed}
           time={relativeTimestamp(item.createdAt)}
           previewId={`${previewId}-${item.id}`}
           disabled={pending}

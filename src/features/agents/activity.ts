@@ -732,39 +732,47 @@ export function createAgentActivity(
     ];
   }
   /** An agent may ship its answer inside a batch with other telemetry. */
-  function answer(agent: string, items: readonly unknown[]) {
+  function collectAnswers(
+    agent: string,
+    items: readonly unknown[],
+    pending: ControlResult[],
+  ) {
     for (const item of items) {
       const result = controlResult(agent, item);
-      if (result) for (const listener of controlListeners) listener(result);
+      if (result) pending.push(result);
     }
   }
-  function admit(
+  function admitInto(
     parsed: ParsedObserverFrame,
     receivedAt: number,
     stale: boolean,
-  ) {
+    added: RawRecord[],
+    touchedChannels: Set<string>,
+    pendingAnswers: ControlResult[],
+  ): boolean {
     const { frame, payload: raw, byteLength } = parsed;
     const envelope = object(raw);
     // Management requests belong only to live owner review, never the activity
     // display.
-    if (envelope?.kind === "agent_management_request") return;
+    if (envelope?.kind === "agent_management_request") return false;
     const children =
       envelope?.kind === "batch" ? object(envelope.payload)?.events : undefined;
     const items = Array.isArray(children) ? children : [raw];
     // A denied child cannot leak through an otherwise visible raw batch.
-    if (!channelsAllowed(raw, items, canAccess)) return;
+    if (!channelsAllowed(raw, items, canAccess)) return false;
     if (stale) {
       // Dated before the route started: only an answer to a stop is read.
-      answer(frame.agent, items);
-      return;
+      collectAnswers(frame.agent, items, pendingAnswers);
+      return false;
     }
     if (recordIds.has(frame.id)) {
-      lane.touched(channelIdsOf(raw, items));
-      return;
+      for (const id of channelIdsOf(raw, items)) touchedChannels.add(id);
+      return true;
     }
     liveAgents.add(frame.agent);
     for (const item of items) fold(frame.agent, item);
-    answer(frame.agent, items);
+    collectAnswers(frame.agent, items, pendingAnswers);
+    const channelIds = freezeArray(channelIdsOf(raw, items));
     const record = Object.freeze({
       id: frame.id,
       agent: frame.agent,
@@ -772,31 +780,15 @@ export function createAgentActivity(
       plaintext: frame.plaintext,
       receivedAt,
       kind: text(envelope?.kind) ? envelope.kind : "unknown",
-      channelIds: freezeArray(channelIdsOf(raw, items)),
+      channelIds,
     });
-    const last = records.at(-1);
-    records = [...records, record];
-    // Receipt times only run backwards when the clock does.
-    if (last && last.receivedAt > receivedAt)
-      records.sort((a, b) => a.receivedAt - b.receivedAt);
+    added.push(record);
     recordIds.add(record.id);
     recordBytes.set(record.id, byteLength);
     bytes += byteLength;
-    while (
-      records.length > ACTIVITY_RECORD_LIMIT ||
-      bytes > ACTIVITY_BYTE_LIMIT
-    ) {
-      const first = records.shift();
-      if (first) {
-        bytes -= recordBytes.get(first.id) ?? 0;
-        recordBytes.delete(first.id);
-        recordIds.delete(first.id);
-      }
-      trimmed++;
-    }
-    lane.touched(record.channelIds);
+    for (const id of channelIds) touchedChannels.add(id);
+    return true;
   }
-
   const stopLocal = local?.source.subscribeWork(publish);
   return {
     queries: Object.freeze({
@@ -922,15 +914,88 @@ export function createAgentActivity(
       },
     }),
     receive(input: ObserverFrame, current: number, stale = false) {
-      if (closed || !available || leases === 0 || current !== generation)
+      this.receiveBatch([{ frame: input, stale }], current);
+    },
+    receiveBatch(
+      items: readonly Readonly<{ frame: ObserverFrame; stale?: boolean }>[],
+      current: number,
+    ) {
+      if (
+        closed ||
+        !available ||
+        leases === 0 ||
+        current !== generation ||
+        !items.length
+      )
         return;
-      let parsed: ParsedObserverFrame;
-      try {
-        parsed = parseObserverFrame(input);
-      } catch {
-        return;
+      const receivedAt = Date.now();
+      const added: RawRecord[] = [];
+      const touchedChannels = new Set<string>();
+      const pendingAnswers: ControlResult[] = [];
+      let changed = false;
+      for (const item of items) {
+        let parsed: ParsedObserverFrame;
+        try {
+          parsed = parseObserverFrame(item.frame);
+        } catch {
+          continue;
+        }
+        if (
+          admitInto(
+            parsed,
+            receivedAt,
+            item.stale ?? false,
+            added,
+            touchedChannels,
+            pendingAnswers,
+          )
+        )
+          changed = true;
       }
-      admit(parsed, Date.now(), stale);
+      if (added.length) {
+        const last = records.at(-1);
+        const firstAdded = added[0];
+        const next = records.concat(added);
+        // Every record in a batch shares one `receivedAt`; only clock step-back
+        // relative to the previous tail can put `next` out of order.
+        if (
+          last !== undefined &&
+          firstAdded !== undefined &&
+          last.receivedAt > firstAdded.receivedAt
+        )
+          next.sort((a, b) => a.receivedAt - b.receivedAt);
+        let drop = 0;
+        while (
+          next.length - drop > ACTIVITY_RECORD_LIMIT ||
+          bytes > ACTIVITY_BYTE_LIMIT
+        ) {
+          const first = next[drop++];
+          if (first) {
+            bytes -= recordBytes.get(first.id) ?? 0;
+            recordBytes.delete(first.id);
+            recordIds.delete(first.id);
+          }
+          trimmed++;
+        }
+        records = drop > 0 ? next.slice(drop) : next;
+      }
+      for (const result of pendingAnswers) {
+        if (closed || !available || leases === 0 || current !== generation)
+          return;
+        for (const listener of [...controlListeners]) {
+          if (closed || !available || leases === 0 || current !== generation)
+            return;
+          listener(result);
+        }
+      }
+      if (
+        changed &&
+        !closed &&
+        available &&
+        leases > 0 &&
+        current === generation
+      )
+        lane.touched([...touchedChannels]);
     },
     /** Trigger messages may arrive after telemetry. Resolve at content admission,
      * not on the freshness timer, without retaining or fetching more messages. */

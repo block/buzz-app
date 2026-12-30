@@ -170,6 +170,28 @@ describe("channel store", () => {
     expect(queries.list().channels[0]?.autoJoin).toBe(true);
     store.dispose();
   });
+  it("tells list subscribers when a public channel the viewer hasn't joined turns private", () => {
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    let live!: LiveCallbacks;
+    const owner = createRelaySession({
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    });
+    const queries = owner.session.channels;
+    live.receive([metadata(relay, "open", "Open", 1, [["public"]])]);
+    expect(queries.get?.("open")).toBeDefined();
+    expect(queries.list().channels).toEqual([]);
+    const before = queries.accessLosses?.() ?? 0;
+    const seen: unknown[] = [];
+    queries.subscribeList(() => seen.push(queries.accessLosses?.()));
+    live.receive([metadata(relay, "open", "Open", 2, [["private"]])]);
+    expect(queries.get?.("open")).toBeUndefined();
+    expect(seen.at(-1)).toBeGreaterThan(before);
+    owner.dispose();
+  });
   it("preserves summary identity on preview refreshes and detects same-length DM roster changes", () => {
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
     let live!: LiveCallbacks;

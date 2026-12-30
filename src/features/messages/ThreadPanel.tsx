@@ -4,6 +4,7 @@ import { hostComposerProvenance } from "./mention-draft";
 import { useComposerScope } from "./composer-overlay";
 import { useSheetReady, useSheetReveal } from "./sheet-reveal";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   OverflowBatchContext,
   flushOverflowChecks,
@@ -28,6 +29,7 @@ import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
 import { MessageLoading } from "./MessageLoading";
+import { ReplyTargetContext } from "./ReplyTargetContext";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
@@ -40,8 +42,6 @@ import { ThreadReplyList } from "./ThreadReplyList";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
-import { avatarMedia } from "../../shared/avatar-source";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
@@ -68,7 +68,13 @@ import {
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
-import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
+import {
+  ClaimMainDraft,
+  MainComposer,
+  useComposerDefault,
+  useReplyHold,
+} from "./reply-hold";
+import { useThreadSeed } from "./thread-seed";
 import {
   threadFailure,
   type ThreadRetarget,
@@ -76,8 +82,7 @@ import {
   type ThreadView,
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
-import { diffPreview, rowsProfileIds } from "../relay/membership";
-import { plainText } from "../markdown/plain-text";
+import { rowsProfileIds } from "../relay/membership";
 import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
@@ -93,11 +98,7 @@ import {
   ownsSurface,
   publicMessageNeighbor,
 } from "./message-grouping";
-import {
-  MessageComposer,
-  type ComposerSeed,
-  type MessageComposerProps,
-} from "./MessageComposer";
+import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
 import { useListedChannel } from "../relay/listed-channel";
 import { useComposerWrites } from "./composer-writes";
@@ -233,6 +234,7 @@ export type ThreadPanelProps = {
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
     branch?: MediaBranch,
+    replyBox?: MediaReplyBox,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -417,6 +419,11 @@ function threadAccess(
 }
 const isPreview = (access: ReturnType<typeof threadAccess>) =>
   access !== "member" && access !== "other";
+/** What a comment box needs to start as this thread's reply box does. */
+export type MediaReplyBox = Readonly<{
+  latestOwn(): boolean;
+  composerDefault?: ReturnType<typeof useComposerDefault>;
+}>;
 /** Whether this panel can show a reply box that starts from the viewer's
  * latest message, asked as a lookup for it would start: access, the preference
  * and the kind of conversation can change while it is open. */
@@ -679,6 +686,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          deletedRoot: true,
           latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
@@ -744,6 +752,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         <ThreadBody
           {...props}
           mainComposer
+          replyBox={replyBox}
           key={opening.revision}
           view={opening.view}
           reading={opening.reading}
@@ -827,6 +836,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        deletedRoot: true,
         latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
@@ -910,6 +920,7 @@ function OwnedThreadPanel({
   ) : view ? (
     <ThreadBody
       mainComposer
+      replyBox={replyBox}
       intro={intro}
       body={body}
       trailing={trailing}
@@ -955,7 +966,6 @@ function OwnedThreadPanel({
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
-
 type ThreadBodyProps = Omit<
   ThreadPanelProps,
   | "retainThread"
@@ -968,6 +978,7 @@ type ThreadBodyProps = Omit<
   | "onDifferentThread"
   | "onRetryNavigation"
 > & {
+  replyBox: MediaReplyBox["latestOwn"];
   view: ThreadView;
   reading?: ThreadReading | undefined;
   captureReading?: RefObject<CaptureReading | undefined> | undefined;
@@ -1025,6 +1036,7 @@ export function ThreadBody({
   selectionFailure,
   onResolvedRoot,
   routePending,
+  replyBox,
   mainComposer = false,
 }: ThreadBodyProps) {
   const DraftBoundary = mainComposer ? MainComposer : Fragment;
@@ -1062,6 +1074,8 @@ export function ThreadBody({
   const stableGroupRef = useRef(stableGroup);
   stableGroupRef.current = stableGroup;
   const resolvedRoot = snapshot.root?.id;
+  // A deleted root still names the thread its replies are read in.
+  const readRoot = resolvedRoot ?? snapshot.deletedRoot;
   const reportRoot = useRef(onResolvedRoot);
   reportRoot.current = onResolvedRoot;
   // The relay answering without this thread's root confirms it missing, so a
@@ -1146,19 +1160,19 @@ export function ThreadBody({
   const subscribeUnread = useCallback(
     (listener: () => void) =>
       session.unread.subscribe(
-        { kind: "thread", channelId, rootId: snapshot.root?.id ?? messageId },
+        { kind: "thread", channelId, rootId: readRoot ?? messageId },
         listener,
       ),
-    [session.unread, channelId, snapshot.root?.id, messageId],
+    [session.unread, channelId, readRoot, messageId],
   );
   const unreadSnapshot = useCallback(
     () =>
       session.unread.snapshot({
         kind: "thread",
         channelId,
-        rootId: snapshot.root?.id ?? messageId,
+        rootId: readRoot ?? messageId,
       }),
-    [session.unread, channelId, snapshot.root?.id, messageId],
+    [session.unread, channelId, readRoot, messageId],
   );
   const threadUnread = useSyncExternalStore(
     subscribeUnread,
@@ -1231,95 +1245,13 @@ export function ThreadBody({
       snapshot.root ? [snapshot.root, ...snapshot.replies] : snapshot.replies,
     [snapshot.root, snapshot.replies],
   );
-  const agentChoices = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-    session.agentChoices.snapshot,
-  );
-  // Only this level seeds the reply box: the root and the replies directly
-  // under it. A branch's nested replies are its own level, as on mobile, even
-  // before their parent's page loads.
-  const levelRows = useMemo(() => {
-    const root = snapshot.root;
-    const level = snapshot.replies.filter(
-      (row) => !row.replyParentId || row.replyParentId === root?.id,
-    );
-    return root ? [root, ...level] : level;
-  }, [snapshot.root, snapshot.replies]);
-  // A reply is addressed to the viewer's own agent whose message it answers.
-  // A chosen reply target decides alone, under its own key: one such an agent
-  // wrote tags that agent, and anyone else's tags no one, whatever the
-  // viewer's latest message tagged, so an untouched tag is withdrawn. With no
-  // target the box answers the root: remembered agents follow the viewer's
-  // latest message at this level, and before the viewer writes, a root one of
-  // their agents wrote tags that agent, whoever else has replied. Rows
-  // resumed from a closed view may hide the viewer's own message, and so may
-  // missing older pages unless the lookup found none of theirs, so they never
-  // seed the root's agent. That seed is keyed by
-  // the root, so the agent's next reply doesn't bring back a tag the viewer
-  // removed. A level that tags no one says so with an empty seed, not none,
-  // so a dropped target's tag is withdrawn too; `awaited` marks one that only
-  // stands in until the thread knows whom the reply answers. With no
-  // target, undefined until the first page lands: the seeded root is not yet
-  // the thread. A target still decides while older replies load or a read
-  // fails, since its row can be on screen then.
-  const threadSeed = useMemo((): ComposerSeed | undefined => {
-    const root = snapshot.root;
-    if (!root || (snapshot.status !== "ready" && !replyParent))
-      return undefined;
-    const ownAgent = (pubkey: string) =>
-      agentChoices.identities.some(
-        (choice) => choice.pubkey === pubkey && !choice.deleting,
-      );
-    // Their latest message may not be loaded: tag no one until that is known.
-    // If it can't be, the loaded ones are the best evidence left.
-    const earlier = snapshot.earlierOwn;
-    const own =
-      earlier === "pending"
-        ? undefined
-        : typeof earlier === "object"
-          ? earlier
-          : levelRows.filter((row) => row.authorId === session.viewer).at(-1);
-    if (replyParent) {
-      const target = snapshot.replies.find((row) => row.id === replyParent);
-      // A target not loaded yet, or deleted, tags no one under a key of its
-      // own, so the target's seed still applies once it is here.
-      return {
-        id: `${root.id}:${replyParent}${target ? "" : ":"}`,
-        mentions: target && ownAgent(target.authorId) ? [target.authorId] : [],
-        standIn: true,
-        latest: own,
-        ...(target ? {} : { awaited: true as const }),
-      };
-    }
-    if (own) return own;
-    return (earlier === "none" ||
-      (earlier !== "pending" && !snapshot.canLoadMore && !snapshot.limited)) &&
-      !snapshot.resumed &&
-      ownAgent(root.authorId)
-      ? { id: root.id, mentions: [root.authorId], standIn: true }
-      : {
-          id: `${root.id}:`,
-          mentions: [],
-          standIn: true,
-          // The lookup, or the refresh of resumed rows, may still name someone.
-          ...(earlier === "pending" || snapshot.resumed
-            ? { awaited: true as const }
-            : {}),
-        };
-  }, [
-    snapshot.status,
-    snapshot.root,
-    snapshot.canLoadMore,
-    snapshot.limited,
-    snapshot.resumed,
-    snapshot.replies,
+  const agentIdentities = useAgentIdentities(session);
+  const threadSeed = useThreadSeed(
+    session,
+    snapshot,
     replyParent,
-    snapshot.earlierOwn,
-    levelRows,
-    session.viewer,
-    agentChoices,
-  ]);
+    agentIdentities,
+  );
   // The reply box needs the names of everyone its seed tags, shown or not.
   const authors = rowsProfileIds(rows, session.profiles.limit?.(), [
     ...(threadSeed?.mentions ?? []),
@@ -2212,7 +2144,7 @@ export function ThreadBody({
       returning ||
       (latestRequest && positionedLatestRequest.current === latestRequest) ||
       (navigation && !rootTarget) ||
-      (snapshot.status === "ready" && snapshot.root?.id !== messageId)
+      (snapshot.status === "ready" && readRoot !== messageId)
     ) {
       setBoundary({ ...boundary, id: null });
       return;
@@ -2320,6 +2252,7 @@ export function ThreadBody({
     navigation,
     rootTarget,
     snapshot,
+    readRoot,
     messageId,
     tree,
     session.unread,
@@ -2587,6 +2520,7 @@ export function ThreadBody({
     (target: string) => !!knownRoot && (canOpenLink?.(target) ?? false),
     [knownRoot, canOpenLink],
   );
+  const composerDefault = useComposerDefault();
   const openRootMedia = useCallback(
     (
       _rowId: string,
@@ -2602,10 +2536,19 @@ export function ThreadBody({
         seconds,
         hasMediaComments,
         attachments,
-        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
+        subthreadId ? { subthreadId, sourceThreadId } : undefined,
+        { latestOwn: replyBox, composerDefault },
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
+    [
+      rootId,
+      onOpenMediaReview,
+      hasMediaComments,
+      subthreadId,
+      sourceThreadId,
+      replyBox,
+      composerDefault,
+    ],
   );
   const targetFor = useMemo(
     () =>
@@ -2756,7 +2699,7 @@ export function ThreadBody({
     if (
       rootTarget &&
       snapshot.status !== "error" &&
-      snapshot.root?.id === messageId &&
+      readRoot === messageId &&
       revealed.current !== navigation.signal
     ) {
       revealed.current = navigation.signal;
@@ -2914,6 +2857,7 @@ export function ThreadBody({
     snapshot.canLoadMore,
     snapshot.direction,
     snapshot.root,
+    readRoot,
     messageId,
     rows,
     profiles,
@@ -3098,20 +3042,6 @@ export function ThreadBody({
     !selectedParent &&
     (snapshot.status === "ready" || snapshot.status === "error") &&
     !snapshot.resumed;
-  // The banner's one line about its target. `plainText` flattens CommonMark,
-  // replaces control characters and cuts the result at 200 characters; GFM
-  // that the row renders (strikethrough, tables, task-list boxes) still
-  // reaches the banner as source. A diff's content is a raw patch, never
-  // Markdown, so it gets the sidebar's summary instead. `diffPreview` prints
-  // the diff's file and description tags as sent: no length bound and no
-  // control-character cleanup.
-  const selectedParentText = useMemo(
-    () =>
-      selectedParent?.diff
-        ? diffPreview(selectedParent.diff)
-        : plainText(selectedParent?.content ?? ""),
-    [selectedParent?.diff, selectedParent?.content],
-  );
   const loadOlder = () => {
     const element = scroller.current;
     if (
@@ -3136,7 +3066,7 @@ export function ThreadBody({
   const showOlderPageStatus =
     snapshot.direction === "older" &&
     snapshot.readKind === "older" &&
-    !!snapshot.root;
+    !!readRoot;
   const targetUnavailable =
     snapshot.targetStatus === "unavailable" && !selectionNotice;
   const historyError = !!snapshot.error && !showOlderPageStatus;
@@ -3353,7 +3283,7 @@ export function ThreadBody({
   // Projected branches and replies with unavailable roots only mark visible rows.
   // For a full thread, use display order to break same-second ties.
   const newestReply = (test: (row: ChannelMessage) => boolean) =>
-    snapshot.root && !subthreadId
+    readRoot && !subthreadId
       ? snapshot.replies.reduce<ChannelMessage | undefined>(
           (latest, row) =>
             test(row) && (!latest || compareMessages(row, latest) > 0)
@@ -3377,7 +3307,7 @@ export function ThreadBody({
           // The thread opened bounds DM reads even before its root resolves. An
           // exact reply under an unavailable original shows alone, so it, not
           // its signed root, is the thread: its hidden siblings stay unread.
-          rootId={snapshot.root?.id ?? messageId}
+          rootId={readRoot ?? messageId}
           latestMessageId={latestReply?.id}
           publicMessageId={latestPublic?.id}
           // Expanded details taller than the view show from their start.
@@ -3578,8 +3508,9 @@ export function ThreadBody({
                             : {})}
                         />
                       </HeldRoot>
-                    ) : snapshot.status !== "loading" &&
-                      !snapshot.recovering ? (
+                    ) : snapshot.deletedRoot ||
+                      (snapshot.status !== "loading" &&
+                        !snapshot.recovering) ? (
                       targetUnavailable ? (
                         unavailableNotice
                       ) : snapshot.missing ||
@@ -3806,37 +3737,14 @@ export function ThreadBody({
               (!!replyParent && !selectedParent)
             }
             replyContext={
-              targetMissing ? (
-                <div className={styles.replyContext}>
-                  <span>Reply target is no longer available.</span>
-                  <Button size="sm" onClick={focusReply}>
-                    Cancel reply target
-                  </Button>
-                </div>
-              ) : (
-                selectedParent && (
-                  <div className={styles.replyContext}>
-                    <Avatar
-                      src={avatarMedia(
-                        profiles.get(selectedParent.authorId)?.picture,
-                        session.media,
-                      )}
-                      alt=""
-                      fallback={senderName(selectedParent)}
-                      size="default"
-                    />
-                    <div>
-                      <span>Replying to {senderName(selectedParent)}</span>
-                      {selectedParentText && <p>{selectedParentText}</p>}
-                    </div>
-                    <IconButton
-                      size="sm"
-                      aria-label="Cancel reply target"
-                      onClick={focusReply}
-                      icon={<XIcon size={16} aria-hidden="true" />}
-                    />
-                  </div>
-                )
+              (targetMissing || selectedParent) && (
+                <ReplyTargetContext
+                  session={session}
+                  channelId={channelId}
+                  profiles={profiles}
+                  target={selectedParent}
+                  onCancel={focusReply}
+                />
               )
             }
             editMessages={rows}

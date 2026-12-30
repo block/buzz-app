@@ -556,6 +556,49 @@ it("qualifies verified namesakes and shared usernames, but not a unique verified
     await tick(); // Verified changes publish on the next macrotask.
     expect(name(alice)).toBe("Sam");
     expect(name(carol)).toBe("Carol");
+    // Re-forming and resolving a collision by rename (without retraction).
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 30,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Sam"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "30"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe(`Sam (${alice.pubkey.slice(0, 10)})`);
+    expect(name(bob)).toBe(`Sam (${bob.pubkey.slice(0, 10)})`);
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 40,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Bob"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "40"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe("Sam");
+    expect(name(bob)).toBe("Bob");
   } finally {
     directory.dispose();
   }
@@ -681,6 +724,10 @@ it("keeps a self-declared name suffixed beside an archived verified namesake", a
     expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(
       `Sam (${bob.pubkey.slice(0, 10)})`,
     );
+    // Retracting the verified namesake removes the imitator's suffix.
+    sink.event(retract(20, alice.pubkey));
+    await tick();
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe("Sam");
   } finally {
     directory.dispose();
   }

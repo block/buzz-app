@@ -6175,9 +6175,9 @@ async fn relay_http_verifies_query_in_rust_binary_frame_and_rejects_tampering() 
         .collect();
     let valid_json = serde_json::to_string(&events).unwrap();
 
-    // Tampered copy of event 0 paired with a relay-spoofed header.
+    // Tampered copy of the last event paired with a relay-spoofed header.
     let mut tampered = events.clone();
-    tampered[0]["content"] = serde_json::json!("tampered payload");
+    tampered[events.len() - 1]["content"] = serde_json::json!("tampered payload");
     let tampered_json = serde_json::to_string(&tampered).unwrap();
     let spoofed_reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Buzz-Verified: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -6277,5 +6277,12 @@ async fn relay_http_verifies_query_in_rust_binary_frame_and_rejects_tampering() 
         "[{}]",
         vec![single.as_str(); MAX_QUERY_VERIFY_EVENTS + 1].join(",")
     );
-    assert!(!verify_event_array_json(&excess_events));
+    assert!(!verify_event_array_json(
+        &excess_events,
+        &std::sync::atomic::AtomicBool::new(false),
+    ));
+    assert!(!verify_event_array_json(
+        &valid_json,
+        &std::sync::atomic::AtomicBool::new(true),
+    ));
 }

@@ -1053,27 +1053,32 @@ fn verify_borrowed_claim(claim: &BorrowedEventClaim<'_>) -> bool {
 /// object (not array-encoded) within event and tag caps, with no duplicate
 /// fields, no lone surrogates, safe integer timestamp, valid lowercase hex
 /// id/pubkey/sig, and valid NIP-01 SHA-256 + BIP-340 signature. Short-circuits
-/// on the first failure so JS falls back to the standard path.
-fn verify_event_array_json(raw: &str) -> bool {
+/// on the first failure or cancellation signal so workers exit promptly.
+fn verify_event_array_json(raw: &str, stop: &std::sync::atomic::AtomicBool) -> bool {
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     let Ok(claims) = deserialize_bounded_event_array(raw) else {
         return false;
     };
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     if claims.is_empty() {
         return true;
     }
-    let failed = std::sync::atomic::AtomicBool::new(false);
     verify_parallel(&claims, |claim| {
-        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
         if verify_borrowed_claim(claim) {
             true
         } else {
-            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
             false
         }
     });
-    !failed.load(std::sync::atomic::Ordering::Relaxed)
+    !stop.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn relay_byte_frame(
@@ -1339,10 +1344,18 @@ async fn relay_http_response(
                 .acquire_owned()
                 .await
                 .map_err(|_| "Event verification could not complete")?;
+            struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for StopOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _stop_on_drop = StopOnDrop(std::sync::Arc::clone(&stop));
             let raw = std::mem::take(&mut response.body);
             let (raw, ok) = tauri::async_runtime::spawn_blocking(move || {
                 let _permit = permit;
-                let ok = verify_event_array_json(&raw);
+                let ok = verify_event_array_json(&raw, &stop);
                 (raw, ok)
             })
             .await

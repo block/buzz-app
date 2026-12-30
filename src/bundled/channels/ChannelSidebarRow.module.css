@@ -25,20 +25,14 @@
   position: relative;
   z-index: 1;
 }
-/* What sits at the row's end, and what hover swaps there, is RowEnd's. A card's
-   actions are one group of larger buttons, so it sets where the group ends. */
+/* What sits at the row's end, and what hover swaps there, is RowEnd's. */
 .row [data-card-row-actions] {
-  --sidebar-row-action-end: calc(
-    var(--channel-row-fill-end, 0%) +
-    var(--sidebar-row-inset, var(--space-3)) -
-    (var(--size-control-sm) - 1rem) /
-    2
-  );
   display: inline-flex;
   align-items: center;
 }
+/* Centred on the title's line, with the status and mark. */
 .row[data-multiline] [data-card-row-actions] {
-  inset-block-start: 0;
+  inset-block-start: calc(-1 * var(--space-half));
 }
 .row:is(:hover, :has([data-context-menu-present])):not(
   [data-selected],

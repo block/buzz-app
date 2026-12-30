@@ -826,7 +826,7 @@ export function SidebarCardConversationRow({
               <IconButton
                 {...props}
                 variant="bare"
-                size="sm"
+                size="compact"
                 aria-label={`Actions for ${label ?? channel.name}`}
                 data-card-row-overflow=""
                 icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
@@ -913,6 +913,7 @@ export function SidebarCardConversationRow({
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
         mark={solo && <ChatSharedMark session={session} channel={channel} />}
+        markColumn={solo}
         ordinary={ordinary}
         muted={muted}
         dmVisualSpacing={icon === undefined && channel.channelType === "dm"}
@@ -1152,7 +1153,7 @@ function CardRowActionButton({
     return (
       <IconButton
         variant="bare"
-        size="sm"
+        size="compact"
         aria-label={action.label}
         title={action.label}
         icon={action.icon}
@@ -1209,7 +1210,7 @@ function CardRowActionButton({
           <IconButton
             ref={anchor}
             variant="bare"
-            size="sm"
+            size="compact"
             aria-label={action.label}
             title={action.label}
             icon={action.icon}

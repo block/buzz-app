@@ -1523,6 +1523,7 @@ function ChatActionsMenu({
             data-row-end-actions={
               inRow ? ("shift" satisfies RowEndActions) : undefined
             }
+            data-row-end-mark-column={inRow ? "" : undefined}
             data-action-menu-open={(inRow && overflowOpen) || undefined}
           />
         }

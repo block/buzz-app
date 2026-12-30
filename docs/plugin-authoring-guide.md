@@ -1892,6 +1892,8 @@ other plugins' `sidebarRows.menuItems`, without running `sidebarRows.render`).
 `trailing` text and native indicators appear in the trailing slot at rest and
 swap for revealed hover or focus `actions` (each an icon button that either
 runs `onSelect` or opens a dropdown `menu`) beside the native overflow menu.
+Without `actions`, they move over for the overflow menu instead. A Solo chat's
+sharing icon keeps the last spot in both cases.
 A whole-channel row may set `open: { threadRootId?, messageId? }` to open a
 specific thread or message within `channelId` on click; the row still stays
 selected whenever `channelId` is open, and its menu includes an **Open

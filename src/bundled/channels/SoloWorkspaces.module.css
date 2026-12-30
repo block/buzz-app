@@ -139,11 +139,6 @@
   --sidebar-row-action-size: var(--session-action-size);
   --sidebar-row-action-end: var(--session-trailing-end);
 }
-@media not all and (hover: hover) and (pointer: fine) {
-  .organizedRow [data-solo-row-action] {
-    margin-inline-end: var(--session-trailing-end);
-  }
-}
 
 /* The surface paints beneath the row's content without positioning it, so the
    trailing indicators measure from the row's end, under the hover action. */

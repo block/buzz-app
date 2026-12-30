@@ -1751,7 +1751,7 @@ function ChannelWorkspace({
   const pendingReturn = useRef<{
     from: string;
     target: string;
-    /** The pane the close was in. */
+    /** The pane the close was in; main if any close awaiting the return was. */
     pane: "main" | "side";
     reopen?: PanelOpening;
   }>(undefined);
@@ -1955,7 +1955,7 @@ function ChannelWorkspace({
         ...pending,
         from: current.id,
         target: targetKey(fallback),
-        pane,
+        pane: pending?.pane === "main" ? "main" : pane,
       };
   };
   const [mediaReview, setMediaReview] = useState<{
@@ -2472,8 +2472,9 @@ function ChannelWorkspace({
         `${navigation.entryId}:${detail ? "detail" : routedThread ? "thread" : "channel"}`,
         detail && !detailReply ? undefined : fromSide,
         // The visit was left before the side pane changed, and a close in the
-        // main pane must not undo that.
-        landed?.pane === "main" ? "always" : !!detail,
+        // main pane must not undo that. A panel opened since is selected after
+        // this, so that Back from it doesn't show it here.
+        landed?.pane === "main" && !reopen ? "always" : !!detail,
         detail && currentId
           ? { channelId: currentId, target: detail.target }
           : undefined,

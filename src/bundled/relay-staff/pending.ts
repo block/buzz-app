@@ -46,6 +46,7 @@ export function createPending() {
     },
     /** A proposal the relay answered as pending. */
     proposed(command: CommandDto) {
+      if (decided.has(command.id)) return;
       accepted.set(command.id, sent);
       set(new Map(commands).set(command.id, command));
     },

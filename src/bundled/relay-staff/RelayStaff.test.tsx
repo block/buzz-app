@@ -4896,6 +4896,39 @@ describe("operator commands", () => {
       expect(screen.getByRole("button", { name: "Start a" })).toBeDisabled();
     });
 
+    it("two starts proposed while both list reloads are held stay locked", async () => {
+      routes.listBackfills = () =>
+        ok({
+          backfills: ["a", "b"].map((id) =>
+            backfillRow({ id, state: "pending", startedAt: null }),
+          ),
+        });
+      routes.listCommands = () => ok({ signers: 2, commands: [] });
+      await openBackfills();
+      await screen.findByRole("button", { name: "Start b" });
+      routes.listCommands = () => new Promise(() => {});
+      for (const [id, command] of [
+        ["a", "0f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a1a"],
+        ["b", "0f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a1b"],
+      ]) {
+        routes.proposeCommand = () =>
+          ok(started({ id: command, intent: { id } }));
+        fireEvent.click(screen.getByRole("button", { name: `Start ${id}` }));
+        fireEvent.click(
+          within(await screen.findByRole("alertdialog")).getByRole("button", {
+            name: "Start",
+          }),
+        );
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: `Start ${id}` }),
+          ).toBeDisabled(),
+        );
+      }
+      expect(screen.getByRole("button", { name: "Start a" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Start b" })).toBeDisabled();
+    });
+
     it("a held start offers Send again, which keeps focus while it resends", async () => {
       routes.listBackfills = row;
       routes.listCommands = () => ok({ signers: 2, commands: [] });

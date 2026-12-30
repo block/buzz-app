@@ -53,4 +53,13 @@ describe("pending commands", () => {
     pending.send(); // fails: never listed
     expect(ids(pending)).toEqual([]);
   });
+
+  it("a delayed pending reply can't bring back a cancelled command", () => {
+    const pending = createPending();
+    pending.listed(pending.send(), [command("a")]);
+    pending.decided("a");
+    pending.listed(pending.send(), []);
+    pending.proposed(command("a"));
+    expect(ids(pending)).toEqual([]);
+  });
 });

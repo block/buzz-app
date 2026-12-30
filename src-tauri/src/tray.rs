@@ -1,0 +1,215 @@
+//! Tray icon on Windows (the notification area) and Linux.
+//!
+//! Closing the main window there hides it (see the `CloseRequested` handler),
+//! so running agents keep working and notifications keep arriving. This icon
+//! is the way back: its menu offers Open and Quit, and on Windows a left click
+//! opens Buzz. Linux panels show the menu for every click. Once the window is
+//! hidden the icon is the way to quit, since Alt+F4 and the taskbar's Close
+//! only close the window.
+#[cfg(windows)]
+use std::{fs::OpenOptions, io::ErrorKind, path::Path};
+
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Runtime,
+};
+
+const TRAY_ID: &str = "buzz-tray";
+const OPEN_ID: &str = "tray-open";
+const QUIT_ID: &str = "tray-quit";
+/// In the app data dir once the first close has said where Buzz went.
+#[cfg(windows)]
+const CLOSE_HINT_MARKER: &str = "windows-close-hint-shown";
+
+#[derive(Debug, PartialEq, Eq)]
+enum TrayCommand {
+    Open,
+    Quit,
+}
+
+fn command(id: &str) -> Option<TrayCommand> {
+    match id {
+        OPEN_ID => Some(TrayCommand::Open),
+        QUIT_ID => Some(TrayCommand::Quit),
+        _ => None,
+    }
+}
+
+/// Only a left-button release opens Buzz: the right button belongs to the
+/// menu, and each click also reports a press.
+fn opens(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
+/// Whether the system has an indicator library. The tray panics when it finds
+/// none, which would stop Buzz from starting; packaged builds bring their own.
+#[cfg(target_os = "linux")]
+fn indicator_library() -> bool {
+    [
+        c"libayatana-appindicator3.so.1",
+        c"libappindicator3.so.1",
+        c"libayatana-appindicator3.so",
+        c"libappindicator3.so",
+    ]
+    .iter()
+    // SAFETY: each name is a valid C string. The handle stays open, as the
+    // tray loads the same library next.
+    .any(|name| !unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY) }.is_null())
+}
+
+/// Adds Buzz's icon, which lasts as long as the app.
+pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if !indicator_library() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no AppIndicator library is installed",
+        )
+        .into());
+    }
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, OPEN_ID, "Open Buzz", true, None::<&str>)?,
+            &MenuItem::with_id(app, QUIT_ID, "Quit Buzz", true, None::<&str>)?,
+        ],
+    )?;
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("Buzz")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match command(event.id.as_ref()) {
+            Some(TrayCommand::Open) => crate::deep_links::focus_main(app),
+            // The same exit as quitting from the app menu: agents stop with Buzz.
+            Some(TrayCommand::Quit) => app.exit(0),
+            None => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if opens(&event) {
+                crate::deep_links::focus_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Whether Buzz's icon is showing, so a closed window can come back.
+pub(crate) fn installed<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.tray_by_id(TRAY_ID).is_some() && shown()
+}
+
+#[cfg(windows)]
+fn shown() -> bool {
+    true
+}
+
+/// Linux has an icon only where a panel shows them. Some desktops, such as
+/// GNOME without an extension, do not; a hidden window would be stranded there.
+/// Asked at each close, since a panel can start after Buzz.
+#[cfg(target_os = "linux")]
+fn shown() -> bool {
+    use gtk::{gio, glib};
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .and_then(|bus| {
+            bus.call_sync(
+                Some(WATCHER),
+                "/StatusNotifierWatcher",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&(WATCHER, "IsStatusNotifierHostRegistered").into()),
+                Some(glib::VariantTy::new("(v)").expect("a valid type")),
+                gio::DBusCallFlags::NONE,
+                // The close button waits on this; a stuck panel means no tray.
+                500,
+                gio::Cancellable::NONE,
+            )
+        })
+        .ok()
+        .and_then(|reply| reply.child_value(0).as_variant()?.get::<bool>())
+        .unwrap_or(false)
+}
+
+/// Whether this is the first close to report. Creating the marker is the
+/// claim, so a marker that cannot be written skips the hint instead of
+/// repeating it on every close.
+#[cfg(windows)]
+fn first_close(data_dir: &Path) -> bool {
+    let claimed = std::fs::create_dir_all(data_dir).and_then(|()| {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(data_dir.join(CLOSE_HINT_MARKER))
+    });
+    match claimed {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+        Err(error) => {
+            eprintln!("Could not record the close hint: {error}");
+            false
+        }
+    }
+}
+
+/// Closing quits most Windows apps, so the first close says once that Buzz is
+/// still running and where its icon is.
+#[cfg(windows)]
+pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return;
+    };
+    if !first_close(&data_dir) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shown = crate::notifications::toast_app_id(&app).and_then(|id| {
+            tauri_winrt_notification::Toast::new(&id)
+                .title("Buzz is still running")
+                .text1("Closing the window keeps Buzz in the notification area. Right-click its icon to quit.")
+                .show()
+                .map_err(|e| e.to_string())
+        });
+        if let Err(error) = shown {
+            eprintln!("Could not show the close hint: {error}");
+        }
+    });
+}
+
+// Linux needs a display and a panel to build and show the icon.
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_hint_once_per_data_dir() {
+        let root = tempfile::tempdir().unwrap();
+        // A fresh install can close before anything else creates the dir.
+        let data_dir = root.path().join("app");
+        assert!(first_close(&data_dir));
+        assert!(data_dir.join(CLOSE_HINT_MARKER).exists());
+        assert!(!first_close(&data_dir));
+    }
+
+    #[test]
+    fn close_hint_skipped_when_unrecordable() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(!first_close(&file));
+        assert!(!first_close(&file));
+    }
+}

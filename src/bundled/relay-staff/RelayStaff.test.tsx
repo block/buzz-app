@@ -4144,6 +4144,29 @@ it("Backups explains a relay without a backup folder instead of an empty list", 
   await openBackups();
   expect(await screen.findByText(/Set BUZZ_BACKUP_DIR/)).toBeInTheDocument();
   expect(screen.queryByText(/No backups yet/)).not.toBeInTheDocument();
+  expect(screen.getByText("Create a backup")).toBeInTheDocument();
+});
+
+it("Backups hides the create commands on a relay without backup routes, even on Retry", async () => {
+  routes.listBackups = () => routeMissing;
+  await openBackups();
+  expect(
+    await screen.findByText("This relay doesn't support backups yet."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Create a backup")).not.toBeInTheDocument();
+  let release = () => {};
+  routes.listBackups = () =>
+    new Promise((resolve) => {
+      release = () => resolve(routeMissing);
+    });
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(sent("listBackups")).toHaveLength(2));
+  expect(screen.queryByText("Create a backup")).not.toBeInTheDocument();
+  release();
+  expect(
+    await screen.findByText("This relay doesn't support backups yet."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Create a backup")).not.toBeInTheDocument();
 });
 
 it("a started verify settles at once and leaves Verify free for other backups", async () => {

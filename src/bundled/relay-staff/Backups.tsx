@@ -15,6 +15,7 @@ import type {
   StaffOutcome,
   StaffRequest,
 } from "../../features/relay-staff/contract";
+import { unsupported } from "../../features/relay-staff/contract";
 import { describe, useRead, useSession, useWrite } from "./session";
 import { Fact, Loaded, Row, time } from "./ui";
 
@@ -94,16 +95,21 @@ export function Backups() {
   const refresh = () => setGeneration((n) => n + 1);
   const write = useWrite<Verify>("backups", refresh);
   useSettle(write, generation);
+  // Create still runs on a relay without backup routes, but makes no backup,
+  // so its commands wait until the first page shows the relay has them.
+  const [creatable, setCreatable] = useState(false);
   return (
     <div className="flex flex-col gap-4">
       <LastVerify write={write} />
-      <SettingsGroup>
-        <PreferenceRow
-          title="Create a backup"
-          subtitle="The relay stops while the backup is copied, so nothing writes. On Helm, the first command returns once the backup Job finishes; run the second either way to start the relay."
-        />
-        <Commands action="Create" commands={CREATE} />
-      </SettingsGroup>
+      {creatable && (
+        <SettingsGroup>
+          <PreferenceRow
+            title="Create a backup"
+            subtitle="The relay stops while the backup is copied, so nothing writes. On Helm, the first command returns once the backup Job finishes; run the second either way to start the relay."
+          />
+          <Commands action="Create" commands={CREATE} />
+        </SettingsGroup>
+      )}
       <div className="flex items-center gap-2">
         <p className="flex-1 text-body-sm text-secondary">
           Newest first. Verify reads the backup without changing it.
@@ -112,7 +118,12 @@ export function Backups() {
           Refresh
         </Button>
       </div>
-      <Page key={context.origin} write={write} generation={generation} />
+      <Page
+        key={context.origin}
+        write={write}
+        generation={generation}
+        onCreatable={setCreatable}
+      />
     </div>
   );
 }
@@ -142,10 +153,13 @@ function Page({
   write,
   generation,
   cursor,
+  onCreatable,
 }: {
   write: VerifyWrite;
   generation: number;
   cursor?: string;
+  /** The first page reports whether it answered with the backup routes there. */
+  onCreatable?: (creatable: boolean) => void;
 }) {
   const { context } = useSession();
   const [list, reload] = useRead(
@@ -153,6 +167,10 @@ function Page({
     [context, cursor],
   );
   useReloadOn(generation, reload);
+  const creatable =
+    list.state === "ok" ||
+    (list.state === "failed" && !unsupported(list.failure));
+  useEffect(() => onCreatable?.(creatable), [onCreatable, creatable]);
   const [older, setOlder] = useState(false);
   const refused = list.state === "failed" && notAvailable(list.failure);
   if (refused)

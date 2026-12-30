@@ -52,6 +52,7 @@ import { MediaReviewViewer } from "./MediaReviewViewer";
 import { mediaGroupKey, setMediaCollapsed } from "./collapsed-media";
 import { ThreadPanel } from "./ThreadPanel";
 import { ClaimMainDraft, HeldReplies, ReplyHold } from "./reply-hold";
+import { setReplyTarget, threadDraftKey } from "./reply-target";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
 import type { ConversationExtensions } from "../conversation/contracts";
 
@@ -84,6 +85,13 @@ type ReviewFixtureOptions = {
   ) => readonly RelayEvent[];
   extraRootTags?: readonly string[][];
   fromThread?: boolean | "inline";
+  /** The thread stays mounted under the viewer, as in the app. */
+  beneath?: boolean;
+  /** The thread is a workspace's main reader, whose `composerDefault` is the
+   * typing agent. */
+  workspaceAgent?: boolean;
+  /** Extra channel metadata, such as a DM's type. */
+  channelTags?: string[][];
   attachmentInReply?: boolean;
   inBranch?: boolean;
   openThreadTab?: () => boolean;
@@ -111,6 +119,9 @@ async function setupReview({
   replies: buildReplies = () => [],
   extraRootTags = [],
   fromThread = false,
+  beneath = false,
+  workspaceAgent = false,
+  channelTags = [],
   attachmentInReply = false,
   inBranch = false,
   openThreadTab,
@@ -166,6 +177,16 @@ async function setupReview({
   const publish = vi.fn(async (_event: RelayEvent) => {});
   const source = message(viewer, "private-source", "Private forward source", 1);
   const events = [
+    ...(typingAgent
+      ? [
+          signed(viewer, {
+            kind: 30177,
+            content: JSON.stringify({ name: "Comment agent" }),
+            tags: [["d", typingAgent.pubkey]],
+            created_at: 1,
+          }),
+        ]
+      : []),
     ...(forwardSource ? [source] : []),
     root,
     ...replies,
@@ -213,6 +234,8 @@ async function setupReview({
         );
         if (window) return window;
         return filters.flatMap((filter) => {
+          if (filter.kinds?.includes(30177))
+            return events.filter((event) => event.kind === 30177);
           if (filter.kinds?.includes(0))
             return events.filter((event) => event.kind === 0);
           if (filter.kinds?.includes(39002) || filter.kinds?.includes(39000))
@@ -231,7 +254,7 @@ async function setupReview({
                       ["t", "stream"],
                       ["t", "buzz.solo"],
                     ]
-                  : [],
+                  : channelTags,
               ),
               ...(forwardSource
                 ? [
@@ -288,7 +311,7 @@ async function setupReview({
             close: () => setDirect(false),
           }
         : undefined);
-    return review ? (
+    const viewerPane = review && (
       <MediaReviewViewer
         {...review}
         extensions={extensions}
@@ -299,7 +322,8 @@ async function setupReview({
         {...(restoreFocus ? { restoreFocus } : {})}
         onOpenLink={openLink ?? (() => false)}
       />
-    ) : (
+    );
+    const threadPane = (!review || beneath) && (
       <ThreadPanel
         session={owner.session}
         scope={`review-${kind}`}
@@ -320,6 +344,12 @@ async function setupReview({
             })}
       />
     );
+    return (
+      <>
+        {threadPane}
+        {viewerPane}
+      </>
+    );
   }
   const tree = (key: number) => (
     <LinkThreadTabContext value={openThreadTab}>
@@ -335,6 +365,19 @@ async function setupReview({
             <ClaimMainDraft>
               <Harness key={key} />
             </ClaimMainDraft>
+          </HeldReplies>
+        </ReplyHold>
+      ) : typingAgent && workspaceAgent ? (
+        <ReplyHold
+          id="review-task"
+          target="one"
+          held={false}
+          session={owner.session}
+          channelId="one"
+          composerDefault={typingAgent.pubkey}
+        >
+          <HeldReplies>
+            <Harness key={key} />
           </HeldReplies>
         </ReplyHold>
       ) : (
@@ -1424,6 +1467,206 @@ it("plays only one attachment at a time across the stage and thread", async () =
   await start(drawer, "note.mp3");
   await start(stage);
 });
+
+/** A thread whose reply box starts tagged: the viewer's latest reply notified
+ * an agent, or the workspace's default names it. */
+async function setupTaggedThread(by: "history" | "workspace" = "history") {
+  const agent = keypair();
+  const fixture = await setupReview({
+    kind: "image",
+    fromThread: true,
+    beneath: true,
+    typingAgent: agent,
+    workspaceAgent: by === "workspace",
+    replies:
+      by === "history"
+        ? (viewer, root) => [
+            message(viewer, "one", "Please look", 2, [
+              ["e", root.id, "", "reply"],
+              ["p", agent.pubkey],
+            ]),
+          ]
+        : () => [],
+  });
+  await act(() => fixture.owner.session.agentLibrary.refresh());
+  // Nothing in the thread names the workspace's agent, so load it as the app has.
+  await act(() =>
+    fixture.owner.session.profiles.ensure([agent.pubkey], "foreground"),
+  );
+  const threadBox = await screen.findByRole("textbox", {
+    name: "Reply to thread",
+  });
+  await waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
+  const openViewer = async () => {
+    await fixture.user.click(
+      screen.getByRole("link", { name: "Open image attachment" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    // A thread with no replies opens with its comments closed.
+    const show = screen.queryByRole("button", { name: "Show thread" });
+    if (show) await fixture.user.click(show);
+    return within(dialog).findByRole("textbox", { name: "Reply to thread" });
+  };
+  return { ...fixture, agent, openViewer };
+}
+
+it.each(["history", "workspace"] as const)(
+  "tags the same agent from the viewer as from the thread's reply box (%s)",
+  async (by) => {
+    const { user, publish, agent, openViewer } = await setupTaggedThread(by);
+    const box = await openViewer();
+    await waitFor(() => expect(box).toHaveTextContent("@Comment agent"));
+    await user.type(box, "adjust the cut");
+    // The two boxes share one draft, tag included.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const threadBox = screen.getByRole("textbox", { name: "Reply to thread" });
+    expect(threadBox).toHaveTextContent("@Comment agent");
+    expect(threadBox).toHaveTextContent("adjust the cut");
+    await openViewer();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
+    expect(event?.content).toContain("adjust the cut");
+    expect(event?.tags).toContainEqual(["p", agent.pubkey]);
+  },
+);
+
+it.each(["tagged", "removed", "removed from an empty draft"] as const)(
+  "answers the draft's chosen reply as the thread box would (%s)",
+  async (tag) => {
+    const agent = keypair();
+    let replyId = "";
+    const { user, owner, root, publish } = await setupReview({
+      kind: "image",
+      fromThread: true,
+      beneath: true,
+      typingAgent: agent,
+      replies: (_viewer, root) => {
+        const reply = message(agent, "one", "Done", 2, [
+          ["e", root.id, "", "reply"],
+        ]);
+        replyId = reply.id;
+        return [reply];
+      },
+    });
+    await screen.findByText("Done");
+    await act(() => owner.session.agentLibrary.refresh());
+    act(() =>
+      setReplyTarget(
+        owner.session,
+        "review-image",
+        threadDraftKey("one", root.id),
+        replyId,
+      ),
+    );
+    const threadBox = screen.getByRole("textbox", { name: "Reply to thread" });
+    await waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
+    const empty = tag === "removed from an empty draft";
+    if (!empty) await user.type(threadBox, "once more");
+    if (tag !== "tagged")
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /^Remove (mention|agent) Comment agent/,
+        })[0] as HTMLElement,
+      );
+    const open = () =>
+      user.click(screen.getByRole("link", { name: "Open image attachment" }));
+    await open();
+    if (empty) {
+      // A second showing of the viewer must not forget the refusal.
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await open();
+    }
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    const box = await within(dialog).findByRole("textbox", {
+      name: "Reply to thread",
+    });
+    await user.type(box, " please");
+    expect(box.textContent?.includes("@Comment agent")).toBe(tag === "tagged");
+    const cancel = () =>
+      within(dialog).queryByRole("button", { name: "Cancel reply target" });
+    expect(cancel()).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
+    expect(event?.tags.some((t) => t[0] === "p" && t[1] === agent.pubkey)).toBe(
+      tag === "tagged",
+    );
+    expect(event?.tags).toContainEqual(["e", replyId, "", "reply"]);
+    await waitFor(() => expect(cancel()).toBeNull());
+  },
+);
+
+it.each([
+  ["viewer", "history"],
+  ["thread", "history"],
+  ["thread", "workspace"],
+] as const)(
+  "keeps a tag removed in the %s box out of both (%s)",
+  async (where, by) => {
+    const { user, openViewer } = await setupTaggedThread(by);
+    const remove = () =>
+      user.click(
+        screen.getAllByRole("button", {
+          name: /^Remove (mention|agent) Comment agent/,
+        })[0] as HTMLElement,
+      );
+    if (where === "thread") await remove();
+    let box = await openViewer();
+    if (where === "viewer") {
+      await waitFor(() => expect(box).toHaveTextContent("@Comment agent"));
+      await remove();
+    }
+    await waitFor(() => expect(box).not.toHaveTextContent("@Comment agent"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByRole("textbox", { name: "Reply to thread" }),
+    ).not.toHaveTextContent("@Comment agent");
+    box = await openViewer();
+    expect(box).not.toHaveTextContent("@Comment agent");
+  },
+);
+
+it.each([
+  [[["t", "dm"]]],
+  [[["t", "stream"], ["private"], ["t", "buzz.solo"]]],
+])(
+  "adds no workspace default to a picture comment in a DM or Solo chat (%j)",
+  async (channelTags) => {
+    const agent = keypair();
+    const { user, owner } = await setupReview({
+      kind: "image",
+      fromThread: true,
+      beneath: true,
+      typingAgent: agent,
+      workspaceAgent: true,
+      channelTags,
+    });
+    await act(() => owner.session.agentLibrary.refresh());
+    await act(() =>
+      owner.session.profiles.ensure([agent.pubkey], "foreground"),
+    );
+    await user.click(
+      await screen.findByRole("link", { name: "Open image attachment" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    if (channelTags.some((tag) => tag.includes("buzz.solo"))) {
+      expect(
+        within(dialog).queryByRole("complementary", { hidden: true }),
+      ).toBeNull();
+      return;
+    }
+    const show = screen.queryByRole("button", { name: "Show thread" });
+    if (show) await user.click(show);
+    const box = await within(dialog).findByRole("textbox", {
+      name: "Reply to thread",
+    });
+    expect(box).not.toHaveTextContent("@Comment agent");
+  },
+);
 
 it("a held video review sends no quick reaction and keeps its comment in its own draft", async () => {
   const { user, sign } = await setupReview({ kind: "video", held: true });

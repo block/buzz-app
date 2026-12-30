@@ -93,6 +93,14 @@ function scrimGeometry(dock: HTMLElement): CSSProperties {
   } as CSSProperties;
 }
 
+function sameStyle(a: CSSProperties, b: CSSProperties) {
+  const aKeys = Object.keys(a) as (keyof CSSProperties)[];
+  const bKeys = Object.keys(b) as (keyof CSSProperties)[];
+  return (
+    aKeys.length === bKeys.length && aKeys.every((key) => a[key] === b[key])
+  );
+}
+
 /** Follows the dock while the sheet is mounted: the composer grows as a reply
  * is typed, and the pane resizes with the window and its splits. */
 function useDockGeometry(dock: HTMLElement, mounted: boolean) {
@@ -102,12 +110,27 @@ function useDockGeometry(dock: HTMLElement, mounted: boolean) {
       ? {}
       : scrimGeometry(dock),
   });
+  const initialDock = useRef<HTMLElement | null>(mounted ? dock : null);
   const [style, setStyle] = useState(measure);
   // biome-ignore lint/correctness/useExhaustiveDependencies: measure reads only the dock.
   useLayoutEffect(() => {
-    if (!mounted) return;
-    const update = () => setStyle(measure());
-    update();
+    if (!mounted) {
+      initialDock.current = null;
+      return;
+    }
+    const update = () =>
+      setStyle((current) => {
+        const next = measure();
+        return sameStyle(current.sheet, next.sheet) &&
+          sameStyle(current.scrim, next.scrim)
+          ? current
+          : next;
+      });
+    if (initialDock.current === dock) {
+      initialDock.current = null;
+    } else {
+      update();
+    }
     const observer =
       typeof ResizeObserver === "undefined"
         ? undefined

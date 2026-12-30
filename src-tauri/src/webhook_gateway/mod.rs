@@ -97,16 +97,24 @@ impl Request {
         Ok(Self { method, path, body })
     }
 
+    fn get(path: String) -> Self {
+        Self {
+            method: reqwest::Method::GET,
+            path,
+            body: Vec::new(),
+        }
+    }
+
+    fn list_providers() -> Self {
+        Self::get("/v1/providers".into())
+    }
+
     fn list_integrations(after: Option<&str>) -> Result<Self, String> {
         let path = match after {
             Some(after) => format!("/v1/integrations?after={}", uuid(after)?),
             None => "/v1/integrations".into(),
         };
-        Ok(Self {
-            method: reqwest::Method::GET,
-            path,
-            body: Vec::new(),
-        })
+        Ok(Self::get(path))
     }
 
     fn delete_integration(id: &str) -> Result<Self, String> {
@@ -162,6 +170,18 @@ pub(crate) async fn webhook_gateway_discover(
     granted(manager, id, revision).await?;
     let gateway = discovered(&relay).await?;
     Ok(gateway.map(|origin| origin.origin().ascii_serialization()))
+}
+
+#[tauri::command]
+pub(crate) async fn webhook_gateway_list_providers(
+    manager: tauri::State<'_, PluginManager>,
+    host: tauri::State<'_, IdentityHost>,
+    id: String,
+    revision: String,
+    relay: String,
+) -> Result<Value, Failure> {
+    granted(manager, id, revision).await?;
+    call(host.inner(), &relay, &Request::list_providers()).await
 }
 
 #[tauri::command]

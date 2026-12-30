@@ -1,6 +1,7 @@
 import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import { activate } from "./navigation.mjs";
 import { markAllRead } from "./reading.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
@@ -85,7 +86,9 @@ const expandsInPlace = async (page, scope, text, dialogs = 0) => {
   await expect.poll(whole).toBe(true);
   await expect(detailsSheet(page)).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(dialogs);
-  await less.click();
+  // A list corrects its scroll around the resized row and ignores the pointer
+  // while it does, so a click released then is lost.
+  await activate(less);
   await expect.poll(whole).toBe(false);
 };
 
@@ -279,6 +282,9 @@ test.describe("Inline", () => {
     app,
   }) => {
     await open(page, app);
+    // Startup can report WebKit's ResizeObserver loop while the sidebar and
+    // search palette draw, so the raw check below starts here.
+    const startupErrors = app.report.errors.length;
     const [root] = roots(app);
     await clickRow(page, viewThread(page, root));
     await expect(sheet(page)).toBeVisible();
@@ -355,9 +361,9 @@ test.describe("Inline", () => {
     await showMore(sheet(page), "Long findings").click();
     await expect(sheet(page).getByText("Long findings")).toBeInViewport();
     expect(
-      app.report.errors.filter((message) =>
-        /ResizeObserver loop/i.test(message),
-      ),
+      app.report.errors
+        .slice(startupErrors)
+        .filter((message) => /ResizeObserver loop/i.test(message)),
     ).toEqual([]);
     await page.goBack();
     await expect(sheet(page)).toHaveCount(0);

@@ -70,10 +70,12 @@ export function MessageDataPreview({
   expression,
   provider,
   active = true,
+  example = false,
 }: {
   expression: string;
   provider: string;
   active?: boolean;
+  example?: boolean;
 }) {
   const [sample, setSample] = useState(() =>
     JSON.stringify(samplePayload(provider), null, 2),
@@ -85,16 +87,18 @@ export function MessageDataPreview({
     <section className={styles.cardPreview} aria-label="Card preview">
       <InlineHeader
         level={4}
-        title="Card preview"
+        title={example ? "Example post · Sample data" : "Card preview"}
         actions={
-          <Button
-            variant="link"
-            size="text"
-            aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? "Hide sample payload" : "Edit sample payload"}
-          </Button>
+          !example && (
+            <Button
+              variant="link"
+              size="text"
+              aria-expanded={editing}
+              onClick={() => setEditing(!editing)}
+            >
+              {editing ? "Hide sample payload" : "Edit sample payload"}
+            </Button>
+          )
         }
       />
       <div className={styles.section}>

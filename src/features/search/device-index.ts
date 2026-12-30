@@ -5,6 +5,7 @@ import {
   searchChannelId,
   searchMessageFromEvent,
 } from "../../app/shell/useSearchMessages";
+import { afterIdle } from "../../shared/after-idle";
 import type { EventData } from "../relay/events";
 import { deletionApplies } from "../relay/fold";
 import { editTarget, withLatestEdit } from "../relay/latest-edits";
@@ -20,6 +21,15 @@ export const DEVICE_ROWS = 20;
 export const DEVICE_MESSAGES_CAP = 50_000;
 
 const DROP_RETAIN_CAP = 2_000;
+
+/** Longest an idle run of parsing holds the main thread, give or take a
+ * message: opening a long thread brings hundreds at once. */
+const PARSE_SLICE_MS = 4;
+
+/** Most messages left unparsed; past it, the oldest are parsed at once. A
+ * hidden window is rarely idle enough to keep up, and ⌘K waits for what is
+ * left. */
+const UNPARSED_CAP = 2_000;
 
 /** Most ⌘K rows kept built between keys; consecutive keys mostly find the
  * same messages. */
@@ -96,7 +106,9 @@ function docOf(session: RelaySession, message: SearchMessage): FinderDoc {
  * Messages this device already received, searchable on every key. It is fed
  * only by what the session receives anyway: live traffic in channels you're
  * in, and the history of channels and threads you open. It reads nothing
- * from the relay. A dropped connection or a new session empties it, since
+ * from the relay. Messages are held as they arrive, and their Markdown is
+ * parsed for the search once the main thread is idle or a search needs it.
+ * A dropped connection keeps only the newest. A new session empties it, since
  * deletions made meanwhile may never arrive; so do signing out, a refusal,
  * or another account or community.
  */
@@ -104,6 +116,11 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   // ⌘K shows rows built from the event, so the corpus needn't keep the text.
   const corpus = createCorpus({ keepDocText: false });
   const indexed = new Map<string, IndexedMessage>();
+  /** Messages new or edited since the corpus last read them, by ID. */
+  const unparsed = new Set<string>();
+  /** Adds unparsed messages to the corpus for `forMs`, or until `keep` are
+   * left. */
+  let parse: ((forMs?: number, keep?: number) => void) | undefined;
   /** ⌘K rows built for recent hits, least recently found first. Emptied on
    * every change, so a row is never older than the index. */
   const recentRows = new Map<string, SearchMessage>();
@@ -129,6 +146,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   const clear = (dropTombstones = true) => {
     corpus.clear();
     indexed.clear();
+    unparsed.clear();
     if (dropTombstones) {
       tombstones.clear();
       edits.clear();
@@ -147,6 +165,34 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         ?.some((deletion) =>
           deletionApplies(deletion, event, session.relayAuthor),
         );
+    /** Notes the label a row was indexed with. One that differs from earlier
+     * rows' is cleared, so relabel redoes them all. */
+    const note = (labels: Map<string, string>, id: string, label: string) =>
+      labels.set(id, (labels.get(id) ?? label) === label ? label : "");
+    let cancelParse: (() => void) | undefined;
+    const parseWhenIdle = () => {
+      cancelParse ??= afterIdle(() => {
+        cancelParse = undefined;
+        parse?.(PARSE_SLICE_MS);
+        if (unparsed.size) parseWhenIdle();
+      });
+    };
+    parse = (forMs = Infinity, keep = 0) => {
+      const started = performance.now();
+      const added: FinderDoc[] = [];
+      for (const id of unparsed) {
+        if (unparsed.size <= keep || performance.now() - started >= forMs)
+          break;
+        unparsed.delete(id);
+        const held = indexed.get(id);
+        const message = held && rowOf(session, held.event);
+        if (!message) continue;
+        note(authors, message.authorId, authorLabel(session, message.authorId));
+        note(places, message.channelId, placeOf(session, message.channelId));
+        added.push(docOf(session, message));
+      }
+      if (added.length) corpus.add(added);
+    };
     // Deletions are applied before the messages beside them are taken, and
     // kept, so a message that arrives again later stays out.
     const ingest = (events: readonly EventData[]) => {
@@ -168,10 +214,13 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         edits.delete(id);
       }
       if (gone.size) corpus.remove((doc) => gone.has(doc.id));
-      const added: FinderDoc[] = [];
+      let added = false;
+      const add = (id: string) => {
+        unparsed.add(id);
+        added = true;
+      };
       // Edits are kept before the messages beside them are taken, and an
       // indexed message is indexed again with its new text.
-      const edited = new Set<string>();
       for (const event of events) {
         if (event.kind !== 40003) continue;
         const id = editTarget(event);
@@ -185,12 +234,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         )
           continue;
         edits.set(id, [...known.filter((edit) => edit !== last), event]);
-        edited.add(id);
-      }
-      for (const id of edited) {
-        const target = indexed.get(id)?.event;
-        const message = target && rowOf(session, target);
-        if (message) added.push(docOf(session, message));
+        if (indexed.has(id)) add(id);
       }
       // Access can change before the next notification.
       const searchable = new Map<string, boolean>();
@@ -208,14 +252,9 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           skippedChannels.add(channelId);
           continue;
         }
-        const message = rowOf(session, event);
-        if (!message) continue;
-        indexed.set(message.id, { event, channelId: message.channelId });
-        authors.set(message.authorId, authorLabel(session, message.authorId));
-        places.set(message.channelId, placeOf(session, message.channelId));
-        added.push(docOf(session, message));
+        indexed.set(event.id, { event, channelId });
+        add(event.id);
       }
-      if (added.length) corpus.add(added);
       // Past the cap, the oldest leave, down to 90% so a sort runs once per
       // tenth of the cap rather than on every message.
       if (indexed.size > cap) {
@@ -231,7 +270,9 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         }
         corpus.remove((doc) => oldest.has(doc.id));
       }
-      if (gone.size || added.length) changed();
+      if (unparsed.size > UNPARSED_CAP) parse?.(Infinity, UNPARSED_CAP);
+      if (unparsed.size) parseWhenIdle();
+      if (gone.size || added) changed();
     };
     // Lost access drops the channel's messages at once, so nothing from it
     // can be shown or opened.
@@ -330,6 +371,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         const before = revision;
         corpus.clear();
         indexed.clear();
+        unparsed.clear();
         ingest(retained);
         if (revision === before) changed();
       }
@@ -339,6 +381,8 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     ingest(stream.snapshot());
     return () => {
       attachedSession = undefined;
+      parse = undefined;
+      cancelParse?.();
       clearTimeout(pending);
       stopLive();
       stream.dispose();
@@ -373,6 +417,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     revision: () => revision,
     /** The best device matches for `query`, in `channelId` when given. */
     search(query: string, limit: number, channelId?: string) {
+      parse?.();
       return corpus.search(query, limit, channelId).hits.flatMap(({ doc }) => {
         const message = indexed.get(doc.id);
         const row =

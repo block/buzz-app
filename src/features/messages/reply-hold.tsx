@@ -152,6 +152,28 @@ export function StillHeld({
   return <ReplyHoldContext value={value}>{children}</ReplyHoldContext>;
 }
 
+/** The workspace's `composerDefault`, read by the reader whose main composer
+ * takes it. */
+export function useComposerDefault() {
+  return useContext(ClaimedDraft).composerDefault;
+}
+
+/** Starts another composer of that reader's draft from the same default. */
+export function ComposerDefaultScope({
+  value,
+  children,
+}: {
+  value: ReplyHold["composerDefault"];
+  children: ReactNode;
+}) {
+  const hold = useReplyHold();
+  const scoped = useMemo(
+    () => (value === undefined ? hold : { ...hold, composerDefault: value }),
+    [hold, value],
+  );
+  return <ReplyHoldContext value={scoped}>{children}</ReplyHoldContext>;
+}
+
 /** Marks the workspace's main reader. Only the one composer it marks keeps
  * held text; anything else it shows keeps its own draft. */
 export function HeldReplies({ children }: { children: ReactNode }) {

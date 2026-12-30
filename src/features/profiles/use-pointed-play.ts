@@ -89,11 +89,12 @@ export function usePlayWhilePointedAt<Props extends PointedHandlers>(
  * handlers on the portrait. */
 export function usePlayOnOpen<T extends HTMLElement>(
   picture: string | undefined,
+  enabled = true,
 ) {
-  const [ref, seen] = useSeenOnScreen<T>();
+  const [ref, seen] = useSeenOnScreen<T>(enabled);
   const [play, point] = usePlayWhilePointedAt(
     {},
-    seen ? (picture ?? "") : undefined,
+    enabled && seen ? (picture ?? "") : undefined,
   );
   return [ref, play, point] as const;
 }

@@ -40,10 +40,12 @@ import { conversationKindOf } from "../conversation/conversation-kind";
 import { useRowProfiles } from "../relay/react";
 import { MessageComposer } from "./MessageComposer";
 import { ImageReviewStage } from "./ImageReviewStage";
+import { ComposerDefaultScope } from "./reply-hold";
 import {
   ThreadBody,
   useThreadReplyBox,
   type MediaBranch,
+  type MediaReplyBox,
   type ThreadPanelProps,
 } from "./ThreadPanel";
 import { useMessageSelectionCopy } from "./selection-copy";
@@ -66,6 +68,8 @@ type MediaReviewViewerProps = {
   channelName: string;
   messageId: string;
   branch?: MediaBranch | undefined;
+  /** Set when a thread opened this, whose reply box the comment box matches. */
+  replyBox?: MediaReplyBox | undefined;
   initialTime: number;
   hasComments?: boolean;
   restoreFocus?: RefObject<HTMLElement | null>;
@@ -152,7 +156,19 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
   // The review's comment box is its own view's composer, not the page's.
   return (
     <ComposerScopeProvider local>
-      <ResolvedReview {...activeProps} view={view} threadError={threadError} />
+      <ComposerDefaultScope
+        value={
+          conversationKind === "dm"
+            ? undefined
+            : props.replyBox?.composerDefault
+        }
+      >
+        <ResolvedReview
+          {...activeProps}
+          view={view}
+          threadError={threadError}
+        />
+      </ComposerDefaultScope>
     </ComposerScopeProvider>
   );
 }

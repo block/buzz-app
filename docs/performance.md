@@ -90,11 +90,13 @@ an intersection observer), so being measured costs a build about the same
 however many rows it mounts.
 The browser build offloads BIP-340 signature verification to the local Node
 relay broker (`/api/relay/verify-signatures`) while JavaScript validates wire
-envelopes and hashes event IDs. The desktop app offloads both NIP-01 event ID
-hashing and BIP-340 signature verification in parallel to Rust
-(`relay_verify_events`), leaving wire validation in JavaScript, rehashing
-proof-cache hits locally, and falling back to local ID hashing with
-`relay_verify_signatures` for oversized or ill-formed-UTF-16 payloads.
+envelopes and hashes event IDs. The desktop app verifies `/query` and
+`/profiles/search` event arrays in parallel Rust inside `relay_http` before
+returning a binary IPC frame, and offloads other event batches (including live
+events) to `relay_verify_events` — leaving wire validation in JavaScript,
+rehashing proof-cache hits locally on the `relay_verify_events` path, and
+falling back to local ID hashing with `relay_verify_signatures` for oversized
+or ill-formed-UTF-16 payloads.
 
 ## Compare a change
 

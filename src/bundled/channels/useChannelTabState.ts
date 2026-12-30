@@ -1387,7 +1387,13 @@ export function useChannelTabState(
               !!detail && thread.pane === "main",
             )
           : saved && keep !== "always"
-            ? { ...next, ...saved }
+            ? {
+                ...next,
+                ...saved,
+                // An empty side pane is already hidden; changing its preferred
+                // open flag would re-render the workspace for no visible change.
+                paneOpen: sideEmpty(next) ? next.paneOpen : saved.paneOpen,
+              }
             : keep || host
               ? next
               : { ...next, mainSelected: undefined };

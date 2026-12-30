@@ -74,7 +74,7 @@ import {
   workflowRunsPath,
   workflowReadText,
 } from "../src/features/workflows/http.ts";
-import { decodeAgentObserver } from "./agent-observer.mjs";
+import { createAgentObserverDecoder } from "./agent-observer.mjs";
 import { openArchive } from "./archive.mjs";
 import { observerGeneration } from "../src/features/agents/observer.ts";
 import {
@@ -2476,6 +2476,7 @@ export function relayBrokerPlugin({
             };
             // Discovery that fails here leaves the default overlap.
             const { liveLag } = await getAuthority(relay).catch(() => ({}));
+            const observerDecoder = createAgentObserverDecoder(key, viewer);
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
               async (event) => finalizeEvent(event, key),
@@ -2490,16 +2491,44 @@ export function relayBrokerPlugin({
                     });
                 },
                 presence: (event) => write("presence", event),
-                telemetry: (event, generation) => {
-                  if (res.destroyed) return;
-                  try {
-                    write("observer", {
-                      frame: decodeAgentObserver(event, key, viewer),
-                      generation,
+                telemetry: (items) => {
+                  if (res.destroyed || !items.length) return;
+                  // Keep each SSE frame well under broker-live's 8 MiB MAX_FRAME.
+                  const maxBatchBytes = 2 * 1024 * 1024;
+                  let groupGeneration;
+                  let groupBytes = 0;
+                  let frames = [];
+                  const flushGroup = () => {
+                    if (!frames.length) return;
+                    write("observer-batch", {
+                      frames,
+                      generation: groupGeneration,
                     });
-                  } catch {
-                    // Rejected telemetry cannot break chat or leak payloads in logs.
+                    frames = [];
+                    groupBytes = 0;
+                  };
+                  for (const item of items) {
+                    if (res.destroyed) return;
+                    let frame;
+                    try {
+                      frame = observerDecoder.decode(item.event);
+                    } catch {
+                      // Rejected telemetry cannot break chat or leak payloads in logs.
+                      continue;
+                    }
+                    // Worst-case JSON.stringify expansion is 6x per UTF-16 code unit.
+                    const frameBytes = frame.plaintext.length * 6 + 256;
+                    if (
+                      frames.length &&
+                      (item.generation !== groupGeneration ||
+                        groupBytes + frameBytes > maxBatchBytes)
+                    )
+                      flushGroup();
+                    groupGeneration = item.generation;
+                    frames.push(frame);
+                    groupBytes += frameBytes;
                   }
+                  flushGroup();
                 },
                 state: (state) =>
                   writeState({
@@ -2568,6 +2597,7 @@ export function relayBrokerPlugin({
               knownRoutes.clear();
               res.off("drain", flushState);
               traffic.dispose();
+              observerDecoder.clear();
               clearInterval(keepAlive);
               streams.delete(streamId);
               res.destroy();

@@ -5000,3 +5000,590 @@ it("follows saved local Close and reopen for an unread DM missing from the relay
   writeView(h.session.scope, "hidden-dms", []);
   expect(dot()).toBe(true);
 });
+
+const unreadItems = (h: ReturnType<typeof setup>) =>
+  h.session.unread.inbox().items.filter(hasUnread);
+
+const frontierJournal = (viewerPubkey: string, at: number) =>
+  readJournal(
+    {
+      version: 1,
+      slot: "0".repeat(32),
+      clientId: "seed",
+      state: { frontiers: { [CHANNEL]: at }, overrides: {} },
+      localUnread: {},
+      lastCreatedAt: at,
+      revision: 1,
+      acceptedRevision: 1,
+    },
+    viewerPubkey,
+  );
+
+type V1SessionOptions = {
+  peer?: ReturnType<typeof keypair>;
+  viewer?: ReturnType<typeof keypair>;
+  extraMembers?: string[];
+  rows: unknown[];
+  totals: ReturnType<typeof totals>;
+  mentions?: string[];
+  mentionsAfter?: number;
+  read?:
+    | Record<string, unknown>
+    | ((path: string) => Promise<Response> | Response);
+  onWrite?: (intents: unknown[]) => void;
+  aux?: () => RelayEvent[];
+  byId?: (ids: string[]) => RelayEvent[];
+  frontierAt?: number;
+  extraReceive?: RelayEvent[];
+};
+
+function v1Session(opts: V1SessionOptions) {
+  const peer = opts.peer ?? keypair();
+  const viewer = opts.viewer ?? keypair();
+  const members = [viewer.pubkey, peer.pubkey, ...(opts.extraMembers ?? [])];
+  const h = setup(
+    memoryStorage(
+      {
+        v: 2,
+        marker: "100.5",
+        rows: opts.rows,
+        totals: opts.totals,
+        ...(opts.mentions ? { mentions: opts.mentions } : {}),
+        ...(opts.mentionsAfter !== undefined
+          ? { mentionsAfter: opts.mentionsAfter }
+          : {}),
+      },
+      CARRIED_FLAGS,
+    ),
+    "1",
+    peer,
+    viewer,
+    {
+      activityApi: {
+        request: async (path, body) => {
+          if (body && typeof body === "object" && "intents" in body) {
+            const intents = (body as { intents: unknown[] }).intents;
+            opts.onWrite?.(intents);
+            return Response.json({
+              outcomes: intents.map(() => "applied"),
+              rows: [],
+            });
+          }
+          if (typeof opts.read === "function") return opts.read(path);
+          return Response.json(
+            opts.read ?? {
+              rows: [],
+              totals: null,
+              marker: "100.5",
+              next: null,
+            },
+          );
+        },
+      },
+      ...(opts.aux || opts.byId
+        ? {
+            query: async (filters) => {
+              if (
+                filters.some((f) =>
+                  f.kinds?.some((k) => k === 39000 || k === 39002),
+                )
+              )
+                return [
+                  metadata(h.relayKey, CHANNEL, "general"),
+                  roster(h.relayKey, CHANNEL, members),
+                ];
+              if (filters.some((f) => f["#h"] && f.include_aux))
+                return opts.aux?.() ?? [];
+              const ids = filters.flatMap((f) => f.ids ?? []);
+              return ids.length ? (opts.byId?.(ids) ?? []) : [];
+            },
+          }
+        : {}),
+    },
+    undefined,
+    opts.frontierAt !== undefined
+      ? frontierJournal(viewer.pubkey, opts.frontierAt)
+      : undefined,
+  );
+  h.receive([
+    metadata(h.relayKey, CHANNEL, "general"),
+    roster(h.relayKey, CHANNEL, members),
+    ...(opts.extraReceive ?? []),
+  ]);
+  return { h, peer, viewer };
+}
+
+it("relay-listed unread threads whose viewer reply aged out still surface in Activity behind a newer local frontier", async () => {
+  const peer = keypair();
+  const root = message(peer, CHANNEL, "peer thread root", 10);
+  const reply = message(peer, CHANNEL, "peer follow-up", 12, [
+    ["e", root.id, "", "root"],
+    ["e", root.id, "", "reply"],
+  ]);
+  const newer = message(peer, CHANNEL, "newer timeline message", 50);
+  const rows = [
+    conversationRow(CHANNEL, { unread: false, preview: newer.id }),
+    threadRow(root.id, CHANNEL, { unread: true, preview: reply.id }),
+  ];
+  const marks: unknown[] = [];
+  const { h } = v1Session({
+    peer,
+    rows,
+    totals: totals({ thread: 1 }),
+    read: { rows, totals: totals({ thread: 1 }), marker: "100.6", next: null },
+    onWrite: (intents) => marks.push(...intents),
+    aux: () => [newer],
+    byId: (ids) => [root, reply].filter((e) => ids.includes(e.id)),
+    frontierAt: 50,
+  });
+  await h.session.unread.ensure();
+  const stop = h.session.unread.subscribeInbox(() => {});
+  try {
+    await vi.waitFor(() =>
+      expect(unreadItems(h).map((i) => i.preview)).toEqual(["peer follow-up"]),
+    );
+    expect(h.session.unread.following(CHANNEL, root.id)).toBe(true);
+    expect(
+      h.session.unread.activity(CHANNEL).items?.map((i) => i.preview),
+    ).toEqual(["peer follow-up"]);
+
+    const [item] = unreadItems(h);
+    if (!item) throw new Error("missing thread item");
+    await h.session.unread.markReadThrough(item.readThrough);
+    expect(unreadItems(h)).toEqual([]);
+    await vi.waitFor(() =>
+      expect(marks).toContainEqual({
+        type: "mark_through",
+        target: { channel_id: CHANNEL, root_id: root.id },
+        message_id: reply.id,
+      }),
+    );
+  } finally {
+    stop();
+  }
+});
+
+it("reconciles held unread_mentions behind a newer local frontier without list-driven by-id mention fetches", async () => {
+  const peer = keypair();
+  const viewer = keypair();
+  const topMention = message(peer, CHANNEL, "ping @viewer top", 20, [
+    ["p", viewer.pubkey],
+  ]);
+  const threadRoot = message(peer, CHANNEL, "old root", 15);
+  const threadMention = message(peer, CHANNEL, "ping @viewer thread", 22, [
+    ["e", threadRoot.id, "", "root"],
+    ["e", threadRoot.id, "", "reply"],
+    ["p", viewer.pubkey],
+  ]);
+  const unheldForumMentionId = hex("7");
+  const newer = message(peer, CHANNEL, "latest message", 50);
+  const mentions = [topMention.id, threadMention.id, unheldForumMentionId];
+  const rows = [conversationRow(CHANNEL, { unread: true, preview: newer.id })];
+  const byId: string[][] = [];
+  const { h } = v1Session({
+    peer,
+    viewer,
+    rows,
+    totals: totals({ channel: 1, mention: 3 }),
+    mentions,
+    mentionsAfter: 10,
+    read: {
+      rows,
+      totals: totals({ channel: 1, mention: 3 }),
+      unread_mentions: { ids: mentions, after: 10 },
+      marker: "100.6",
+      next: null,
+    },
+    aux: () => [newer, topMention, threadRoot, threadMention],
+    byId: (ids) => {
+      byId.push(ids);
+      return [];
+    },
+    frontierAt: 50,
+  });
+  await h.session.unread.ensure();
+  const stop = h.session.unread.subscribeInbox(() => {});
+  try {
+    await vi.waitFor(() =>
+      expect(unreadItems(h).map((i) => i.preview)).toEqual([
+        "ping @viewer thread",
+        "ping @viewer top",
+      ]),
+    );
+    // Unheld mention IDs (such as forum posts) must not trigger by-id fetches.
+    expect(byId).toEqual([]);
+    const [threadItem, topItem] = unreadItems(h);
+    expect(threadItem?.target).toEqual({
+      kind: "thread",
+      channelId: CHANNEL,
+      rootId: threadRoot.id,
+    });
+    if (!topItem || !threadItem) throw new Error("missing mention items");
+
+    await h.session.unread.markReadThrough(topItem.readThrough);
+    expect(unreadItems(h).map((i) => i.preview)).toEqual([
+      "ping @viewer thread",
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+it("retains unread_from behind a self-authored preview so a reminded thread appears in Activity", async () => {
+  const peer = keypair();
+  const viewer = keypair();
+  const root = message(peer, CHANNEL, "thread root", 10);
+  const peerReply = message(peer, CHANNEL, "reminder target", 12, [
+    ["e", root.id, "", "root"],
+    ["e", root.id, "", "reply"],
+  ]);
+  const selfReply = message(viewer, CHANNEL, "my later reply", 14, [
+    ["e", root.id, "", "root"],
+    ["e", root.id, "", "reply"],
+  ]);
+  const selfThreadRow = {
+    ...threadRow(root.id, CHANNEL, { unread: true, preview: selfReply.id }),
+    preview: {
+      id: selfReply.id,
+      pubkey: viewer.pubkey,
+      created_at: selfReply.created_at,
+    },
+    unread_from: peerReply.id,
+  };
+  const { h } = v1Session({
+    peer,
+    viewer,
+    rows: [selfThreadRow],
+    totals: totals({ thread: 1 }),
+    read: {
+      rows: [selfThreadRow],
+      totals: totals({ thread: 1 }),
+      marker: "100.6",
+      next: null,
+    },
+    aux: () => [],
+    byId: (ids) =>
+      [root, peerReply, selfReply].filter((e) => ids.includes(e.id)),
+  });
+  await h.session.unread.ensure();
+  const stop = h.session.unread.subscribeInbox(() => {});
+  try {
+    await vi.waitFor(() =>
+      expect(unreadItems(h).map((i) => i.preview)).toEqual(["reminder target"]),
+    );
+  } finally {
+    stop();
+  }
+});
+
+it("marking a mention read in an opened channel clears Activity without relighting the Dock or community badge", async () => {
+  const peer = keypair();
+  const viewer = keypair();
+  const mention = message(peer, CHANNEL, "hey @viewer", 20, [
+    ["p", viewer.pubkey],
+  ]);
+  const { h } = v1Session({
+    peer,
+    viewer,
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        muted: true,
+        preview: mention.id,
+      }),
+    ],
+    totals: totals({ mention: 1 }),
+    mentions: [mention.id],
+    mentionsAfter: 10,
+    extraReceive: [mention],
+  });
+  const badge = switcher(h);
+  await vi.waitFor(() => expect(badge()?.attention).toBe(1));
+  await h.session.unread.enterChannel(CHANNEL);
+  expect(badge()).toEqual({ unread: false, attention: 0 });
+
+  // Marking the mention read clears Activity immediately without relighting the badge.
+  await h.session.unread.markMessageRead(CHANNEL, mention.id);
+  expect(unreadItems(h)).toEqual([]);
+  expect(badge()).toEqual({ unread: false, attention: 0 });
+});
+
+it("reading a replayed mention during an in-flight since does not bounce back when that since lands", async () => {
+  const peer = keypair();
+  const viewer = keypair();
+  const mention = message(peer, CHANNEL, "replayed @viewer", 20, [
+    ["p", viewer.pubkey],
+  ]);
+  let reads = 0;
+  let releaseInFlight: (() => void) | undefined;
+  let releaseFollowUp: (() => void) | undefined;
+  const { h } = v1Session({
+    peer,
+    viewer,
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    totals: totals({ mention: 0 }),
+    mentions: [],
+    mentionsAfter: 10,
+    read: async () => {
+      reads++;
+      if (reads === 1) {
+        await new Promise<void>((r) => {
+          releaseInFlight = r;
+        });
+        return Response.json({
+          rows: [
+            conversationRow(CHANNEL, {
+              unread: false,
+              muted: true,
+              preview: mention.id,
+            }),
+          ],
+          totals: totals({ mention: 1 }),
+          unread_mentions: { ids: [mention.id], after: 10 },
+          marker: "100.6",
+          next: null,
+        });
+      }
+      await new Promise<void>((r) => {
+        releaseFollowUp = r;
+      });
+      return Response.json({
+        rows: [],
+        totals: totals({ mention: 0 }),
+        unread_mentions: { ids: [], after: 10 },
+        marker: "100.7",
+        next: null,
+      });
+    },
+  });
+  await vi.waitFor(() => expect(releaseInFlight).toBeDefined());
+  // Replayed mention arrives while since #1 is in flight; user reads it before since #1 lands.
+  h.receive([mention], { phase: "replay", channelId: CHANNEL });
+  expect(unreadItems(h)).toHaveLength(1);
+  await h.session.unread.markMessageRead(CHANNEL, mention.id);
+  expect(unreadItems(h)).toEqual([]);
+
+  // Wait until since #1 actually lands with `unread_mentions: [mention.id]` while
+  // follow-up since #2 is still held; Activity must stay clear.
+  releaseInFlight?.();
+  await vi.waitFor(() =>
+    expect(h.session.relayActivity?.snapshot().mentions).toEqual([mention.id]),
+  );
+  expect(unreadItems(h)).toEqual([]);
+
+  releaseFollowUp?.();
+  await vi.waitFor(() =>
+    expect(h.session.relayActivity?.snapshot().mentions).toEqual([]),
+  );
+  expect(unreadItems(h)).toEqual([]);
+});
+
+it("unauthorized live deletions do not hide mentions, and deleting one seen mention preserves remaining badge count and unrelated read mentions", async () => {
+  vi.useFakeTimers();
+  const peer = keypair();
+  const bystander = keypair();
+  const viewer = keypair();
+  const seenMention = message(peer, CHANNEL, "seen @viewer", 2000, [
+    ["p", viewer.pubkey],
+  ]);
+  const unseenMention = message(peer, CHANNEL, "unseen @viewer", 2010, [
+    ["p", viewer.pubkey],
+  ]);
+  const readElsewhere = message(peer, CHANNEL, "read elsewhere @viewer", 2020, [
+    ["p", viewer.pubkey],
+  ]);
+  let recounts = 0;
+  const { h } = v1Session({
+    peer,
+    viewer,
+    extraMembers: [bystander.pubkey],
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    totals: totals({ mention: 2 }),
+    mentions: [seenMention.id, unseenMention.id],
+    mentionsAfter: 1000,
+    read: (path) => {
+      if (path.includes("limit=1")) {
+        recounts++;
+        return Response.json({
+          rows: [],
+          totals: totals({ mention: 1 }),
+          next: null,
+          marker: "999.9",
+          reset: false,
+          unread_mentions: null,
+        });
+      }
+      return Response.json({
+        rows: [],
+        totals: null,
+        marker: "100.5",
+        next: null,
+      });
+    },
+    aux: () => [seenMention, readElsewhere],
+  });
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(1_000);
+  // `readElsewhere` is cleared by `mentionsAfter`; `seenMention` is unread.
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([seenMention.id]);
+
+  // Unauthorized kind 5 from bystander does not strip `seenMention` or trigger a recount.
+  const del = (signer: ReturnType<typeof keypair>) =>
+    signed(signer, {
+      kind: 5,
+      content: "",
+      tags: [
+        ["h", CHANNEL],
+        ["e", seenMention.id],
+      ],
+    });
+  h.receive([del(bystander)], { phase: "live", channelId: CHANNEL });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([seenMention.id]);
+  expect(recounts).toBe(0);
+
+  // A kind: 5 delete tagged k=7 (reaction) naming an unheld mention does not strip it or recount.
+  h.receive(
+    [
+      signed(bystander, {
+        kind: 5,
+        content: "",
+        tags: [
+          ["h", CHANNEL],
+          ["k", "7"],
+          ["e", unseenMention.id],
+        ],
+      }),
+    ],
+    { phase: "live", channelId: CHANNEL },
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.session.relayActivity?.snapshot().mentions).toContain(
+    unseenMention.id,
+  );
+  expect(recounts).toBe(0);
+
+  // Open channel so `seenMention` is seen (and `unseenMention` stays unheld -> attention 1).
+  const badge = switcher(h);
+  await h.session.unread.enterChannel(CHANNEL);
+  expect(badge()?.attention).toBe(1);
+
+  // Admin kind: 9005 deletion of `seenMention` (signer !== author) passes
+  // activity-binding, strips `seenMention` on recount, drops it from Activity,
+  // and keeps `readElsewhere` cleared and `unseenMention` on the badge.
+  h.receive(
+    [
+      signed(bystander, {
+        kind: 9005,
+        content: "",
+        tags: [
+          ["h", CHANNEL],
+          ["e", seenMention.id],
+        ],
+      }),
+    ],
+    { phase: "live", channelId: CHANNEL },
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(recounts).toBeGreaterThanOrEqual(1);
+  expect(h.session.relayActivity?.snapshot().mentions).toEqual([
+    unseenMention.id,
+  ]);
+  expect(badge()?.attention).toBe(1);
+  expect(unreadItems(h)).toEqual([]);
+});
+
+it("a recent HTTP-only mention read on another device clears on the next settled since, while later HTTP repair and replay arrivals stay unread until covered", async () => {
+  vi.useFakeTimers();
+  const peer = keypair();
+  const viewer = keypair();
+  const nowSec = Math.floor(Date.now() / 1_000);
+  const recentHttp = message(
+    peer,
+    CHANNEL,
+    "recent http @viewer",
+    nowSec - 60,
+    [["p", viewer.pubkey]],
+  );
+  const slowClockHttp = message(
+    peer,
+    CHANNEL,
+    "slow-clock http @viewer",
+    nowSec - 5,
+    [["p", viewer.pubkey]],
+  );
+  const replayed = message(peer, CHANNEL, "replayed @viewer", nowSec + 3_600, [
+    ["p", viewer.pubkey],
+  ]);
+  let phase: "listed" | "cleared" = "listed";
+  const sample: RelayEvent[] = [recentHttp];
+  const { h } = v1Session({
+    peer,
+    viewer,
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    totals: totals({ mention: 1 }),
+    mentions: [recentHttp.id],
+    mentionsAfter: nowSec - 10_000,
+    read: () =>
+      Response.json(
+        phase === "listed"
+          ? {
+              rows: [
+                conversationRow(CHANNEL, {
+                  unread: false,
+                  muted: true,
+                  preview: recentHttp.id,
+                }),
+              ],
+              totals: totals({ mention: 1 }),
+              unread_mentions: {
+                ids: [recentHttp.id],
+                after: nowSec - 10_000,
+              },
+              marker: "100.6",
+              next: null,
+            }
+          : {
+              rows: [],
+              totals: totals({ mention: 0 }),
+              unread_mentions: { ids: [], after: nowSec - 10_000 },
+              marker: "100.7",
+              next: null,
+            },
+      ),
+    aux: () => [...sample],
+  });
+  const triggerSince = async () => {
+    h.state({ status: "retrying", routes: [] });
+    h.state({ status: "connected", routes: [] });
+    h.establish(undefined, { route: "membership", continuous: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+  };
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([recentHttp.id]);
+
+  // Remote device reads `recentHttp`; next settled since clears it immediately
+  // even though it was sent only 60 s ago and admitted via HTTP.
+  phase = "cleared";
+  await triggerSince();
+  expect(h.session.relayActivity?.snapshot().mentions).toEqual([]);
+  expect(unreadItems(h)).toEqual([]);
+
+  // Both a slow-clock HTTP repair arrival and a fast-clock replay arrival after
+  // the last settled since stay unread in Activity and hover until covered.
+  sample.push(slowClockHttp);
+  await h.session.unread.refresh();
+  h.receive([replayed], { phase: "replay", channelId: CHANNEL });
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([
+    replayed.id,
+    slowClockHttp.id,
+  ]);
+  expect(
+    h.session.unread.activity(CHANNEL).mentions?.map((m) => m.messageId),
+  ).toEqual([replayed.id, slowClockHttp.id]);
+
+  // Once the next settled since covers their sequences, both clear.
+  await triggerSince();
+  expect(unreadItems(h)).toEqual([]);
+});

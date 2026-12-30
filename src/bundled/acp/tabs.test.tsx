@@ -16,7 +16,7 @@ import type { Agent, AgentViewProps } from "../../features/agents/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { RelayData } from "../../features/relay/service";
 import { approve, approved, type Config, DEFAULT_CONFIG } from "./config";
-import { READY } from "./harness";
+import { READY, type SignInNeeded } from "./harness";
 import { launchKey, modelCache } from "./models";
 import { AcpRuntime } from "./runtime";
 import { localSessions } from "./sessions";
@@ -47,14 +47,16 @@ const start: Config = {
 };
 
 function mount(
-  check = vi.fn(async (_: Config) => READY),
+  check = vi.fn(async (_: Config): Promise<string | SignInNeeded> => READY),
   initial = start,
   failing = 0,
   /** Saves wait for it, when given. */
   gate?: Promise<void>,
+  signIn = vi.fn(async (_: Config, _id: string, _signal: AbortSignal) => {}),
 ) {
   const { SettingsTab } = createTabs({
     check,
+    signIn: (_agent, config, id, signal) => signIn(config, id, signal),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
   });
@@ -329,6 +331,324 @@ it("shows Check pending on Check, and its failure apart from readiness", async (
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
+it("signs in with a method Check offers, cancels it, and checks again after one that works", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "Gemini API key is missing or not configured",
+    })
+    .mockResolvedValue(READY);
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        signals.push(signal);
+        finish = resolve;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Sign in before this harness can run. Gemini API key is missing or not configured",
+  );
+  const google = screen.getByRole("button", { name: "Sign in: Google" });
+  // The status node is there, empty, before sign-in starts.
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
+  await userEvent.click(google);
+  expect(signIn).toHaveBeenCalledWith(expect.anything(), "oauth", signals[0]);
+  // The pressed method keeps focus and shows it is waiting.
+  expect(google).toHaveAttribute("aria-busy", "true");
+  expect(google).toHaveFocus();
+  expect(button).toBeDisabled();
+  expect(status).toHaveTextContent("Waiting for you to finish signing in");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(signals[0]?.aborted).toBe(true);
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(google).not.toHaveAttribute("aria-busy", "true");
+  expect(status).toHaveTextContent("Sign-in cancelled.");
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Sign-in failed/)).toBeNull();
+  await userEvent.click(google);
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(check).toHaveBeenCalledTimes(2);
+  // The method went with the result, so focus moved to Check.
+  expect(button).toHaveFocus();
+});
+
+it("cancels a sign-in when the saved launch or its confirmation changes", async () => {
+  for (const change of [
+    (c: Config) => ({ ...c, args: [...c.args, "--other"] }),
+    (c: Config) => ({ ...c, approval: "" }),
+  ]) {
+    const check = vi.fn(async (_: Config) => ({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    }));
+    const signals: AbortSignal[] = [];
+    const signIn = vi.fn(
+      (_: Config, _id: string, signal: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          signals.push(signal);
+          signal.addEventListener("abort", () => resolve());
+        }),
+    );
+    const saved = await approve(start);
+    const { outside } = mount(check, saved, 0, undefined, signIn);
+    const button = screen.getByRole("button", { name: "Check" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in: Google" }),
+    );
+    outside(change(saved));
+    await waitFor(() => expect(signals[0]?.aborted).toBe(true));
+    expect(check).toHaveBeenCalledTimes(1);
+    cleanup();
+  }
+});
+
+it("tabs from the pressed sign-in method straight to Cancel", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [
+      { id: "oauth", name: "Google" },
+      { id: "key", name: "API key" },
+      { id: "vertex", name: "Vertex" },
+    ],
+    reason: "",
+  }));
+  const signIn = vi.fn(() => new Promise<void>(() => undefined));
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  expect(google).toHaveFocus();
+  await userEvent.tab();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+});
+
+it("moves focus to Check when a sign-in succeeds while Cancel has focus", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+});
+
+it("keeps Check focusable while it runs after a press", async () => {
+  let release!: (value: string) => void;
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce(READY)
+    .mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+  mount(check, await approve(start));
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await screen.findByText(READY);
+  await userEvent.click(button);
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).not.toHaveAttribute("disabled");
+  release(READY);
+});
+
+it("returns focus to the method when Cancel beats a sign-in that succeeded", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  finish();
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+it("returns focus from Cancel to the method when a sign-in fails", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let fail!: (reason: Error) => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  fail(new Error("Sign-in timed out. Try again."));
+  expect(await screen.findByText(/Sign-in failed/)).toBeVisible();
+  await waitFor(() => expect(google).toHaveFocus());
+});
+
+it("moves focus to Check after a sign-in even while edits disable it", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  google.focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+  expect(button).toHaveAttribute("aria-disabled", "true");
+});
+
+it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(google).toHaveFocus());
+  await userEvent.click(google);
+  await userEvent.keyboard("{Enter}");
+  expect(signIn).toHaveBeenCalledTimes(1);
+});
+
+it("leaves focus where it moved while a cancel settles", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let settle!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => {
+          settle = () => reject(signal.reason);
+        }),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  act(() => args.focus());
+  await act(async () => settle());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+  );
+  expect(args).toHaveFocus();
+});
+
+it("ties Sign in to the launch Check offered it for", async () => {
+  const initial = await approve(start);
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  const signIn = vi.fn(async () => {});
+  const { outside } = mount(check, initial, 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  // An unsaved harness choice can't sign in to the saved one.
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Gemini CLI (unverified)" }),
+  );
+  expect(google).toHaveAttribute("aria-disabled", "true");
+  // A launch saved elsewhere drops the result checked for the old one.
+  outside(await approve({ ...start, args: ["acp", "--other"] }));
+  expect(screen.queryByRole("button", { name: "Sign in: Google" })).toBeNull();
+  expect(signIn).not.toHaveBeenCalled();
+});
+
 it("won't save a new launch while Check runs, so its result stays current", async () => {
   let finish!: (text: string) => void;
   const check = vi.fn(
@@ -379,6 +699,7 @@ it("offers the models a launch has shown, with efforts only once selected", asyn
     } as never,
   );
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache,
     runtime: fakeRuntime(),
@@ -410,6 +731,7 @@ it("lists conversations and says when the harness can't replay them", async () =
     },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({ conversations: () => rows, replays: () => false }),
@@ -452,6 +774,7 @@ it("shows a conversation once the community lists its channel, and leaves out on
   saved.set("c1", { at: 1, id: "s1" });
   saved.set("c2", { at: 1, id: "s2" });
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: new AcpRuntime(
@@ -500,6 +823,7 @@ it("reads an open transcript again when its session's work ends", async () => {
   const listeners = new Set<() => void>();
   const transcript = vi.fn(async () => ({ turns: [] }));
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -531,6 +855,7 @@ it("says when an open transcript is missing earlier sessions", async () => {
     { key: "c1", channelId: "c1", at: 1, replayable: true },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -557,6 +882,7 @@ it.each(["inline", "tabbed"])(
     let readable = true;
     let changed = () => {};
     const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
       check: vi.fn(),
       cache: modelCache(localStorage),
       runtime: fakeRuntime({
@@ -646,6 +972,7 @@ it("mounts Settings and History on the real runtime, which React calls unbound",
     localStorage,
   );
   const { SettingsTab, HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime,
@@ -675,6 +1002,7 @@ describe("History focus", () => {
       replays,
     });
     const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
       check: vi.fn(),
       cache: modelCache(localStorage),
       runtime,
@@ -844,6 +1172,7 @@ it("asks which variables to keep once both sides changed them, without showing v
 
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
@@ -893,6 +1222,7 @@ it("splits its controls between Identity and Settings, each in one", () => {
 
 it("saves Identity while the launch it hides is incomplete", async () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),

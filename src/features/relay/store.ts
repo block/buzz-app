@@ -3,6 +3,7 @@ import { reactionTarget } from "./reaction-target";
 import {
   channelRowKind,
   rowProfileIds,
+  rowsProfileIds,
   messagePreview,
   viewerMember,
 } from "./membership";
@@ -52,6 +53,7 @@ import {
   hasTag,
   newer,
   tag,
+  type ReadFilter,
   type RelayEvent,
 } from "./events";
 import { USER_STATUS_KIND } from "./user-status-policy";
@@ -70,6 +72,7 @@ import {
   parseWindow,
   WINDOW_KINDS,
   WINDOW_PAGE_SIZE,
+  readWindow,
   windowFilter,
   type WindowCursor,
 } from "./window";
@@ -1342,7 +1345,7 @@ export function createChannelStore(
     liveDelivered = false,
   ) {
     try {
-      const ids = rows.flatMap(rowProfileIds);
+      const ids = rowsProfileIds(rows, directory.queries.limit?.());
       relayDebug("profiles warm", ids.length, "ids");
       await directory.queries.ensure(ids, "background", {
         withStatuses: true,
@@ -1605,7 +1608,8 @@ export function createChannelStore(
           // rows' thread summaries came with them.
           events = await retryRead(
             (signal) =>
-              source.read(
+              readWindow(
+                source,
                 [windowFilter(channelId, cursor, chunk, true, false)],
                 { signal },
               ),
@@ -1696,6 +1700,7 @@ export function createChannelStore(
         setWindowEvents(state, merged);
         if (slide) dropStrayTraffic(state);
         setWindow(state, { rows });
+        void fetchProfiles(state.snapshot.rows);
       }
       if (failure !== undefined) throw failure;
     } catch (error) {
@@ -1867,11 +1872,13 @@ export function createChannelStore(
   ) {
     if (!transport) throw new Error("Relay is unavailable");
     const source = transport;
-    const filters = [windowFilter(channelId, cursor, limit, full, true)];
+    const filters: [ReadFilter, ...ReadFilter[]] = [
+      windowFilter(channelId, cursor, limit, full, true),
+    ];
     if (withNotices && !cursor)
       filters.push(noticeFilter(channelId, source.relayAuthor, null));
     const read = (signal?: AbortSignal) =>
-      source.read(filters, {
+      readWindow(source, filters, {
         ...settings,
         ...(signal ? { signal } : {}),
       });
@@ -2220,9 +2227,11 @@ export function createChannelStore(
       const source = transport;
       const events = await retryRead(
         (attempt) =>
-          source.read([windowFilter(channelId, cursor, SEEK_PAGE, full)], {
-            signal: attempt,
-          }),
+          readWindow(
+            source,
+            [windowFilter(channelId, cursor, SEEK_PAGE, full)],
+            { signal: attempt },
+          ),
         signal,
       );
       return parseWindow(channelId, cursor, source.relayAuthor, events);
@@ -5470,6 +5479,28 @@ export function createChannelStore(
   async function findGroups(
     settings?: ChannelReadOptions & { ids?: readonly string[] },
   ): Promise<readonly ChannelSummary[]> {
+    const generation = epoch;
+    try {
+      return await readGroups(settings);
+    } catch (error) {
+      // Losing access to any channel cancels every read under way. One such
+      // change restarts this one, as readDirectory does; further changes and
+      // network failures keep the caller's retry.
+      if (
+        !disposed &&
+        !settings?.signal?.aborted &&
+        isAbort(error) &&
+        generation !== epoch &&
+        revokedEpoch === epoch
+      )
+        return readGroups(settings);
+      throw error;
+    }
+  }
+  /** One attempt at `findGroups`; an access change meanwhile cancels it. */
+  async function readGroups(
+    settings?: ChannelReadOptions & { ids?: readonly string[] },
+  ): Promise<readonly ChannelSummary[]> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
     const { ids: only, ...read } = settings ?? {};
@@ -6735,11 +6766,13 @@ export function createChannelStore(
       );
       if (disposed || generation !== epoch) return;
       // Live events reach everyone at once. Spread the resulting profile reads.
-      void fetchProfiles(
-        state.snapshot.rows.slice(-12),
-        undefined,
-        liveDelivered,
+      const edited = new Set(
+        incoming.filter((event) => event.kind === 40003).flatMap(targetIds),
       );
+      const liveRows = state.snapshot.rows.filter(
+        (row, index, rows) => index >= rows.length - 12 || edited.has(row.id),
+      );
+      void fetchProfiles(liveRows, undefined, liveDelivered);
     }
     for (const channelId of changedChannels) {
       const tail = tails.peek(channelId);

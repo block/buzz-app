@@ -22,6 +22,7 @@ import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { ChannelLifecycleCapability } from "./channel-lifecycle";
 import type { RelayEvent } from "./events";
+import { deletionApplies } from "./fold";
 import { relayedFromClaim } from "./relayed-from";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
@@ -74,6 +75,8 @@ export type RelayActivityBinding = Readonly<{
   visibility?: Pick<ChannelLifecycleCapability, "snapshot" | "subscribe">;
   /** The relay's own key, which signs the read-state signal. */
   relayAuthor?: string | undefined;
+  /** Signing authority for attributed-owner deletions (`deletionApplies`). */
+  signingAuthority?: string | undefined;
   /** A live-only REQ on the current connection; undefined without one. */
   follow?: (
     filters: readonly OwnFilter[],
@@ -124,6 +127,7 @@ function liveObserver(
   isDm: RelayActivityBinding["isDm"],
   followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
+  signingAuthority?: string | undefined,
 ) {
   const seen = new Set<string>();
   return (
@@ -163,10 +167,16 @@ function liveObserver(
       const mayTargetUnknown = deletionMayTargetUnknownMention(item);
       for (const [name, id] of item.tags) {
         if (name !== "e" || !id) continue;
+        const target = eventLookup?.(id);
+        if (
+          target &&
+          item.kind !== 9005 &&
+          !deletionApplies(item, target, signingAuthority)
+        )
+          continue;
         targets ??= new Set();
         targets.add(id);
         if (!possibleMention) {
-          const target = eventLookup?.(id);
           if (target ? isViewerMention(target, viewer) : mayTargetUnknown)
             possibleMention = true;
         }
@@ -334,6 +344,7 @@ export function bindRelayActivity({
   subscribeMuted,
   visibility,
   relayAuthor,
+  signingAuthority,
   follow,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
@@ -515,6 +526,7 @@ export function bindRelayActivity({
       isDm,
       followed,
       event,
+      signingAuthority,
     ),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>

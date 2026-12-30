@@ -1751,6 +1751,8 @@ function ChannelWorkspace({
   const pendingReturn = useRef<{
     from: string;
     target: string;
+    /** The pane the close was in; main if any close awaiting the return was. */
+    pane: "main" | "side";
     reopen?: PanelOpening;
   }>(undefined);
   const visitPanel = useCallback(
@@ -1953,6 +1955,7 @@ function ChannelWorkspace({
         ...pending,
         from: current.id,
         target: targetKey(fallback),
+        pane: pending?.pane === "main" ? "main" : pane,
       };
   };
   const [mediaReview, setMediaReview] = useState<{
@@ -2409,14 +2412,18 @@ function ChannelWorkspace({
       // A panel opened before the close's return landed supersedes that
       // close, unless it has since closed or the return went elsewhere.
       const returned = pendingReturn.current;
-      const reopen =
-        returned?.reopen &&
+      const landed =
+        returned &&
         navigation.entryId !== returned.from &&
-        targetKey(navigation.target) === returned.target &&
+        targetKey(navigation.target) === returned.target
+          ? returned
+          : undefined;
+      const reopen =
+        landed?.reopen &&
         [tabState.getSelected(), tabState.getMainSelected()].includes(
-          panelTabId(returned.reopen),
+          panelTabId(landed.reopen),
         )
-          ? returned.reopen
+          ? landed.reopen
           : undefined;
       if (returned && navigation.entryId !== returned.from)
         pendingReturn.current = undefined;
@@ -2464,7 +2471,10 @@ function ChannelWorkspace({
       tabState.enterVisit(
         `${navigation.entryId}:${detail ? "detail" : routedThread ? "thread" : "channel"}`,
         detail && !detailReply ? undefined : fromSide,
-        !!detail,
+        // The visit was left before the side pane changed, and a close in the
+        // main pane must not undo that. A panel opened since is selected after
+        // this, so that Back from it doesn't show it here.
+        landed?.pane === "main" && !reopen ? "always" : !!detail,
         detail && currentId
           ? { channelId: currentId, target: detail.target }
           : undefined,

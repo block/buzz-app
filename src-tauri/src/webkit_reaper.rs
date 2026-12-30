@@ -23,9 +23,9 @@ const NETWORK_GRACE: u8 = 10;
 
 /// A process, told from a later one reusing its pid by when it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Process {
-    pid: i32,
-    started: (u64, u64),
+pub(crate) struct Process {
+    pub(crate) pid: i32,
+    pub(crate) started: (u64, u64),
 }
 
 struct Seen {
@@ -112,7 +112,7 @@ fn check_with_grace(
 pub(crate) use macos::install;
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use std::{cell::RefCell, ptr::NonNull};
 
     use block2::RcBlock;
@@ -128,7 +128,7 @@ mod macos {
     const NETWORK_BINARY: &[u8] = b"/com.apple.WebKit.Networking";
 
     /// The running process `pid`, if its executable path ends with `binary`.
-    pub(super) fn process(pid: libc::pid_t, binary: &[u8]) -> Option<Process> {
+    pub(crate) fn process(pid: libc::pid_t, binary: &[u8]) -> Option<Process> {
         // SAFETY: all zeroes is a valid `proc_bsdinfo`.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -148,7 +148,7 @@ mod macos {
 
     /// Finder and login launches discard stderr, so also use the unified log.
     /// Filter Buzz's messages for "WebKit".
-    fn log(message: &str) {
+    pub(crate) fn log(message: &str) {
         eprintln!("{message}");
         if let Ok(message) = std::ffi::CString::new(message) {
             // SAFETY: "%s" takes the one NUL-terminated string passed.

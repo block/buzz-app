@@ -360,8 +360,8 @@ type ThreadReading = Readonly<{
   /** The move navigates to the thread's new address. */
   routed: boolean;
   place: ThreadPlace;
-  /** The reply under the New messages line. */
-  line: string | null;
+  /** The reply under the New messages line, or a failed read still to decide it. */
+  line: Readonly<{ id: string | null; failed?: true }>;
   expanded: ReadonlySet<string>;
   expandedActivity: ReadonlySet<string>;
   openRelays: ReadonlySet<string>;
@@ -1156,20 +1156,16 @@ function ThreadMessages({
   );
   // Back/Forward to a visit with a recorded place returns there instead of
   // replaying its opening, unless that place can no longer be shown.
-  const [lostPlace, setLostPlace] = useState<object>();
-  // A thread moved here reads on where it was. The route of its new address
-  // is that same move, not another opening of it.
+  const [lostPlace, setLostPlace] = useState<AbortSignal>();
+  // A thread moved here reads on where it was, until another opening of it.
+  // The route of its new address is that same move.
+  const [continuing, setContinuing] = useState(reading);
   const [movedBy, setMovedBy] = useState<string>();
-  if (reading && navigation && movedBy === undefined)
-    setMovedBy(navigation.openingId);
-  const continuing =
-    reading &&
-    lostPlace !== reading &&
-    (!navigation ||
-      (reading.routed &&
-        (movedBy ?? navigation.openingId) === navigation.openingId))
-      ? reading
-      : undefined;
+  if (continuing && navigation && navigation.openingId !== movedBy) {
+    if (continuing.routed && movedBy === undefined)
+      setMovedBy(navigation.openingId);
+    else setContinuing(undefined);
+  }
   const returning =
     !continuing &&
     !!navigation?.traversal &&
@@ -1587,7 +1583,7 @@ function ThreadMessages({
   }>(() => ({
     opening,
     ...(localOnly && { id: null }),
-    ...(reading && { id: reading.line }),
+    ...reading?.line,
   }));
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
@@ -2439,7 +2435,10 @@ function ThreadMessages({
       controller.positioned && unreadBoundary !== undefined
         ? {
             place: currentPlace(),
-            line: unreadBoundary,
+            line: {
+              id: unreadBoundary,
+              ...(boundary.failed && { failed: true }),
+            },
             expanded,
             expandedActivity,
             openRelays,
@@ -2825,8 +2824,10 @@ function ThreadMessages({
         }
         if (!restoredId) {
           revealed.current = undefined;
-          setLostPlace(restoreVisit);
-          if (continuing) setBoundary({ opening: boundary.opening });
+          if (continuing) {
+            setContinuing(undefined);
+            setBoundary({ opening: boundary.opening });
+          } else setLostPlace(navigation?.signal);
           return;
         }
         restoredVisit.current = restoreVisit;

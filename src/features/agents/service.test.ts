@@ -40672,6 +40672,140 @@ it("binds a self-hosted agent from its listing alone, and saves its config", asy
   }
 });
 
+describe("a self-hosted agent whose settings name no effort", () => {
+  const subject = (type: Subject["type"]): Subject => ({
+    owner: viewer,
+    community: "https://relay.example.test",
+    subject: sibling,
+    channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+    type,
+  });
+  const head = (content: object) =>
+    finalizeEvent(
+      {
+        kind: 45010,
+        created_at: 1,
+        content: JSON.stringify({ version: 1, ...content }),
+        tags: [["op", "create"]],
+      },
+      generateSecretKey(),
+    ) as RelayEvent;
+  const bound = async (save: ReturnType<typeof vi.fn>) => {
+    const instructions = subject("buzz.agent.instructions");
+    const settings = subject("buzz.agent.settings");
+    let attached = false;
+    coordinators.make = (_, store) => ({
+      attach: vi.fn(async () => {
+        if (attached) return;
+        attached = true;
+        for (const [side, content] of [
+          [instructions, { text: "Synced." }],
+          [settings, { agentType: "example/echo", settings: { model: "m1" } }],
+        ] as const) {
+          store.markBound(side);
+          store.applyRead(side, store.capture(side), {
+            kind: "head",
+            event: head(content),
+          });
+        }
+      }),
+      binding: () =>
+        attached
+          ? {
+              instructions: { mode: "synced", subject: instructions },
+              settings: { mode: "synced", subject: settings },
+            }
+          : undefined,
+      remove: vi.fn(async () => {}),
+      exclusive: vi.fn((_: string, work: () => Promise<unknown>) => work()),
+      save,
+      history: () => [],
+      dispose: vi.fn(),
+    });
+    const { service } = await setup({
+      syncedSettings: {
+        schema: { model: "string", effort: "string" },
+        withSynced: (config, settings) => ({ ...config, ...settings }),
+      },
+      listed: [
+        record(sibling, {
+          tags: [
+            ["d", sibling],
+            ["runtime", "example/echo"],
+            ["remote", "self-hosted"],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(attached).toBe(true));
+    const agent = service.find(sibling);
+    if (!agent?.configBase) throw new Error("Missing synced config");
+    const { instructions: i = null, settings: t = null } = agent.configBase;
+    return { service, agent, base: { instructions: i, settings: t } };
+  };
+  afterEach(() => {
+    coordinators.make = undefined;
+  });
+
+  it("saves an Instructions-only edit without counting Settings as edited", async () => {
+    const save = vi.fn(
+      async (_agent: unknown, _config: unknown, _sides: object) => ({
+        instructions: { status: "saved", head: head({ text: "Ship small." }) },
+      }),
+    );
+    const { service, agent, base } = await bound(save);
+    const onRevision = vi.fn();
+    await service.save(
+      sibling,
+      {
+        config: {
+          ...(agent.config as object),
+          instructions: "Ship small.",
+          effort: "",
+        },
+        base: { instructions: base.instructions },
+      },
+      onRevision,
+    );
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0]?.[2]).toEqual({
+      instructions: base.instructions,
+    });
+    expect(onRevision).toHaveBeenCalledWith("instructions", expect.any(String));
+  });
+
+  it("still saves and confirms Settings when Instructions is refused", async () => {
+    const saved = head({
+      agentType: "example/echo",
+      settings: { model: "m2" },
+    });
+    const save = vi.fn(
+      async (_agent: unknown, _config: unknown, sides: object) =>
+        "instructions" in sides
+          ? { instructions: { status: "conflict" } }
+          : { settings: { status: "saved", head: saved } },
+    );
+    const { service, agent, base } = await bound(save);
+    const onRevision = vi.fn();
+    await expect(
+      service.save(
+        sibling,
+        {
+          config: {
+            ...(agent.config as object),
+            instructions: "Ship small.",
+            model: "m2",
+          },
+          base,
+        },
+        onRevision,
+      ),
+    ).rejects.toThrow("changed elsewhere");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(onRevision).toHaveBeenCalledExactlyOnceWith("settings", saved.id);
+  });
+});
+
 it.each(["another watch", "the one-shot's prompt"] as const)(
   "never replays a relay agent's one-shot another copy ran when this copy reads %s changed on the relay before a save",
   async (changed) => {

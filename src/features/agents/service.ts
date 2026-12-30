@@ -5574,12 +5574,29 @@ export class AgentsService extends Service implements Agents {
           throw new Error(
             "Its config hasn't arrived from the relay yet. Try again in a moment.",
           );
-        await this.saveSynced(
-          selfHosted,
-          change.config as object,
-          change.base,
-          onRevision,
-        );
+        // Each side its editor opened saves alone, so a side it never
+        // touched can't count as edited, and one refusal doesn't stop the
+        // other side from saving.
+        const sides = change.base && (Object.keys(change.base) as Side[]);
+        if (!sides?.length)
+          await this.saveSynced(
+            selfHosted,
+            change.config as object,
+            change.base,
+            onRevision,
+          );
+        else {
+          const failures: string[] = [];
+          for (const side of sides)
+            await this.saveSynced(
+              selfHosted,
+              change.config as object,
+              change.base,
+              onRevision,
+              side,
+            ).catch((error: unknown) => failures.push(message(error)));
+          if (failures.length) throw new Error(failures.join(" "));
+        }
       }
       if (change.attention || change.watchEnabled) {
         // Its owner's edit, saved to the relay, where its server reads it.

@@ -87,8 +87,16 @@ test("search reopens on the message just opened, with the same messages around i
   const before = await rows.allInnerTexts();
   const asked = searches;
   // Near the top, then deep among messages this device had not received.
-  for (const index of [13, 70]) {
+  for (const [index, scroll] of [
+    [3, -10_000],
+    [78, 10_000],
+  ]) {
     const opened = notes.nth(index);
+    // A reopened search holds its place until someone scrolls, which only
+    // the wheel does: a scripted scroll is put back.
+    await page.mouse.move(500, 500);
+    await page.mouse.wheel(0, scroll);
+    await expect(opened).toBeInViewport({ ratio: 1 });
     await opened.scrollIntoViewIfNeeded();
     const at = (await opened.boundingBox())?.y;
     await opened.click();

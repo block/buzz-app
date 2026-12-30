@@ -1055,6 +1055,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         nsec_restore_install,
         nsec_restore_cancel,
         app_agents::app_agent_list,
+        app_agents::transfer::app_agent_transfer_list,
+        app_agents::transfer::app_agent_transfer_send,
+        app_agents::transfer::app_agent_transfer_receive,
+        app_agents::transfer::app_agent_transfer_cancel,
+        app_agents::transfer::app_agent_transfer_resume,
+        app_agents::transfer::app_agent_transfer_cleanup,
         app_agents::app_agent_create,
         app_agents::app_agent_set_protection,
         app_agents::app_agent_protection_defaults,
@@ -1571,6 +1577,15 @@ pub fn run() {
                 }
             });
             app.manage(credentials);
+            app.manage(app_agents::transfer::TransferHost {
+                host: agents.clone(),
+                state: app.state::<agent_state::AgentState>().inner().clone(),
+                identity: app.state::<IdentityHost>().inner().clone(),
+                fi: app
+                    .state::<federated_identity::FederatedIdentity>()
+                    .inner()
+                    .clone(),
+            });
             app.manage(agents);
             Ok(())
         });

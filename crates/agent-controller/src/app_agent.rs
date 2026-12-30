@@ -11,6 +11,9 @@ use crate::{Credentials, ProtectionBinding, ProtectionDefaults, Result, Secret};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod transfer;
+pub use transfer::{PausedAgent, TransferPlan};
+
 /// What a plugin agent may publish: a deletion (5), a reaction (7), a message
 /// (9), a channel member change (9000, 9001), edit (9002), creation (9007),
 /// deletion (9008), join (9021) or leave (9022), typing (20002), an edit of its
@@ -1001,6 +1004,7 @@ impl AppAgents {
         let shared = prepared.adopted && credentials.read(&id, &agent.pubkey)?.is_some();
         let mut pushed = false;
         let added = self.update_state(|agents, format| {
+            self.require_not_paused(&agent.pubkey)?;
             // A deleted row awaiting its community cleanup is taken back.
             if prepared.adopted
                 && agents
@@ -1331,7 +1335,7 @@ impl AppAgents {
     /// before the rows go with app data. Absence is success, so it repeats safely.
     pub fn delete_keys(&self, credentials: &dyn Credentials) -> Result<()> {
         let _keys = self.keys_lock()?;
-        for agent in self.list()?.into_iter().filter(|agent| !agent.deleted) {
+        for agent in self.for_erase()?.into_iter().filter(|agent| !agent.deleted) {
             credentials.delete(&agent.credential_id(), &agent.pubkey)?;
         }
         Ok(())

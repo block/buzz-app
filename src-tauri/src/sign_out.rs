@@ -73,6 +73,7 @@ const KEPT: Kept = &[
             "identities.json",
             buzz_agent_controller::JOINED,
             "protection.json",
+            "transfers",
         ],
     ),
     (migrate_agents::LEGACY, &["identities.json"]),

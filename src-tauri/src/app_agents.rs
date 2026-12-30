@@ -18,6 +18,8 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+pub(crate) mod transfer;
+
 use crate::federated_identity::{
     agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
@@ -88,7 +90,7 @@ impl AppAgentHost {
         tokens.watch(move || {
             Ok(listed
                 .clone()?
-                .list()?
+                .for_erase()?
                 .into_iter()
                 .map(|agent| (agent.owner, agent.pubkey))
                 .collect())
@@ -2463,7 +2465,7 @@ mod tests {
 
     /// Saved keys in memory; `gate` holds the next read once it is called.
     #[derive(Default)]
-    struct Gated(
+    pub(super) struct Gated(
         Mutex<HashMap<String, String>>,
         Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     );
@@ -2498,7 +2500,7 @@ mod tests {
     }
 
     /// The owner's NIP-OA tag for `agent`, from a fixed owner key.
-    fn attestation(agent: &str) -> Vec<String> {
+    pub(super) fn attestation(agent: &str) -> Vec<String> {
         use secp256k1::{schnorr, Keypair, SecretKey};
         use sha2::{Digest, Sha256};
         let mut bytes = [0; 32];

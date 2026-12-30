@@ -1074,7 +1074,7 @@ pub(crate) fn forget_registry(
     agents: &buzz_agent_controller::AppAgents,
     open: &dyn Fn(&str) -> Box<dyn KeyStore>,
 ) -> Result<(), String> {
-    for agent in agents.list().map_err(|error| error.to_string())? {
+    for agent in agents.for_erase().map_err(|error| error.to_string())? {
         if agent_key(&agent.pubkey).is_ok() {
             open(&agent.pubkey).delete()?;
             open(&owner_key(&agent.pubkey)).delete()?;

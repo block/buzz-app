@@ -1918,3 +1918,88 @@ fn the_last_membership_ignores_unfinished_joins_and_counts_live_ones() {
     assert!(!agents.is_last_membership(&agent.pubkey, RELAY).unwrap());
     assert!(!agents.is_last_membership(&agent.pubkey, OTHER).unwrap());
 }
+
+#[test]
+fn transfer_preserves_joined_identity_and_repairs_only_absent_keys() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let from = Memory::default();
+    let to = Memory::default();
+    let (old, row) = created(src.path(), &from);
+    let (new, other) = created(dest.path(), &to);
+    let key = row.read_key(&from).unwrap();
+    let joined = old
+        .join(&row.pubkey, RELAY, "wss://second.example", None, &from)
+        .unwrap();
+    let item = PausedAgent {
+        transfer_id: "move".into(),
+        item_id: "one".into(),
+        rows: vec![row.clone(), joined.clone()],
+        rollback: "sealed".into(),
+    };
+    old.pause_transfer(&owner(), std::slice::from_ref(&item), |_| Ok(()))
+        .unwrap();
+    let reopened = AppAgents::open(src.path().join("agents/identities.json"));
+    assert!(reopened.list().unwrap().is_empty());
+    assert_eq!(reopened.for_erase().unwrap(), item.rows);
+    assert!(row.read_key(&from).is_ok());
+    let check = || new.check_transfer(&owner(), &item.rows, &key, &to);
+    let install = || new.install_transfer(&owner(), &item.rows, &key, &to, |_| Ok(()));
+    assert_eq!(check().unwrap(), TransferPlan::Install);
+    assert!(new
+        .check_transfer(&other.pubkey, &item.rows, &key, &to)
+        .is_err());
+    let mut forged = item.rows.clone();
+    forged[0].auth = "[]".into();
+    assert!(new.check_transfer(&owner(), &forged, &key, &to).is_err());
+    assert!(new
+        .install_transfer(&owner(), &item.rows, &key, &to, |_| Err(
+            "storage full".into()
+        ))
+        .is_err());
+    assert_eq!(new.list().unwrap(), std::slice::from_ref(&other));
+    assert!(row.read_key(&to).is_err());
+    assert_eq!(install().unwrap(), TransferPlan::Install);
+    assert_eq!(install().unwrap(), TransferPlan::Existing);
+    to.delete(&joined.credential_id(), &row.pubkey).unwrap();
+    set(&to.1.read, true);
+    assert!(check().is_err());
+    set(&to.1.read, false);
+    assert_eq!(check().unwrap(), TransferPlan::Repair);
+    assert_eq!(install().unwrap(), TransferPlan::Repair);
+    assert!(joined.read_key(&to).is_ok());
+    new.rename(&row.pubkey, "Renamed").unwrap();
+    assert!(check().is_err());
+    assert!(install().is_err());
+    assert_eq!(new.get(&other.pubkey, RELAY).unwrap(), other);
+    reopened.remove_paused(&item, &from).unwrap();
+    assert!(reopened.paused().unwrap().is_empty());
+    assert!(row.read_key(&from).is_err());
+    assert!(joined.read_key(&from).is_err());
+    assert!(row.read_key(&to).is_ok());
+}
+
+#[test]
+fn transfer_can_restore_after_interruption_between_identity_files() {
+    let source = tempfile::tempdir().unwrap();
+    let keys = Memory::default();
+    let (store, row) = created(source.path(), &keys);
+    store
+        .join(&row.pubkey, RELAY, "wss://second.example", None, &keys)
+        .unwrap();
+    let paused = PausedAgent {
+        transfer_id: "move".into(),
+        item_id: "item".into(),
+        rows: store.list().unwrap(),
+        rollback: "sealed".into(),
+    };
+    FAIL_RENAME.with(|count| count.set(3));
+    assert!(store
+        .pause_transfer(&owner(), std::slice::from_ref(&paused), |_| Ok(()))
+        .is_err());
+    assert_eq!(store.paused().unwrap().len(), 1);
+    assert_eq!(store.list().unwrap().len(), 1);
+    store.resume_transfer(&paused, &keys, || Ok(())).unwrap();
+    assert_eq!(store.list().unwrap(), paused.rows);
+    assert!(store.paused().unwrap().is_empty());
+}

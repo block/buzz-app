@@ -261,7 +261,9 @@ export function builderlabType(
       },
       remove: ({ pubkey, signal }) =>
         pinned(signal, async (signal) => {
-          await session.ensureSignedIn(signal);
+          // Never waits on an interactive sign-in: a signed-out owner is told
+          // at once, and Agents offers to remove it from Buzz anyway.
+          session.credential();
           const saved = await resolve(pubkey, signal);
           await client.delete(saved, signal);
           if (saved.registration) clearRegistration(saved.registration);

@@ -186,7 +186,6 @@ it.each(["account", "server"])(
     await expect(
       other.remote.activate({ ...provision, pubkey, auth: proof }),
     ).rejects.toThrow(refusal);
-    other.session.signOut();
     await expect(other.remote.remove(removal)).rejects.toThrow(refusal);
     expect(other.request).not.toHaveBeenCalled();
   },
@@ -360,7 +359,7 @@ it("does not stop a turn for an agent outside the signed-in account", async () =
   expect(h.request).toHaveBeenCalledOnce();
 });
 
-it("rejects a stop at once when signed out, without signing in or reaching Builderlab", async () => {
+it("rejects a stop or a deletion at once when signed out, without signing in or reaching Builderlab", async () => {
   const acquire = vi.fn(async () => ({
     revision: "credential",
     account: {
@@ -379,6 +378,9 @@ it("rejects a stop at once when signed out, without signing in or reaching Build
   const remote = builderlabType(client, session, relay).remote;
   if (!remote?.interrupt) throw new Error("Missing hosted adapter");
   await expect(remote.interrupt(interruption)).rejects.toThrow(
+    "Sign in to Builderlab first.",
+  );
+  await expect(remote.remove(removal)).rejects.toThrow(
     "Sign in to Builderlab first.",
   );
   expect(acquire).not.toHaveBeenCalled();

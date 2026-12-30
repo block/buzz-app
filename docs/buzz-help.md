@@ -744,10 +744,10 @@ if that desktop app is up and running.
   in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
-  it. If the provider can't (for example, it's signed in elsewhere) or an
-  unfinished setup's provider isn't installed, Delete shows the provider's
-  error and offers **Remove from Buzz anyway**. That takes the agent out of
-  Buzz only, so its provider may still hold it.
+  it. If the provider can't (for example, you're signed out of it or it's
+  signed in elsewhere) or an unfinished setup's provider isn't installed,
+  Delete shows the provider's error and offers **Remove from Buzz anyway**.
+  That takes the agent out of Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts

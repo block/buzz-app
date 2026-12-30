@@ -270,8 +270,13 @@ it("starts a read's time limit when it starts, and limits its wait apart", async
 });
 
 it("refuses a read it cannot serve at once, without a turn", async () => {
-  // Both listing places stay busy.
-  const h = harness(() => new Promise<MemoryListing>(() => {}));
+  // Both listing places stay busy until the session ends.
+  const h = harness(
+    (_agent, signal) =>
+      new Promise<MemoryListing>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
   const signal = new AbortController().signal;
   const busy = [1, 2].map(() =>
     h.session.agentMemories.read(agent.pubkey, signal).catch(() => {}),

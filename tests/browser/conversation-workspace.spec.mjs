@@ -838,6 +838,7 @@ test.describe("reply hold", () => {
     await expect
       .poll(() => app.report.typingPublications.length)
       .toBeGreaterThan(0);
+    await expect(send).toBeEnabled();
     await send.click();
     await expect.poll(sent).toBe(before + 1);
     await expect(outer).toHaveJSProperty("value", "Outer draft");
@@ -1233,6 +1234,7 @@ test.describe("reply hold", () => {
     await expect
       .poll(() => app.report.typingPublications.length)
       .toBeGreaterThan(0);
+    await expect(sendButton(page)).toBeEnabled();
     await menu();
     await sendToChannel.click();
     await expect.poll(sent).toBe(before + 1);

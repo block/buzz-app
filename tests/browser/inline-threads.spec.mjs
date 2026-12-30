@@ -1,6 +1,7 @@
 import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import { activate } from "./navigation.mjs";
 import { markAllRead } from "./reading.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
@@ -85,7 +86,9 @@ const expandsInPlace = async (page, scope, text, dialogs = 0) => {
   await expect.poll(whole).toBe(true);
   await expect(detailsSheet(page)).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(dialogs);
-  await less.click();
+  // A list corrects its scroll around the resized row and ignores the pointer
+  // while it does, so a click released then is lost.
+  await activate(less);
   await expect.poll(whole).toBe(false);
 };
 
@@ -279,6 +282,9 @@ test.describe("Inline", () => {
     app,
   }) => {
     await open(page, app);
+    // Startup can report WebKit's ResizeObserver loop while the sidebar and
+    // search palette draw, so the raw check below starts here.
+    const startupErrors = app.report.errors.length;
     const [root] = roots(app);
     await clickRow(page, viewThread(page, root));
     await expect(sheet(page)).toBeVisible();
@@ -355,9 +361,9 @@ test.describe("Inline", () => {
     await showMore(sheet(page), "Long findings").click();
     await expect(sheet(page).getByText("Long findings")).toBeInViewport();
     expect(
-      app.report.errors.filter((message) =>
-        /ResizeObserver loop/i.test(message),
-      ),
+      app.report.errors
+        .slice(startupErrors)
+        .filter((message) => /ResizeObserver loop/i.test(message)),
     ).toEqual([]);
     await page.goBack();
     await expect(sheet(page)).toHaveCount(0);
@@ -553,6 +559,57 @@ test.describe("Inline", () => {
         ["e", root.id, "", "root"],
         ["e", parentId, "", "reply"],
       ]);
+  });
+
+  test("Move to side panel keeps the reader's place and the New messages line", async ({
+    page,
+    app,
+  }) => {
+    const [root] = roots(app);
+    const replies = Array.from({ length: 12 }, (_, i) =>
+      app.append(
+        "primary",
+        "alpha",
+        `Long reply ${i}. ${filler}`,
+        false,
+        false,
+        root.id,
+        undefined,
+        [],
+        root.created_at + i + 1,
+      ),
+    );
+    await open(page, app, { cold: true });
+    await clickRow(page, viewThread(page, root));
+    const line = (scope) => scope.locator("[data-new-messages-boundary]");
+    const pane = (scope) => scope.locator("[data-message-scroller]");
+    const row = (scope) =>
+      scope.locator(`[data-message-id="${replies[2].id}"]`);
+    const top = async (scope) =>
+      (await row(scope).boundingBox()).y - (await pane(scope).boundingBox()).y;
+    await expect(line(sheet(page))).toBeInViewport();
+    // Read past the line, short of the end. The top row keeps its place; rows
+    // below it shift as text wraps in the narrower panel.
+    await row(sheet(page)).evaluate((element) => {
+      element.scrollIntoView();
+      element.closest("[data-message-scroller]").scrollBy(0, 100);
+    });
+    const before = await top(sheet(page));
+    // The loaded thread moves as it is: nothing reads it again.
+    const reads = () =>
+      app.report.queries.filter(({ filter }) =>
+        [...(filter.ids ?? []), ...(filter["#e"] ?? [])].includes(root.id),
+      ).length;
+    const read = reads();
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect
+      .poll(async () => Math.abs((await top(side(page))) - before))
+      .toBeLessThan(2);
+    await pane(side(page)).evaluate((element) => element.scrollTo(0, 0));
+    await expect(line(side(page))).toBeInViewport();
+    expect(reads()).toBe(read);
   });
 
   test("Move inline hands a thread tab and its draft back to the sheet", async ({

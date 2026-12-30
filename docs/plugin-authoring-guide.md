@@ -116,14 +116,14 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, state?, collapsible?, header?, padding? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send); a narrow composer folds from the end of the row, see [Narrow toolbars](#narrow-toolbars)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), [`registerOutgoingTitlePolicy`](#request-a-thread-title-on-send), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) and `draftMessage` (see [Deliver a composer draft](#deliver-a-composer-draft)) |
+| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send); a narrow composer folds from the end of the row, see [Narrow toolbars](#narrow-toolbars)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; `sizes(url)` declares which sizes a link's card can draw and the host chooses where each draws, see [Message cards](#message-cards)), [`registerOutgoingTitlePolicy`](#request-a-thread-title-on-send), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) and `draftMessage` (see [Deliver a composer draft](#deliver-a-composer-draft)) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings and keymap scopes | `ctx.shortcuts.register({ id, title, binding, run })`, `ctx.shortcuts.pushScope(handler)` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `commands` | Public host commands | `ctx.commands.run(id)`, `ctx.commands.canRun(id)`, `ctx.commands.ids()` |
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
 | `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
-| `workflowPageViews` (optional) | Another way to list workflows on the Workflows page, beside Buzz's own list, such as a calendar or a board | `ctx.reflect.get("workflowPageViews")?.register({ id, title, component, pageBadge? })`. The view draws the rows, in its own order and look. Buzz keeps the rest of the page: the header, filters, notices, empty states, details, editor, saving and permissions. A switcher under the header lists Buzz's own list first and then views by plugin and contribution ID (the order may change). While the view is chosen and a workflow matches the filters, Buzz mounts `component({ items, open, refreshRequest, Controls })`. Each of `items` has the `definition` with its full text, its `channel`, Buzz's `name` and `description` for it, and whether it is `enabled`, `pending`, `selected` and `canEdit`; the list and its entries stay the same objects until something in them changes. `open(item.definition)` opens or closes Buzz's details. Escape closes them too, also from a text field in your view, unless you call `preventDefault()` on that key press. `<Controls item={item} />` draws Buzz's on/off switch, Run now, menu and status, with their confirmations; to place them yourself, pass a function that receives `{ toggle, actions, status }` and render all three. Actions Buzz adds later arrive in `actions`. Render `Controls` once per workflow, beside rather than inside anything clickable. `refreshRequest` goes up when the page's Refresh button is pressed. The page scrolls the view, so let it grow with its content. Keep state that must survive an empty filter result outside the component. Buzz remembers the chosen view on this device, and shows its own rows if the view throws while rendering or its plugin stops. `pageBadge` is a component drawn beside the page in navigation, not on the view's tab, also while the page is closed; return `null` for none. The view shows only while the Workflows plugin is on and connected to a community with channels. Workflows can use triggers, steps and settings your plugin doesn't know, so show those too. Import the `WorkflowPageView`, `WorkflowPageViewProps`, `WorkflowPageItem` and `WorkflowPageViews` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. On older hosts the service is missing: keep your own page. |
+| `workflowPageViews` (optional) | Another way to list workflows on the Workflows page, beside Buzz's own list, such as a calendar or a board | `ctx.reflect.get("workflowPageViews")?.register({ id, title, component, pageBadge?, preferred? })`. The view draws the rows, in its own order and look. Buzz keeps the rest of the page: the header, filters, notices, empty states, details, editor, saving and permissions. A menu in the page header lists Buzz's own list first and then views by plugin and contribution ID (the order may change). `preferred: true` asks Buzz to show your view to someone who hasn't chosen one; if several views ask, the first in that order is shown, so until the person chooses, the view can change as plugins start and stop. A choice the person has made, including Buzz's own list, always wins. Check `ctx.reflect.get("workflowPageViews")?.preferredViews === true` for support. Older hosts ignore the flag and show their own list first. While the view is chosen and a workflow matches the filters, Buzz mounts `component({ items, open, refreshRequest, Controls })`. Each of `items` has the `definition` with its full text, its `channel`, Buzz's `name` and `description` for it, and whether it is `enabled`, `pending`, `selected` and `canEdit`; the list and its entries stay the same objects until something in them changes. `open(item.definition)` opens or closes Buzz's details. Escape closes them too, also from a text field in your view, unless you call `preventDefault()` on that key press. `<Controls item={item} />` draws Buzz's on/off switch, Run now, menu and status, with their confirmations; to place them yourself, pass a function that receives `{ toggle, actions, status }` and render all three. Actions Buzz adds later arrive in `actions`. Render `Controls` once per workflow, beside rather than inside anything clickable. `refreshRequest` goes up when the page's Refresh button is pressed. The page scrolls the view, so let it grow with its content. Keep state that must survive an empty filter result outside the component. Buzz remembers the chosen view on this device, and shows its own rows if the view throws while rendering. If its plugin stops, Buzz picks again without it: its own rows, or for someone who hasn't chosen, another `preferred` view. `pageBadge` is a component drawn beside the page in navigation, not in the view menu, also while the page is closed; return `null` for none. The view shows only while the Workflows plugin is on and connected to a community with channels. Workflows can use triggers, steps and settings your plugin doesn't know, so show those too. Import the `WorkflowPageView`, `WorkflowPageViewProps`, `WorkflowPageItem` and `WorkflowPageViews` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. On older hosts the service is missing: keep your own page. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
@@ -557,9 +557,9 @@ your next answer arrives, the rows already shown stay in place. A row chosen
 then opens once that answer arrives, if it still has the row. Your group keeps
 its place even when another group has the same title. Answer within one
 second: a slower answer counts as failed, and search aborts its `signal`.
-Each search gets its own second, but Enter and Ask wait at most one second
-for your answers to the same text: calling the listener does not extend that
-wait. Your next answer starts a fresh one.
+Each search gets its own second, but Ask waits at most one second for your
+answers to the same text: calling the listener does not extend that wait. Your
+next answer starts a fresh one. Enter on another result never waits for you.
 
 Search asks only for plain typed text in a connected community: not in a
 conversation's search, with filters, or with `ask:`. The group ranks with the
@@ -1718,13 +1718,12 @@ support ignore `collapsible` and keep the default limit.
 
 ## Message cards
 
-The host draws every link card in the message's preview rail, in the same
-small slot: 58px tall at the default text size and growing with it, 24rem wide
-or narrower when the column is. It clips anything that draws past the slot and
-passes `size: "small"`. In a sent message, a `ui.SmallCard` alone in its row
-widens to fit its text, up to 40rem, so its width can change as the text
-loads; its height doesn't. A small card that draws itself keeps the slot's
-width, and drafts in the composer keep it too. `rail: true` is deprecated and
+The host draws every link card in a slot it sizes, clips anything that draws
+past it and passes the size it chose, `size: "small"` unless the card
+declared others (see [Card sizes](#card-sizes)). The small slot fits an
+optional tile, a one-line title and one caption line, as `ui.SmallCard` draws
+them; it grows with the text size, and its width can change with the column
+and the cards beside it. `rail: true` is deprecated and
 does nothing, though hosts that predate this change still draw only the cards
 that set it in the rail, so keep it while you support them. A component that
 renders nothing still leaves the link without a card, and takes no space. Design for the slot:
@@ -1812,34 +1811,31 @@ draws them neutral.
 ### Card sizes
 
 A renderer can also draw a link's card large, such as a video, a design
-frame or a chart, by adding `sizes(url)`. It returns what the card can draw:
-`small: true` for the small slot, `large: { aspect }` for a large slot 15rem
-tall and as wide as `aspect`, its width over its height held between 0.6 and
-2 and narrowed to the column, and `prefer`, a hint that defaults to
-`"small"`. `undefined` means small only. The host calls it only for links
-this renderer claimed, where `matches` returned true and it won on `order`,
-once per link before the card renders, so it must be synchronous and
-side-effect free; the card is its final size on the first frame.
-In a sent message, a large card alone in its row grows to 40rem wide, or the
-row's width if that is less, at the same height, so fill the slot rather than
-assuming `aspect`: crop an image to it, with `object-fit: cover`, rather than
-adding bars. A draft's large card in the composer keeps its `aspect` width.
+frame or a chart, by adding `sizes(url)`. It returns the sizes the card can
+draw: `small: true`, `large: { aspect }`, roughly its width over its height,
+held between 0.6 and 2, and `prefer`, a hint that defaults to `"small"`.
+`undefined` means small only. The host calls it only for links this renderer
+claimed, where `matches` returned true and it won on `order`, once per link
+before the card renders, so it must be synchronous and side-effect free; the
+card is its final size on the first frame.
 
-A card draws large when it can only be large or prefers large, and small
-otherwise, whatever the cards beside it draw. Large cards get a rail of their
-own, so a small card never sits beside a large one: in a message it follows
-the photos and the small rail, and in the composer it sits above the draft's
-other attachments. The host passes
-`size` only as one the card declared and ignores keys it doesn't know, so a
-later size or hint won't change what your renderer gets. A card that can only
-be large, on a surface that can't fit large, gets the host's own small link
-card instead. A large card draws its own remove control, like `SmallCard`,
-so rule 8 applies to it too. Like `SmallCard`, `sizes` needs Buzz 1.0.16, so
-set `"minBuzzVersion": "1.0.16"`.
+The host chooses which declared size each place draws, passes it as `size`,
+and sizes the slot. Today a sent message draws a card large when it can only
+be large or prefers large, and a draft in the composer draws every card small
+so the text keeps its room. That may change, so draw every size you declare
+well, and fill the slot rather than assuming its dimensions. A large slot can
+be much wider than `aspect`, such as for a card alone in its row, so crop an
+image to it, with `object-fit: cover`, rather than adding bars. Where a place draws a
+size the card didn't declare, such as a large-only card in a draft, the host
+draws its own small link card instead. The host ignores keys it doesn't
+know, so a later size or hint won't change what your renderer gets. A large
+card draws its own remove control, like `SmallCard`, so rule 8 applies to it
+too. Like `SmallCard`, `sizes` needs Buzz 1.0.16, so set
+`"minBuzzVersion": "1.0.16"`.
 
 Prefer small unless the card is the thing itself, such as a video. The card
-below keeps the small slot today, but `prefer` is only a hint, so it draws
-both sizes well.
+below prefers small, but `prefer` is only a hint, so it draws both sizes
+well.
 
 ```tsx
 const { SmallCard } = ctx.conversation.ui;
@@ -1865,11 +1861,8 @@ ctx.conversation.registerLinkPreview({
 
 An attachment renderer can add `sizes(attachment)` by the same rules, for a
 file whose card is the thing itself, such as a document worth reading in place. It has only what the message says about the file,
-its URL, name, type and size, since its content hasn't loaded. A large file
-card goes in the message's large rail, ahead of its large link cards. The
-composer's row has no large slot: a draft's card that can be small draws
-small there, and one that can only be large is replaced by the host's
-fallback. A host that honours `sizes` sets `conversation.attachmentSizes`.
+its URL, name, type and size, since its content hasn't loaded. A host that
+honours `sizes` sets `conversation.attachmentSizes`.
 An older one ignores it and passes `size: "small"`, so return `small: true`
 as well, or register only on hosts with the marker.
 

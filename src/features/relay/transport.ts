@@ -108,7 +108,9 @@ import {
   createEventVerifier,
   eventDto,
   SIGNATURE_CHECK_TIMEOUT_MS,
+  VERIFY_SLICE_MS,
   type EventVerifier,
+  type FullEventVerifier,
   type ReadFilter,
   type RelayEvent,
   type SignatureVerifier,
@@ -400,6 +402,7 @@ export interface Signer {
   media?(url: string, channel?: string | null, original?: string): string;
   /** Hosts check incoming BIP-340 signatures off the main thread. */
   verifySignatures: SignatureVerifier;
+  verifyEvents?: FullEventVerifier;
 }
 
 /** The host's explicit HTTP base wins; otherwise translate the ws(s) relay URL's scheme. */
@@ -426,9 +429,6 @@ function parseJsonResponse(text: string): unknown {
   }
 }
 
-/** How long `parseEvents` works before it gives the page a turn. */
-const PARSE_SLICE_MS = 8;
-
 export async function parseEvents(
   raw: unknown,
   verify: EventVerifier,
@@ -454,7 +454,7 @@ export async function parseEvents(
     prepared.push(...batch);
     if (
       index + 12 < raw.length &&
-      performance.now() - sliceStarted >= PARSE_SLICE_MS
+      performance.now() - sliceStarted >= VERIFY_SLICE_MS
     ) {
       await yieldToHost();
       sliceStarted = performance.now();
@@ -1022,6 +1022,7 @@ export async function connectBrokerTransport(
                 presence: presence.receive,
               }),
               verifySignatures,
+              { trustHostVerification: base === "" },
             );
             presence.attach(traffic);
             return { ...traffic, publishTyping: publish };
@@ -1595,7 +1596,11 @@ export async function connectSignedTransport(
   const viewer = await signer.getPublicKey();
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
-  const verify = createEventVerifier(signer.verifySignatures);
+  const verify = createEventVerifier(
+    signer.verifySignatures,
+    undefined,
+    signer.verifyEvents,
+  );
   const presence = presenceObservation();
   const upload = signer.upload?.bind(signer);
   return {
@@ -1662,6 +1667,7 @@ export async function connectSignedTransport(
           undefined,
           undefined,
           liveLag,
+          signer.verifyEvents,
         );
       } catch (error) {
         owner.streams--;

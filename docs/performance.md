@@ -47,6 +47,7 @@ errors before trusting a number.
 | `scroll-paging-delayed-short` | The delayed case with one- and two-line messages |
 | `scroll-paging-fast-keyboard`, `-markdown`, `-first-seen` | The fast case in keyboard modality, with Markdown messages, or with older pages the app hasn't verified yet |
 | `thread-open-rich`, `-close-rich`, `-reopen-rich` | A 120-reply unread thread with media, tables and code, which opens on its unread line with an image and a video in view. Opening is observed in the thread, closing in the channel |
+| `thread-move-side` | Moving a 120-reply unread thread from the inline sheet to a side-panel tab, with every read taking 200ms. Reports when its rows show and the click's handler and paint time |
 | `thread-unread-open-60`, `-200` | Opening a thread whose 60 or 200 replies are all unread |
 | `thread-hinted-warm`, `-cold` | Opening a search hit to a reply in another channel, in the inline thread sheet, with every read taking 200ms. Cold holds the channel's head until the click. Reports when the reply shows and when the target and root reads leave |
 | `thread-scroll-open`, `-fling`, `-reverse` | The [long-thread workload](#thread-scrolling) |
@@ -88,9 +89,12 @@ Each frame, the run reads only the rows the browser reports in view (through
 an intersection observer), so being measured costs a build about the same
 however many rows it mounts.
 The browser build offloads BIP-340 signature verification to the local Node
-relay broker (`/api/relay/verify-signatures`), mirroring how the desktop app
-offloads verification to Rust (`relay_verify_signatures`), while JavaScript
-still validates wire envelopes and hashes event IDs.
+relay broker (`/api/relay/verify-signatures`) while JavaScript validates wire
+envelopes and hashes event IDs. The desktop app offloads both NIP-01 event ID
+hashing and BIP-340 signature verification in parallel to Rust
+(`relay_verify_events`), leaving wire validation in JavaScript, rehashing
+proof-cache hits locally, and falling back to local ID hashing with
+`relay_verify_signatures` for oversized or ill-formed-UTF-16 payloads.
 
 ## Compare a change
 

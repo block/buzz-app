@@ -50,6 +50,8 @@ export function fakeHarness(
   options: Readonly<{
     /** What `initialize` advertises. */
     capabilities?: Record<string, unknown>;
+    /** The sign-in methods `initialize` offers. */
+    authMethods?: readonly Record<string, unknown>[];
     /** Requests it never answers. */
     silent?: readonly string[];
     /** Exits with this code at once, as `env` does for a missing program. */
@@ -169,6 +171,12 @@ export function fakeHarness(
           const message = JSON.parse(line) as Message;
           fake.received.push(message);
           const { id, method, params = {} } = message;
+          // A request it holds open answers its cancellation, as `agy` does.
+          if (method === "$/cancel_request")
+            send({
+              id: params.requestId as number,
+              error: { code: -32800, message: "Sign-in was cancelled." },
+            });
           if (!method || id === undefined || options.silent?.includes(method))
             continue;
           const error =
@@ -192,6 +200,9 @@ export function fakeHarness(
                 agentCapabilities: options.capabilities ?? {
                   mcpCapabilities: { http: true },
                 },
+                ...(options.authMethods && {
+                  authMethods: options.authMethods,
+                }),
               },
             });
           } else if (method === "session/new") {
@@ -254,7 +265,8 @@ export function fakeHarness(
                 currentValue: params.value,
               });
             send({ id, result: options_() });
-          } else if (method === "session/close") send({ id, result: {} });
+          } else if (method === "session/close" || method === "authenticate")
+            send({ id, result: {} });
           else
             send({ id, error: { code: -32601, message: `Unknown ${method}` } });
         }

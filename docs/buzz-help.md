@@ -209,6 +209,11 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **A window that stops responding (Mac).** If Buzz's window stops answering
+  for about five minutes, Buzz reloads it, or restarts itself if the window is
+  hidden. This ends a huddle you are in, and a restart also restarts running
+  agents. Buzz waits while the window is loading, a dialog is open or Web
+  Inspector is turned on; if it stays stuck then, quit and reopen Buzz.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
@@ -363,9 +368,9 @@ if that desktop app is up and running.
   removes one link's preview for everyone on your own message or your agent's;
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
-  Previews that support drafts appear above the message box once you pause
-  typing, in one row with the draft's attachments, links first; their × sends
-  the link as `<…>`.
+  Previews that support drafts appear small below the text once you pause
+  typing, in one row after the draft's attachments; their × sends the link as
+  `<…>`.
 - **Reading long threads.** By default, ↑ in an empty reply box selects the
   newest message. If it's collapsed or too far away to be shown, ↑ selects
   the last visible message that isn't covered by a card.
@@ -582,8 +587,11 @@ if that desktop app is up and running.
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
-  results arrive. Sorting a conversation's results by **Most recent** shows
-  only the community's results, newest first.
+  results arrive. While you search for words, **Sort messages** (the arrows in
+  the search field) switches between **Most relevant** and **Most recent**.
+  **Most recent** puts messages above other results and shows only the
+  community's messages, newest first, until you close search. The arrows are
+  missing where the community's relay doesn't support sorting.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
@@ -734,7 +742,9 @@ if that desktop app is up and running.
   Where it's a channel's only owner and you're a member or admin there, you
   become the owner first. If someone else owns the channel too, it just leaves.
   If you're a guest or not in a channel only it owns, or the change is refused,
-  Delete names the channel and keeps the agent, stopped, so you can try again.
+  Delete names the channel and keeps the agent, stopped, so you can try again,
+  or choose Remove from this device anyway to delete its key here and leave it
+  in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, it's signed in elsewhere) or an
@@ -848,7 +858,9 @@ if that desktop app is up and running.
   gave its own folder works there, and a change to a conversation's
   instructions starts a new session on its next turn. The agent's **History**
   tab replays a session only when the harness supports it. A custom ACP agent
-  starts with only its own environment list, never the device list.
+  starts with only its own environment list, never the device list. If **Check** says the harness needs you to sign in, its **Sign in** buttons
+  start the harness's own sign-in, usually in your browser; **Cancel** stops it. A harness Buzz can't sign
+  in needs its own sign-in command, run in a terminal.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity
@@ -920,8 +932,9 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own. Plugins can add other views of the Workflows page, and
-Buzz remembers which one you pick.
+you or your agents own. Plugins can add other views of the Workflows page. Pick
+one with **Change view** in the page header; Buzz remembers your pick on this
+device. Until you pick, a plugin's view may show first.
 
 ### Webhook workflows
 
@@ -1223,7 +1236,13 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 ## Connecting other tools
 
 - **The `buzz` CLI** comes with the desktop app. `buzz auth desktop pair` asks
-  you to **Allow** it, and then it can read and post as you.
+  you to **Allow** it, and then it can read as you, sign you in for actions such
+  as git pushes and invites, and send your agents control messages, such as
+  stopping a turn. It can post as you, set your status, archive conversations or
+  start workflows and jobs only if you check **Can post as you** in that
+  approval, which starts unchecked; to post otherwise, use an agent identity.
+  **Settings → Security** shows which tools can post. Tools paired before this
+  option existed can still post.
 - **External apps** connect from the app's side: you approve them in Buzz, for
   one community and agent, and they get that agent's full access. Approve only
   setups you started.

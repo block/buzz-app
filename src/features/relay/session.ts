@@ -5263,6 +5263,8 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** Show the replies left under a deleted root. */
+        deletedRoot?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
          * `ThreadSnapshot.earlierOwn`. */
@@ -5345,6 +5347,7 @@ export function createRelaySession(
           options?.reading && !options.localOnly && recovery && !storeCachedOnly
             ? () => threadRecovery()
             : undefined,
+        deletedRoots: options?.deletedRoot ? unread : undefined,
       });
       if (recheck) thread.invalidateDiscovery();
       threads.add(thread);

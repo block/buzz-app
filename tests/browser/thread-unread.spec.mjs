@@ -497,6 +497,67 @@ test.describe("mentioned reply priority", () => {
   });
 });
 
+test.describe("deleted original", () => {
+  test.use({ threadUnreadMentions: true });
+
+  for (const loaded of [true, false])
+    test(`a thread whose original was deleted ${loaded ? "after" : "before"} it loaded opens its unread reply and reads it`, async ({
+      page,
+      app,
+    }) => {
+      await holdReadingFocus(page);
+      const root = app.histories
+        .get("primary/alpha")
+        .find((row) => row.content === "Thread root 1");
+      const row = page.locator(
+        `[data-channel-timeline] [data-message-id="${root.id}"]`,
+      );
+      if (loaded) {
+        await open(page, app, { cold: true });
+        await expect(row).toBeAttached();
+        app.deleteTarget(root);
+      } else {
+        app.deleteTarget(root, { live: false });
+        await open(page, app, { cold: true });
+      }
+      await expect(row).toHaveCount(0);
+      await page.evaluate((target) => window.fixtureNavigation.open(target), {
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+        channelId: "alpha",
+        messageId: root.id,
+        threadRootId: root.id,
+      });
+      const panel = page.getByRole("complementary", {
+        name: "Thread",
+        exact: true,
+      });
+      await expect(
+        panel.getByText("Original message unavailable."),
+      ).toBeVisible();
+      const reply = panel
+        .locator("[data-message-id]")
+        .filter({ hasText: "Unread reply 1" });
+      await expect(reply).toBeInViewport();
+      const id = await reply.getAttribute("data-message-id");
+      const unread = () =>
+        page.evaluate(
+          (id) =>
+            window.fixtureRelay.snapshot().session.unread.attention("alpha", id)
+              .unread,
+          id,
+        );
+      expect(await unread()).toBe(true);
+      await releaseReadingFocus(page);
+      await panel.getByRole("region", { name: "Thread messages" }).focus();
+      await expect.poll(unread).toBe(false);
+    });
+});
+
 test("thread buttons show observed unread independently, clear only after reading, and expose hover/focus affordance", async ({
   page,
   app,

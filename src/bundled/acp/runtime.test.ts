@@ -1571,6 +1571,58 @@ describe("AcpRuntime", () => {
       expect(harness.turns[0]?.text).not.toContain(INSTRUCTIONS);
     });
 
+    it("after a sign-in, resumes an idle conversation on a new process", async () => {
+      const config = await confirmed();
+      const { fake, runtime, deliver, sync } = setup({
+        capabilities: resumable,
+      });
+      sync(config);
+      const root = message("1", "@Opal hello");
+      await deliver(root, config).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      await flush(20);
+      runtime.signedIn(self, config);
+      const reply = message("2", "@Opal again");
+      reply.tags.push(["e", root.id, "", "reply"]);
+      await deliver(reply, config).run;
+      await vi.waitFor(() => expect(fake.harnesses[1]?.turns).toHaveLength(1));
+      expect(fake.harnesses[1]?.sent("session/load")[0]?.params).toMatchObject({
+        sessionId: "session-1",
+      });
+    });
+
+    it("after a sign-in, lets a busy turn finish on its process", async () => {
+      const config = await confirmed();
+      const { fake, runtime, deliver, sync } = setup({
+        capabilities: resumable,
+        hold: true,
+      });
+      sync(config);
+      await deliver(message("1", "@Opal hello"), config).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      runtime.signedIn(self, config);
+      await flush(50);
+      expect(fake.harnesses[0]?.killed).toBe(false);
+      fake.harnesses[0]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(fake.harnesses[0]?.killed).toBe(true));
+    });
+
+    it("ignores a sign-in for a launch that is no longer current", async () => {
+      const config = await confirmed();
+      const { fake, runtime, deliver, sync } = setup({
+        capabilities: resumable,
+      });
+      sync(config);
+      await deliver(message("1", "@Opal hello"), config).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      await flush(20);
+      runtime.signedIn(self, await confirmed({ args: ["acp", "--other"] }));
+      runtime.signedIn("someone-else" as typeof self, config);
+      await flush(50);
+      expect(fake.harnesses[0]?.killed).toBe(false);
+      expect(fake.harnesses).toHaveLength(1);
+    });
+
     it("keeps the session to resume when signing in fails its load or prompt", async () => {
       const config = await confirmed();
       const signedOut = { code: -32000, message: "Sign in first" };

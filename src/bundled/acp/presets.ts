@@ -80,6 +80,14 @@ export const PRESETS: readonly Preset[] = [
     install: "Install Oh My Pi; it needs Bun on your PATH.",
     verified: false,
   },
+  {
+    id: "antigravity",
+    title: "Antigravity",
+    command: "agy",
+    args: ["acp"],
+    install: "Install the Antigravity CLI: https://antigravity.google/cli/",
+    verified: true,
+  },
 ];
 
 export const preset = (id: string) => PRESETS.find((p) => p.id === id);

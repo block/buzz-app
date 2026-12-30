@@ -878,6 +878,14 @@ export const test = base.extend({
           ),
         ]);
     const targetEvents = [];
+    // As on the relay, only a deleted root's thread window still names it.
+    const deleted = (message) =>
+      message.kind === 9 &&
+      targetEvents.some(
+        ({ kind, tags }) =>
+          kind === 5 &&
+          tags.some(([key, value]) => key === "e" && value === message.id),
+      );
     // Enough newer roots to put the permalink outside the initial history page.
     if (guestChannelId)
       histories.set(
@@ -2026,6 +2034,7 @@ export const test = base.extend({
           .filter(
             (event) =>
               filter.ids.includes(event.id) &&
+              !deleted(event) &&
               (!filter["#h"] ||
                 event.tags.some(
                   ([key, value]) => key === "h" && filter["#h"].includes(value),
@@ -2167,10 +2176,11 @@ export const test = base.extend({
           ])
           .filter(
             (event) =>
-              filter.until === undefined ||
-              event.created_at < filter.until ||
-              (event.created_at === filter.until &&
-                event.id > filter.before_id),
+              !deleted(event) &&
+              (filter.until === undefined ||
+                event.created_at < filter.until ||
+                (event.created_at === filter.until &&
+                  event.id > filter.before_id)),
           )
           .toSorted(
             (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
@@ -2200,7 +2210,11 @@ export const test = base.extend({
       if (!history)
         throw new Error(`Unexpected query: ${JSON.stringify(filter)}`);
       const candidates = history
-        .filter((event) => !filter.kinds || filter.kinds.includes(event.kind))
+        .filter(
+          (event) =>
+            !deleted(event) &&
+            (!filter.kinds || filter.kinds.includes(event.kind)),
+        )
         .filter(
           (event) =>
             filter.until === undefined ||
@@ -3563,7 +3577,7 @@ export const test = base.extend({
           }
           return event;
         },
-        deleteTarget(target = exact.target) {
+        deleteTarget(target = exact.target, { live = true } = {}) {
           const event = sign(
             5,
             [
@@ -3571,11 +3585,11 @@ export const test = base.extend({
               ["e", target.id],
             ],
             "",
-            userKey,
+            target.pubkey === getPublicKey(peerKey) ? peerKey : userKey,
             target.created_at + 100,
           );
           targetEvents.push(event);
-          relay.publish("primary", event);
+          if (live) relay.publish("primary", event);
         },
         // Relay-owned summary evidence, not a mutation of the client's row.
         threadSummary(rootId, participants, replyCount) {

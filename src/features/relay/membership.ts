@@ -5,6 +5,9 @@ import type {
 } from "./contracts.ts";
 import { hasEventProof, type EventData } from "./events.ts";
 import { objectBody } from "./body.ts";
+import { PROFILE_CACHE_BASE } from "./budget.ts";
+import { MAX_MARKDOWN_LENGTH } from "./message-content.ts";
+import { explicitProfileIds } from "./profile-links.ts";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
@@ -59,8 +62,10 @@ export function membershipChange(
     });
 }
 
-/** Shared profile demand includes system actors/subjects without inventing mentions. */
-export function rowProfileIds(row: ChannelMessage): readonly string[] {
+const PROFILE_LINKS_PER_ROW = 32;
+const linkedProfileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();
+
+function rowSignedProfileIds(row: ChannelMessage): readonly string[] {
   return row.membership
     ? [row.membership.actor, row.membership.target]
     : [
@@ -72,6 +77,62 @@ export function rowProfileIds(row: ChannelMessage): readonly string[] {
         ...(row.mentionReferences ?? []),
         ...row.participants,
       ];
+}
+
+function rowLinkedProfileIds(row: ChannelMessage): readonly string[] {
+  let linked = linkedProfileIdsByRow.get(row);
+  if (linked) return linked;
+  if (
+    row.membership ||
+    row.diff ||
+    !row.content ||
+    row.content.length > MAX_MARKDOWN_LENGTH ||
+    !row.content.includes("nostr:npub1")
+  ) {
+    linked = [];
+  } else {
+    const seen = new Set(rowSignedProfileIds(row));
+    const added: string[] = [];
+    for (const id of explicitProfileIds(row.content)) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      added.push(id);
+      if (added.length >= PROFILE_LINKS_PER_ROW) break;
+    }
+    linked = added;
+  }
+  linkedProfileIdsByRow.set(row, linked);
+  return linked;
+}
+
+/** Shared profile demand includes system actors/subjects and bounded explicit
+ * profile links without inventing mentions. */
+export function rowProfileIds(row: ChannelMessage): readonly string[] {
+  const base = rowSignedProfileIds(row);
+  const linked = rowLinkedProfileIds(row);
+  return linked.length ? [...base, ...linked] : base;
+}
+
+/** Profile demand across `rows`, prioritizing authors and signed mentions ahead
+ * of explicit profile links within `limit` (newest rows first) so link-heavy
+ * rows cannot push a conversation's profile read over the directory budget. */
+export function rowsProfileIds(
+  rows: readonly ChannelMessage[],
+  limit = PROFILE_CACHE_BASE,
+  extra: readonly string[] = [],
+): string[] {
+  const named = new Set<string>(extra);
+  for (const row of rows)
+    for (const id of rowSignedProfileIds(row)) named.add(id);
+  for (let i = rows.length - 1; i >= 0 && named.size < limit; i--) {
+    const row = rows[i];
+    if (!row) continue;
+    for (const id of rowLinkedProfileIds(row)) {
+      named.add(id);
+      if (named.size >= limit) break;
+    }
+  }
+  return [...named].slice(0, limit);
 }
 
 const profileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();

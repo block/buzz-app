@@ -1326,6 +1326,14 @@ it.each([true, false])(
     expect(viewport.scrollTop).toBe(160);
     expect(screen.getByRole("button", { name: "Owned" })).toHaveFocus();
     expect(screen.getByLabelText("Work").parentElement).toHaveAttribute("open");
+    // A narrow header offers the same from its menu, whose closing must not
+    // take focus back from the row.
+    fireEvent.click(screen.getByRole("button", { name: "Chat actions" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Show in Work" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.getByRole("button", { name: "Owned" })).toHaveFocus();
     const group = screen.getByRole("button", { name: "Toggle source tasks" });
     fireEvent.click(group);
     reveal.focus();

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
+import { READ_TIMEOUT_MS } from "../agent-harness/core-memory";
 import { CoreMemoryCache, forgetCoreMemory } from "./core-memory-cache";
 import type { AgentReads, MemoryListing } from "./reads";
 
@@ -69,6 +70,13 @@ it("waits on one read with nothing cached, then answers from the cache with none
     "core",
     undefined,
   );
+});
+
+it("gives a refresh the time any read gets, its wait for a turn included", async () => {
+  const limit = vi.spyOn(AbortSignal, "timeout");
+  await setup().cache.refresh(agent);
+  // Its own limit, then the shared read's.
+  expect(limit.mock.calls).toEqual([[READ_TIMEOUT_MS], [READ_TIMEOUT_MS]]);
 });
 
 it("never saves core memory to web storage", async () => {

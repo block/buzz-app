@@ -36,6 +36,47 @@ export type MemoryDelete =
       problem: "core" | "unreadable" | "missing" | "changed";
     }>;
 
+/** A failure's message, to go inside a sentence. */
+const why = (reason: unknown) =>
+  (reason instanceof Error ? reason.message : String(reason)).replace(
+    /\.$/,
+    "",
+  );
+
+/** The read before a write. When it fails nothing has been sent, and the
+ * error says so. */
+async function readBefore(store: MemoryStore, key: string, done: string) {
+  try {
+    return await store.memories(key, true);
+  } catch (reason) {
+    // Only a timeout is worth trying again; denial or a lost connection isn't.
+    const late = reason instanceof Error && reason.name === "TimeoutError";
+    throw new Error(
+      `${key} was not ${done}: ${why(reason)}.${late ? " Try again." : ""}`,
+      { cause: reason },
+    );
+  }
+}
+
+/** The write itself. A failure may follow the community taking it, so the
+ * error does not claim it was lost. */
+async function send(
+  store: MemoryStore,
+  key: string,
+  body: string | null,
+  after: number,
+) {
+  try {
+    await store.remember(key, body, after);
+  } catch (reason) {
+    const done = body === null ? "deleted" : "saved";
+    throw new Error(
+      `${key} may or may not have been ${done}: ${why(reason)}. Read it before you try again.`,
+      { cause: reason },
+    );
+  }
+}
+
 /** A memory's version: the start of the SHA-256 of its text. */
 export async function memoryVersion(body: string) {
   const digest = await crypto.subtle.digest(
@@ -57,7 +98,7 @@ export async function writeMemory(
 ): Promise<MemoryWrite> {
   // A write must be dated after the entry it replaces, so it waits for a
   // read that finds the entry or confirms there is none.
-  const { entries, deleted, partial } = await store.memories(key, true);
+  const { entries, deleted, partial } = await readBefore(store, key, "saved");
   const current = entries.find((entry) => entry.slug === key);
   if (!current && partial) return { saved: false, problem: "unreadable" };
   // Another session of this agent may have written it since this one read
@@ -69,11 +110,7 @@ export async function writeMemory(
     return { saved: false, problem: "changed" };
   // Recreating a deleted entry follows its tombstone.
   const tombstone = deleted?.find((entry) => entry.slug === key);
-  await store.remember(
-    key,
-    body,
-    current?.createdAt ?? tombstone?.createdAt ?? 0,
-  );
+  await send(store, key, body, current?.createdAt ?? tombstone?.createdAt ?? 0);
   const version = await memoryVersion(body);
   // The relay keeps the newest write without checking the version, so only
   // a read shows whether another session's write replaced this one. The
@@ -97,7 +134,7 @@ export async function deleteMemory(
   expected: string,
 ): Promise<MemoryDelete> {
   if (key === "core") return { deleted: false, problem: "core" };
-  const { entries, partial } = await store.memories(key, true);
+  const { entries, partial } = await readBefore(store, key, "deleted");
   const current = entries.find((entry) => entry.slug === key);
   if (!current && partial) return { deleted: false, problem: "unreadable" };
   if (!current) return { deleted: false, problem: "missing" };
@@ -105,6 +142,6 @@ export async function deleteMemory(
   // is lost.
   if (expected !== (await memoryVersion(current.body)))
     return { deleted: false, problem: "changed" };
-  await store.remember(key, null, current.createdAt);
+  await send(store, key, null, current.createdAt);
   return { deleted: true };
 }

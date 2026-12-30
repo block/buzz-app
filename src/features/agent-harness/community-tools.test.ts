@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
 import { callTool } from "../../buzz-mcp/tools";
-import { createAgentMemories, type MemoryReader } from "../agents/memory";
+import {
+  createAgentMemories,
+  type MemoryListing,
+  type MemoryReader,
+} from "../agents/memory";
 import { ownerReads } from "../agents/reads";
 import type { AgentHandle } from "../agents/service";
 import type { ReadFilter } from "../relay/events";
@@ -25,10 +29,14 @@ function setup(host: Parameters<typeof createAgentMemories>[0]) {
     { pubkey: self, remember } as unknown as AgentHandle,
     { read: vi.fn(), ...community.options(self) },
   );
-  return { client, remember };
+  return { client, remember, agentMemories };
 }
 
-it("gives a tool the partial listing a slow native read answers", async () => {
+it.each([
+  ["a slow native read", 0],
+  // Other agents' listings hold every place for 19 seconds first.
+  ["a read that waited its turn", 19_000],
+])("gives a tool the partial listing %s answers", async (_, waits) => {
   vi.useFakeTimers();
   // AbortSignal.timeout runs on real time; put it on the fake clock.
   vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
@@ -41,28 +49,25 @@ it("gives a tool the partial listing a slow native read answers", async () => {
   });
   try {
     // It pages until its deadline and answers partial at 9.5 seconds.
-    const { client } = setup(
-      () =>
+    const answer: MemoryListing = {
+      entries: [
+        { slug: "mem/a", body: "a", eventId: "e".repeat(64), createdAt: 1 },
+      ],
+      partial: true,
+    };
+    const { client, agentMemories } = setup(
+      (agent) =>
         new Promise((done) =>
-          setTimeout(
-            () =>
-              done({
-                entries: [
-                  {
-                    slug: "mem/a",
-                    body: "a",
-                    eventId: "e".repeat(64),
-                    createdAt: 1,
-                  },
-                ],
-                partial: true,
-              }),
-            9_500,
-          ),
+          setTimeout(done, agent === self ? 9_500 : waits, answer),
         ),
     );
+    if (waits)
+      for (const other of ["1", "2"])
+        void agentMemories
+          .read(other.repeat(64), new AbortController().signal)
+          .catch(() => {});
     const reply = callTool(client, {}, "mem_get", {});
-    await vi.advanceTimersByTimeAsync(9_500);
+    await vi.advanceTimersByTimeAsync(waits + 9_500);
     await expect(reply).resolves.toMatch(
       /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
     );

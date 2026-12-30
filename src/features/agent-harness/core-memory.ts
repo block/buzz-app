@@ -1,12 +1,13 @@
 // An agent's memory as the harness plugins read it and show it to their
 // agents, through the reads of the agent's community.
 import { abortable } from "../../shared/abortable";
+import { MEMORY_READ_MS, MEMORY_WAIT_MS } from "../agents/memory";
 import type { AgentReads, MemoryListing } from "../agents/reads";
 
-/** How long a shared read may take; each caller can stop waiting sooner. It
- * matches the frontend's bound on the native read, which answers a slow
- * listing partial within it. */
-export const READ_TIMEOUT_MS = 10_000;
+/** How long a shared read may take, its wait for a turn included; each caller
+ * can stop waiting sooner. The session bounds the wait and the read apart, so
+ * this covers both. */
+export const READ_TIMEOUT_MS = MEMORY_WAIT_MS + MEMORY_READ_MS;
 
 /** One read per connection, agent and slug (or full listing) at a time, which
  * concurrent turns and tool calls share. A new connection, even to the same community, may read as

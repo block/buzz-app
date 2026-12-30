@@ -384,15 +384,18 @@ export interface ChannelQueries {
    * Includes the system channels the viewer can read, since `#P` asks for them.
    * With `complete: true`, returns `undefined` instead of resolving when the
    * raw metadata page hit its limit (truncated newest-first).
+   * With `anyLabel`, resolves and returns only channels carrying at least one
+   * of those labels (checked after raw page saturation).
    * Matches become readable through `get`; they never enter list(). */
   findLabeled?: {
     (
       query: Readonly<{ creator: string; label: string }>,
-      options: ChannelReadOptions & Readonly<{ complete: true }>,
+      options: ChannelReadOptions &
+        Readonly<{ complete: true; anyLabel?: readonly string[] }>,
     ): Promise<readonly ChannelSummary[] | undefined>;
     (
       query: Readonly<{ creator: string; label: string }>,
-      options?: ChannelReadOptions,
+      options?: ChannelReadOptions & Readonly<{ anyLabel?: readonly string[] }>,
     ): Promise<readonly ChannelSummary[]>;
   };
   /** Whether the connected relay advertises NIP-CL, so it can hold labeled

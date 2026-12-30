@@ -10,6 +10,7 @@ import type {
   MemberRole,
 } from "../channel-members/administration-protocol";
 import type { ChannelSummary } from "../relay/contracts";
+import type { RelayEvent } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import {
   ARTIFACT_MAX_EVENT_BYTES,
@@ -170,16 +171,24 @@ export function createConfigChannels(
   }
 
   /** The owner's agent config channels, archived ones included: the selected
-   * (oldest) one per agent pubkey. Returns `undefined` when the raw page
-   * truncated newest-first, so callers fall back to targeted lookups. */
+   * (oldest) one per agent pubkey. With `subjects`, resolves only channels for
+   * those agent pubkeys so unrelated channels cannot split or fail the batch.
+   * Returns `undefined` when the raw page truncated newest-first, so callers
+   * fall back to targeted lookups. */
   async function agents(
     signal?: AbortSignal,
+    subjects?: readonly string[],
   ): Promise<ReadonlyMap<string, ConfigChannel> | undefined> {
     const findLabeled = session.channels.findLabeled;
     if (!findLabeled) throw new Error("Config channels are unavailable");
     const found = await findLabeled(
       { creator: owner, label: "agent-config" },
-      { consistency: "strong", complete: true, ...(signal ? { signal } : {}) },
+      {
+        consistency: "strong",
+        complete: true,
+        ...(subjects ? { anyLabel: subjects } : {}),
+        ...(signal ? { signal } : {}),
+      },
     );
     if (!found) return undefined;
     const selected = new Map<string, ConfigChannel>();
@@ -251,12 +260,56 @@ export function createConfigChannels(
     return (await attestedOwner(profile)) === owner;
   }
 
+  /** Which of `pubkeys` have a newest strong profile carrying this owner's
+   * NIP-OA proof, in one strong read per 499 keys (leaving +1 for overflow). */
+  async function ownsAll(
+    pubkeys: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlySet<string>> {
+    const unique = [...new Set(pubkeys)];
+    const verified = new Set<string>();
+    const CHUNK = 499;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const events = await relay.read(
+        [
+          {
+            kinds: [0],
+            authors: chunk,
+            limit: chunk.length + 1,
+            consistency: "strong",
+          },
+        ],
+        { signal },
+      );
+      if (events.length > chunk.length) {
+        for (const pk of chunk) if (await owns(pk, signal)) verified.add(pk);
+        continue;
+      }
+      const byPubkey = new Map<string, RelayEvent>();
+      const ambiguous = new Set<string>();
+      for (const event of events) {
+        if (event.kind !== 0 || !chunk.includes(event.pubkey)) continue;
+        if (byPubkey.has(event.pubkey)) ambiguous.add(event.pubkey);
+        else byPubkey.set(event.pubkey, event);
+      }
+      await Promise.all(
+        [...byPubkey.entries()].map(async ([pk, profile]) => {
+          if (ambiguous.has(pk)) return;
+          if ((await attestedOwner(profile)) === owner) verified.add(pk);
+        }),
+      );
+    }
+    return verified;
+  }
+
   return {
     find,
     teams,
     agents,
     /** Whether `pubkey`'s newest profile carries this owner's NIP-OA proof. */
     owns,
+    ownsAll,
     ensure,
     archive,
     /** Whether the relay's strong, relay-signed metadata shows the channel

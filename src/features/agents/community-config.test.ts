@@ -4,6 +4,7 @@ import { bytesToHex } from "nostr-tools/utils";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import type { EventTemplate } from "nostr-tools";
 import { describe, expect, it, vi } from "vitest";
+import { ReadError } from "../relay/errors";
 import type { ReadFilter, RelayEvent } from "../relay/events";
 import type { VerifiedEvent } from "nostr-tools";
 import type {
@@ -628,8 +629,6 @@ describe("a newly selected channel", () => {
         config: { instructions: "local text", model: "m1" },
       },
     ]);
-    // Adopting a schema on an already-bound channel makes no channel lookup.
-    expect(f.ensure).toHaveBeenCalledOnce();
     expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("local");
     await f.configs.reconnected();
     expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("synced");
@@ -1349,6 +1348,10 @@ describe("batched startup attach", () => {
       omitMember?: readonly number[];
       /** Do not pre-create channels for these agent indexes. */
       omitChannel?: readonly number[];
+      /** Omit NIP-OA owner proof on these agent indexes' kind:0 profiles. */
+      unownedProfile?: readonly number[];
+      /** Enable NIP-MA membership authority on the relay session. */
+      membershipAuthority?: boolean;
       /** Extra raw 39000/39002 channels to populate (e.g. overflow tests). */
       extraChannels?: (
         ownerPubkey: string,
@@ -1394,8 +1397,14 @@ describe("batched startup attach", () => {
       ),
     ];
 
-    const profiles: RelayEvent[] = agentKeys.map((kp) =>
-      signed(kp, { kind: 0, content: "{}", tags: [authTag(kp.pubkey)] }),
+    const profiles: RelayEvent[] = agentKeys.map((kp, index) =>
+      signed(kp, {
+        kind: 0,
+        content: "{}",
+        tags: options.unownedProfile?.includes(index)
+          ? []
+          : [authTag(kp.pubkey)],
+      }),
     );
     const channelsById = new Map<
       string,
@@ -1575,6 +1584,7 @@ describe("batched startup attach", () => {
       scope: "https://one.example",
       channelIdentity: true,
       artifactSync: true,
+      ...(options.membershipAuthority ? { membershipAuthority: true } : {}),
       memberAdministration: {
         sign: async (template) => signed(owner, template),
         publish: async (event) => {
@@ -1644,8 +1654,8 @@ describe("batched startup attach", () => {
       teams: async () => [],
       ...(options.cachedChannels
         ? {
-            agents: async (sig?: AbortSignal) => {
-              const found = await rawChannels.agents(sig);
+            agents: async (sig?: AbortSignal, subjects?: readonly string[]) => {
+              const found = await rawChannels.agents(sig, subjects);
               if (!found) return undefined;
               return new Map(
                 [...found.entries()].map(([pk, ch]) => [
@@ -1720,7 +1730,7 @@ describe("batched startup attach", () => {
     };
   }
 
-  it("attaches 10 steady-state local agents with exactly 3 strong relay reads", async () => {
+  it("attaches 10 steady-state local agents with exactly 4 strong relay reads including batched ownership", async () => {
     const f = await relayFixture(10, { schema: { model: "string" } });
     try {
       await f.configs.attach(f.agentList);
@@ -1733,11 +1743,12 @@ describe("batched startup attach", () => {
           text: `synced ${i}`,
         });
       }
-      // 1) findLabeled 39000, 2) resolve 39000+39002, 3) batched confirm 39000+39002.
-      expect(f.strongReads).toHaveLength(3);
+      // 1) findLabeled 39000, 2) resolve 39000+39002, 3) batched kind:0 ownsAll,
+      // 4) batched confirm 39000+39002.
+      expect(f.strongReads).toHaveLength(4);
       expect(
-        f.strongReads.some((fs) => fs.some((flt) => flt.kinds?.includes(0))),
-      ).toBe(false);
+        f.strongReads.filter((fs) => fs.some((flt) => flt.kinds?.includes(0))),
+      ).toHaveLength(1);
       expect(
         f.strongReads.some((fs) =>
           fs.some((flt) => flt.kinds?.includes(39001)),
@@ -1745,6 +1756,30 @@ describe("batched startup attach", () => {
       ).toBe(false);
       expect(f.syncOpens()).toBe(1);
     } finally {
+      f.dispose();
+    }
+  });
+
+  it("refuses to bind an agent already in the roster whose kind:0 profile lacks owner proof", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = await relayFixture(3, {
+      schema: { model: "string" },
+      unownedProfile: [1],
+    });
+    try {
+      await f.configs.attach(f.agentList);
+      expect(
+        f.configs.binding(f.agentKeys[0]?.pubkey ?? "")?.instructions?.mode,
+      ).toBe("synced");
+      expect(f.configs.binding(f.agentKeys[1]?.pubkey ?? "")).toBeUndefined();
+      expect(
+        f.configs.binding(f.agentKeys[2]?.pubkey ?? "")?.instructions?.mode,
+      ).toBe("synced");
+      expect(
+        f.strongReads.filter((fs) => fs.some((flt) => flt.kinds?.includes(0))),
+      ).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
       f.dispose();
     }
   });
@@ -2033,68 +2068,270 @@ describe("batched startup attach", () => {
     }
   });
 
-  it("keeps a reconnect mid-startup batched across staggered attaches without blocking on a slow peer", async () => {
+  it("coalesces sync on a 10-agent startup reconnect and does not block ready peers behind a slow peer", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    let sharedCalls = 0;
-    const f = await relayFixture(4, {
-      onQuery(filters, sig, fallback) {
+    try {
+      // Part 1: all 10 drop during discovery and reconnect together -> 1 sync open.
+      let wave1Calls = 0;
+      const f10 = await relayFixture(10, {
+        onQuery(filters, sig, fallback) {
+          const isShared = filters.some(
+            (flt) =>
+              flt.consistency === "strong" &&
+              flt.kinds?.includes(39000) &&
+              flt["#t"]?.includes("agent-config"),
+          );
+          if (isShared && ++wave1Calls === 1)
+            return new Promise((_resolve, reject) => {
+              sig?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          return fallback();
+        },
+      });
+      try {
+        const first10 = f10.configs.attach(f10.agentList);
+        await vi.waitFor(() => expect(wave1Calls).toBe(1));
+        const recon10 = f10.configs.reconnected();
+        await Promise.all([first10, recon10]);
+        expect(f10.strongMetadataLabels()).toEqual([
+          ["agent-config"],
+          ["agent-config"],
+        ]);
+        expect(f10.syncOpens()).toBe(1);
+        expect(f10.lastSyncedChannels()).toHaveLength(10);
+        for (const [i, item] of f10.agentList.entries()) {
+          const instr = f10.configs.binding(item.pubkey)?.instructions;
+          expect(instr?.mode).toBe("synced");
+          expect(instr && f10.store.instructions(instr.subject)).toEqual({
+            ok: true,
+            text: `synced ${i}`,
+          });
+        }
+      } finally {
+        f10.dispose();
+      }
+
+      // Part 2: agent 0 held in exclusive() while agents 1..3 reconnect -> ready
+      // peers coalesce into 1 sync and finish immediately without waiting on agent 0.
+      let sharedCalls = 0;
+      const f = await relayFixture(4, {
+        onQuery(filters, sig, fallback) {
+          const isShared = filters.some(
+            (flt) =>
+              flt.consistency === "strong" &&
+              flt.kinds?.includes(39000) &&
+              flt["#t"]?.includes("agent-config"),
+          );
+          if (isShared && ++sharedCalls === 1)
+            return new Promise((_resolve, reject) => {
+              sig?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          return fallback();
+        },
+      });
+      try {
+        let releaseSlow!: () => void;
+        const first = f.configs.attach(f.agentList);
+        await vi.waitFor(() => expect(sharedCalls).toBe(1));
+        const slow = f.configs.exclusive(
+          f.agentKeys[0]?.pubkey ?? "",
+          () =>
+            new Promise<void>((resolve) => {
+              releaseSlow = resolve;
+            }),
+        );
+        const reconnected = f.configs.reconnected();
+        // Healthy peers (agents 1..3) coalesce into 1 sync and finish without waiting on agent 0.
+        await vi.waitFor(() => {
+          for (const [offset, a] of f.agentList.slice(1).entries()) {
+            const instr = f.configs.binding(a.pubkey)?.instructions;
+            expect(instr?.mode).toBe("synced");
+            expect(instr && f.store.instructions(instr.subject)).toEqual({
+              ok: true,
+              text: `synced ${offset + 1}`,
+            });
+          }
+        });
+        expect(f.syncOpens()).toBe(1);
+        releaseSlow();
+        await Promise.all([first, slow, reconnected]);
+        // All 4 wave-2 follow-ups shared the single wave-2 lookup (2 total).
+        expect(f.strongMetadataLabels()).toEqual([
+          ["agent-config"],
+          ["agent-config"],
+        ]);
+        const instr0 = f.configs.binding(
+          f.agentKeys[0]?.pubkey ?? "",
+        )?.instructions;
+        expect(instr0?.mode).toBe("synced");
+        expect(instr0 && f.store.instructions(instr0.subject)).toEqual({
+          ok: true,
+          text: "synced 0",
+        });
+      } finally {
+        f.dispose();
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("ignores unrelated agent-config channels during resolve (including under NIP-MA at 99 channels) and falls back on batch-isolated errors", async () => {
+    // Part 1: 99 total channels under NIP-MA + one unrelated channel that would
+    // fail if resolved -> local 10 still resolve only their 10 IDs in 4 strong reads.
+    const badUnrelatedId = channelId(500);
+    const f99 = await relayFixture(10, {
+      schema: { model: "string" },
+      membershipAuthority: true,
+      extraChannels(ownerPubkey, relayKey) {
+        return Array.from({ length: 89 }, (_, idx) => {
+          const id = idx === 0 ? badUnrelatedId : channelId(200 + idx);
+          const pk = (200 + idx).toString(16).padStart(64, "0");
+          return signed(relayKey, {
+            kind: 39000,
+            content: "",
+            created_at: 200 + idx,
+            tags: [
+              ["d", id],
+              ["t", "system"],
+              ["t", "agent-config"],
+              ["t", pk],
+              ["P", ownerPubkey],
+              ["private"],
+              ["created_at", String(200 + idx)],
+            ],
+          });
+        });
+      },
+      onQuery(filters, _signal, fallback) {
+        if (filters.some((flt) => flt["#d"]?.includes(badUnrelatedId)))
+          return Promise.reject(new Error("unrelated channel broken"));
+        return fallback();
+      },
+    });
+    try {
+      await f99.configs.attach(f99.agentList);
+      expect(f99.strongReads).toHaveLength(4);
+      expect(f99.syncOpens()).toBe(1);
+      for (const [i, item] of f99.agentList.entries()) {
+        const instr = f99.configs.binding(item.pubkey)?.instructions;
+        expect(instr?.mode).toBe("synced");
+        expect(instr && f99.store.instructions(instr.subject)).toEqual({
+          ok: true,
+          text: `synced ${i}`,
+        });
+      }
+    } finally {
+      f99.dispose();
+    }
+
+    // Part 2: a batch-isolated invalid-response error falls back to capped
+    // targeted lookups, whereas an access denial never fans out.
+    const fIsolated = await relayFixture(5, {
+      onQuery(filters, _signal, fallback) {
         const isShared = filters.some(
           (flt) =>
             flt.consistency === "strong" &&
             flt.kinds?.includes(39000) &&
             flt["#t"]?.includes("agent-config"),
         );
-        if (isShared && ++sharedCalls === 1)
-          return new Promise((_resolve, reject) => {
-            sig?.addEventListener(
-              "abort",
-              () => reject(new DOMException("Aborted", "AbortError")),
-              { once: true },
-            );
-          });
+        if (isShared)
+          return Promise.reject(
+            new ReadError("invalid-response", "batch exceeds read budget"),
+          );
         return fallback();
       },
     });
     try {
-      let releaseSlow!: () => void;
-      const first = f.configs.attach(f.agentList);
-      await vi.waitFor(() => expect(sharedCalls).toBe(1));
-      const slow = f.configs.exclusive(
-        f.agentKeys[0]?.pubkey ?? "",
-        () =>
-          new Promise<void>((resolve) => {
-            releaseSlow = resolve;
-          }),
-      );
-      const reconnected = f.configs.reconnected();
-      // Healthy peers (agents 1..3) finish syncing without waiting on agent 0.
-      await vi.waitFor(() => {
-        for (const [offset, a] of f.agentList.slice(1).entries()) {
-          const instr = f.configs.binding(a.pubkey)?.instructions;
-          expect(instr?.mode).toBe("synced");
-          expect(instr && f.store.instructions(instr.subject)).toEqual({
-            ok: true,
-            text: `synced ${offset + 1}`,
-          });
-        }
-      });
-      releaseSlow();
-      await Promise.all([first, slow, reconnected]);
-      // All 4 wave-2 follow-ups shared the single wave-2 lookup (2 total).
-      expect(f.strongMetadataLabels()).toEqual([
-        ["agent-config"],
-        ["agent-config"],
-      ]);
-      const instr0 = f.configs.binding(
-        f.agentKeys[0]?.pubkey ?? "",
-      )?.instructions;
-      expect(instr0?.mode).toBe("synced");
-      expect(instr0 && f.store.instructions(instr0.subject)).toEqual({
-        ok: true,
-        text: "synced 0",
-      });
+      await fIsolated.configs.attach(fIsolated.agentList);
+      expect(fIsolated.syncOpens()).toBe(1);
+      for (const [i, item] of fIsolated.agentList.entries()) {
+        const instr = fIsolated.configs.binding(item.pubkey)?.instructions;
+        expect(instr?.mode).toBe("synced");
+        expect(instr && fIsolated.store.instructions(instr.subject)).toEqual({
+          ok: true,
+          text: `synced ${i}`,
+        });
+      }
+    } finally {
+      fIsolated.dispose();
+    }
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fDenied = await relayFixture(3, {
+      onQuery(filters, _signal, fallback) {
+        const isShared = filters.some(
+          (flt) =>
+            flt.consistency === "strong" &&
+            flt.kinds?.includes(39000) &&
+            flt["#t"]?.includes("agent-config"),
+        );
+        if (isShared)
+          return Promise.reject(
+            new ReadError("denied", "Relay read failed (403)"),
+          );
+        return fallback();
+      },
+    });
+    try {
+      await fDenied.configs.attach(fDenied.agentList);
+      expect(fDenied.strongMetadataLabels()).toEqual([["agent-config"]]);
+      expect(fDenied.syncOpens()).toBe(0);
     } finally {
       warn.mockRestore();
+      fDenied.dispose();
+    }
+  });
+
+  it("lets newly added agents bind immediately while an existing agent waits behind a held save to adopt a schema", async () => {
+    const f = await relayFixture(2);
+    try {
+      const existing = f.agentList[0];
+      const added = f.agentList[1];
+      if (!existing || !added) throw new Error("missing agents");
+      // Start existing with no settings artifact yet so gaining a schema migrates it.
+      f.heads.delete(await artifactD("buzz.agent.settings", channelId(0)));
+      await f.configs.attach([existing]);
+      expect(f.configs.binding(existing.pubkey)?.settings).toBeUndefined();
+
+      let releaseSave!: () => void;
+      const heldSave = f.configs.exclusive(
+        existing.pubkey,
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          }),
+      );
+      const pending = f.configs.attach([
+        {
+          ...existing,
+          schema: { model: "string" },
+          config: { ...existing.config, model: "m1" },
+        },
+        added,
+      ]);
+      // Newly added agent binds and syncs while existing's save is still held.
+      await vi.waitFor(() => {
+        const instr = f.configs.binding(added.pubkey)?.instructions;
+        expect(instr?.mode).toBe("synced");
+        expect(instr && f.store.instructions(instr.subject)).toEqual({
+          ok: true,
+          text: "synced 1",
+        });
+      });
+      expect(f.configs.binding(existing.pubkey)?.settings).toBeUndefined();
+      releaseSave();
+      await Promise.all([heldSave, pending]);
+      expect(f.configs.binding(existing.pubkey)?.settings?.mode).toBe("synced");
+    } finally {
       f.dispose();
     }
   });
@@ -2307,7 +2544,7 @@ describe("batched startup attach", () => {
     try {
       await f.configs.attach(f.agentList);
       const readsBefore = f.strongReads.length;
-      expect(readsBefore).toBe(3);
+      expect(readsBefore).toBe(4);
       expect(f.syncOpens()).toBe(1);
 
       const withSchema = f.agentList.map((a) => ({

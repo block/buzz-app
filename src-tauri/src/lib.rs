@@ -91,6 +91,8 @@ mod microphone;
 mod mouse_nav;
 #[cfg(target_os = "macos")]
 mod reshow;
+#[cfg(any(windows, target_os = "linux"))]
+mod tray;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
 #[cfg(target_os = "macos")]
@@ -1118,6 +1120,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         dock_permission,
         unread_indicator_set,
         keep_awake::keep_awake_set,
+        #[cfg(any(windows, target_os = "linux"))]
+        tray::close_to_tray_set,
         terminal_create_owner,
         terminal_spawn,
         terminal_read,
@@ -1395,6 +1399,12 @@ pub fn run() {
             mouse_nav::install(app.handle());
             #[cfg(target_os = "macos")]
             reshow::install(app.handle());
+            // Before any close hides the window: the icon is the way back.
+            // Without it, closing quits as before (see the close handler).
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Err(error) = tray::install(app.handle()) {
+                eprintln!("Could not add the Buzz tray icon: {error}");
+            }
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
             #[cfg(target_os = "macos")]
@@ -1708,7 +1718,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if host_secrets::is_entry(window.label()) && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().entry_closed(&window.state::<IdentityHost>(), window.label()); }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().retire(buzzodz_plugins::Retire::All); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().close_form(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
             // A file retrieval from the closed page refuses to save.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostCalls>().page_load(); }
@@ -1727,6 +1737,23 @@ pub fn run() {
                         reshow::closed();
                     }
                     return;
+                }
+            }
+            // As on macOS; the tray icon reopens and quits Buzz. Hide only
+            // when that icon is showing, or the window could not come back.
+            #[cfg(any(windows, target_os = "linux"))]
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if tray::installed(window.app_handle()) {
+                        api.prevent_close();
+                        if let Err(error) = window.hide() {
+                            eprintln!("Could not close Buzz window: {error}");
+                        } else {
+                            #[cfg(windows)]
+                            tray::hint_first_close(window.app_handle());
+                        }
+                        return;
+                    }
                 }
             }
             browser::window_event(window, event);

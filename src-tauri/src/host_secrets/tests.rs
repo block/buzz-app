@@ -789,7 +789,7 @@ async fn closing_buzz_cancels_a_form_still_being_opened() {
     let first = f.open_task();
     f.key_waits(1).await;
     // Main closes or hides while the form's status is still being read.
-    f.secrets.retire(Retire::All);
+    f.secrets.close_form();
     // A form opened after that one isn't erased when the old one gives up.
     let second = f.open_task();
     f.key_waits(2).await;

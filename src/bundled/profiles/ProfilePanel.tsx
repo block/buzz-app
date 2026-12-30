@@ -342,10 +342,15 @@ function OwnedAgentProfile({
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<string>();
   const pane = useContext(PanelPane);
-  // Follow the entry: the panel renders for its own changes, not its host's.
-  useSyncExternalStore(navigation?.subscribe ?? noSubscribe, () =>
-    JSON.stringify(navigation?.snapshot().entry),
-  );
+  // Follow the entry only while this panel is the addressed detail tab; inline
+  // sheets and closing navigations need no pre-unmount rerender.
+  useSyncExternalStore(navigation?.subscribe ?? noSubscribe, () => {
+    const entry = navigation?.snapshot().entry;
+    return entry?.target.kind === "conversation" &&
+      entry.target.detail?.target === target
+      ? `${entry.id}\0${JSON.stringify(entry.target)}`
+      : "";
+  });
   if (leaving && !unsaved.dirty) setLeaving(undefined);
   // A host that opens the link as a new tab keeps this one, so discarded
   // edits are reset here rather than by leaving.

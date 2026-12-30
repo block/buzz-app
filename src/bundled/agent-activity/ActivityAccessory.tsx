@@ -2,6 +2,7 @@ import {
   useChannelActivitySnapshot,
   useChannelActivitySubscription,
 } from "../../features/agents/use-channel-agent-activity";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import {
   useEndCueAgents,
@@ -342,10 +343,7 @@ function MessageWork(
     hasWork ? session.profiles.subscribe : noSubscribe,
     session.profiles.snapshot,
   );
-  const choices = useSyncExternalStore(
-    hasWork ? session.agentChoices.subscribe : noSubscribe,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session, hasWork);
   const resolveName = useChannelIdentityNames(session, channelId);
   const keys = entries.map((entry) => entry.agent);
   const identityKeys = keys.join(":");
@@ -362,7 +360,7 @@ function MessageWork(
     resolveName(
       key,
       profiles.get(key)?.name ??
-        choices.identities.find((row) => row.pubkey === key)?.name ??
+        identities.find((row) => row.pubkey === key)?.name ??
         suffixes.get(key) ??
         "Agent",
     ),
@@ -457,9 +455,7 @@ function MessageWork(
         ),
     )
     .map((entry) => {
-      const choice = choices.identities.find(
-        (row) => row.pubkey === entry.agent,
-      );
+      const choice = identities.find((row) => row.pubkey === entry.agent);
       return {
         agent: entry.agent,
         name: named(entry.agent),

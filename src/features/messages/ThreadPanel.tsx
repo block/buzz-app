@@ -4,6 +4,7 @@ import { hostComposerProvenance } from "./mention-draft";
 import { useComposerScope } from "./composer-overlay";
 import { useSheetReady, useSheetReveal } from "./sheet-reveal";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   OverflowBatchContext,
   flushOverflowChecks,
@@ -1136,11 +1137,7 @@ function ThreadMessages({
       snapshot.root ? [snapshot.root, ...snapshot.replies] : snapshot.replies,
     [snapshot.root, snapshot.replies],
   );
-  const agentChoices = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-    session.agentChoices.snapshot,
-  );
+  const agentIdentities = useAgentIdentities(session);
   // Only this level seeds the reply box: the root and the replies directly
   // under it. A branch's nested replies are its own level, as on mobile, even
   // before their parent's page loads.
@@ -1173,7 +1170,7 @@ function ThreadMessages({
     if (!root || (snapshot.status !== "ready" && !replyParent))
       return undefined;
     const ownAgent = (pubkey: string) =>
-      agentChoices.identities.some(
+      agentIdentities.some(
         (choice) => choice.pubkey === pubkey && !choice.deleting,
       );
     // Their latest message may not be loaded: tag no one until that is known.
@@ -1223,7 +1220,7 @@ function ThreadMessages({
     snapshot.earlierOwn,
     levelRows,
     session.viewer,
-    agentChoices,
+    agentIdentities,
   ]);
   // The reply box needs the names of everyone its seed tags, shown or not.
   const authors = rowsProfileIds(rows, session.profiles.limit?.(), [

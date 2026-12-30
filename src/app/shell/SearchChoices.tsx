@@ -11,7 +11,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { Virtualizer, type VirtualizerHandle } from "virtua";
+import { Virtualizer } from "virtua";
 import {
   ArrowRightIcon,
   type ChatCircleIcon,
@@ -653,7 +653,12 @@ export function SearchChoices({
   >();
   // Peek's one group shown whole, when long, draws only the rows near the
   // view: each says where it sits, and the highlighted one stays drawn.
-  const virtual = !!scoped && scoped.destinations.length > VIRTUAL_ROWS;
+  // Messages arrive in pages above and below the row someone is on, and only
+  // drawn rows have real heights to hold it in place by.
+  const virtual =
+    !!scoped &&
+    scoped.tone !== "message" &&
+    scoped.destinations.length > VIRTUAL_ROWS;
   const highlighted = virtual
     ? destinations.findIndex(({ key }) => key === selected)
     : -1;
@@ -667,11 +672,10 @@ export function SearchChoices({
           "aria-posinset": index + 1,
         });
   }
+  const rowKeys = destinations.map(({ key }) => key).join("\n");
   // A view returns to its kept position, waiting for late rows to make room
   // until the person scrolls or moves the highlight themselves.
   const restore = useRef(place?.top ?? 0);
-  const virtualizer = useRef<VirtualizerHandle>(null);
-  const virtualList = useRef<HTMLDivElement>(null);
   /** Where to scroll for the kept row to sit where it was, once drawn. */
   const anchorTop = (content: HTMLElement) => {
     const anchor = place?.anchor;
@@ -688,25 +692,9 @@ export function SearchChoices({
     if (!arriving && Math.abs(content.scrollTop - target) <= 1)
       restore.current = 0;
   };
-  /** Rows not drawn yet have guessed heights, so virtua holds the kept row in
-   * place while those around it are measured. Scrolling then finishes this. */
-  const holdRow = (content: HTMLElement) => {
-    const anchor = place?.anchor;
-    const list = virtualList.current;
-    if (!anchor || !list) return false;
-    const row = destinations.findIndex(({ key }) => key === anchor.key);
-    if (row < 0) return false;
-    const above =
-      list.getBoundingClientRect().top -
-      content.getBoundingClientRect().top +
-      content.scrollTop;
-    virtualizer.current?.scrollToIndex(row, { offset: above + anchor.offset });
-    return true;
-  };
   const restoreScroll = () => {
     const content = resultsContent.current;
     if (!content || !restore.current) return;
-    if (holdRow(content)) return;
     const target = anchorTop(content) ?? restore.current;
     content.scrollTop = target;
     finishRestore(content, target);
@@ -719,8 +707,7 @@ export function SearchChoices({
     settling.current = false;
     if (selected && !inView(selected)) highlight.clear();
   };
-  // Rows joining the same search can land above the view, and a list grown
-  // past the limit starts over with none measured. Either way the view is put
+  // Rows joining the same search can land above the view, which is then put
   // back as if reopened, unless it is at the top, where new rows show.
   const grownFrom = useRef(query);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only rows arriving move the view.
@@ -732,19 +719,19 @@ export function SearchChoices({
       if (place) place.anchor = undefined;
     } else if (place?.anchor && !restore.current)
       restore.current = resultsContent.current?.scrollTop ?? 0;
-  }, [query, virtual, destinations.length]);
+  }, [query, rowKeys]);
   // Before paint, and again after the highlight reveals its first row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useLayoutEffect(() => {
     const target = restore.current;
     restoreScroll();
     restore.current = target;
-  }, [destinations.length, arriving]);
+  }, [rowKeys, arriving]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useEffect(() => {
     restoreScroll();
     settle();
-  }, [destinations.length, arriving]);
+  }, [rowKeys, arriving]);
   const shown = useRef(onRowsShown);
   shown.current = onRowsShown;
   const watching = !!onRowsShown;
@@ -773,7 +760,6 @@ export function SearchChoices({
       rowsObserver.current = undefined;
     };
   }, [watching]);
-  const rowKeys = destinations.map(({ key }) => key).join("\n");
   // Only rows not yet watched start watching, so a list that grows as it
   // scrolls doesn't observe its earlier rows again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: New rows need watching.
@@ -1318,9 +1304,6 @@ export function SearchChoices({
               }}
               onScroll={(event) => {
                 if (restore.current) {
-                  const target = virtual && anchorTop(event.currentTarget);
-                  if (typeof target === "number")
-                    finishRestore(event.currentTarget, target);
                   settle();
                   return;
                 }
@@ -1478,12 +1461,8 @@ export function SearchChoices({
                                 // highlighted one stays, for the field to point at.
                                 // The heading above is well inside virtua's buffer,
                                 // so no start margin is needed.
-                                <div
-                                  ref={virtualList}
-                                  className="search-palette-virtual"
-                                >
+                                <div className="search-palette-virtual">
                                   <Virtualizer
-                                    ref={virtualizer}
                                     data={destinations}
                                     scrollRef={resultsContent}
                                     keepMounted={keepMounted}

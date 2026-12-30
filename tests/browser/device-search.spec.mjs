@@ -49,8 +49,8 @@ test("search reopens on the message just opened, and stays there as more arrive"
   await page.goto(app.origin);
   await expect(page.locator("[data-message-id]").first()).toBeVisible();
   // Older than the open channel's newest, so only the relay finds them until
-  // their channel is opened. Rows of one and two lines, since a long list
-  // guesses the height of those it hasn't drawn.
+  // their channel is opened. Rows of one and two lines, so their heights
+  // differ.
   for (let n = 0; n < 90; n++)
     app.append(
       "primary",
@@ -116,8 +116,8 @@ test("search reopens on the message just opened, and stays there as more arrive"
     await stays();
     const local = await rows.allInnerTexts();
     release();
-    // Every page read before is back, more than are drawn at once.
-    await expect(opened).toHaveAttribute("aria-setsize", /^[6-9]\d$/);
+    // Every page read before is back.
+    await expect.poll(() => rows.count()).toBeGreaterThan(60);
     await stays();
     return local;
   };

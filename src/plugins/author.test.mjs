@@ -210,7 +210,6 @@ export function apply(ctx: Context) {
         label: "Region",
         variant: "compact",
         appearance: "subtle",
-        align: "end",
         value: "eu",
         onValueChange: (value: string) => void value,
         options: [
@@ -220,8 +219,6 @@ export function apply(ctx: Context) {
       });
       // @ts-expect-error Internal select appearances are not part of the plugin contract.
       void createElement(ui.Select, { label: "Region", variant: "compact", appearance: "glass-ghost", value: "us", onValueChange: () => {}, options: [] });
-      // @ts-expect-error Select align accepts start, center, or end only.
-      void createElement(ui.Select, { label: "Region", align: "right", value: "us", onValueChange: () => {}, options: [] });
     }
   }
   const dockBadge: NotificationDockBadge = {

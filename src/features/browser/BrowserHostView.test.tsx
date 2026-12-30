@@ -272,7 +272,15 @@ it("hides when an already-open modal is inserted and shows after removal", async
 });
 
 it("hides for host popups marked after the browser is attached", async () => {
-  const platform = fakePlatform();
+  let nextVisibility = deferred<boolean>();
+  const { platform: base } = recordingPlatform();
+  const platform: BrowserPlatform = {
+    ...base,
+    async setBounds(sessionId, rect, visible) {
+      await base.setBounds(sessionId, rect, visible);
+      nextVisibility.resolve(visible);
+    },
+  };
   render(
     <BrowserHostView
       url="https://example.com"
@@ -280,27 +288,27 @@ it("hides for host popups marked after the browser is attached", async () => {
       sessions={new BrowserSessions(platform)}
     />,
   );
-  await waitFor(() => expect(platform.setBounds).toHaveBeenCalledTimes(1));
+  expect(await nextVisibility.promise).toBe(true);
   const popup = document.createElement("nav");
   popup.setAttribute("data-side", "bottom");
   document.body.append(popup);
+  nextVisibility = deferred<boolean>();
   popup.setAttribute("data-open", "");
-  await waitFor(() =>
-    expect(platform.setBounds).toHaveBeenLastCalledWith(
-      "session-1",
-      expect.any(Object),
-      false,
-    ),
-  );
+  expect(await nextVisibility.promise).toBe(false);
+  nextVisibility = deferred<boolean>();
   popup.removeAttribute("data-open");
-  await waitFor(() =>
-    expect(platform.setBounds).toHaveBeenLastCalledWith(
-      "session-1",
-      expect.any(Object),
-      true,
-    ),
-  );
+  expect(await nextVisibility.promise).toBe(true);
   popup.remove();
+
+  nextVisibility = deferred<boolean>();
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  expect(await nextVisibility.promise).toBe(false);
+  nextVisibility = deferred<boolean>();
+  menu.setAttribute("data-closed", "");
+  expect(await nextVisibility.promise).toBe(true);
+  menu.remove();
 });
 
 it("hides while its tab is covered and shows when it is selected again", async () => {
@@ -1875,7 +1883,6 @@ it("renders toolbar actions, yields the native guest to an open toolbar select, 
             label="Environment"
             variant="compact"
             appearance={environment === "production" ? "subtle" : "outlined"}
-            align="end"
             value={environment}
             groups={[
               {

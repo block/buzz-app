@@ -374,8 +374,6 @@ export type PluginSelectProps = Readonly<{
    * `outlined`.
    */
   appearance?: "outlined" | "subtle" | undefined;
-  /** Anchor the popup to this trigger edge. Default `start`; older hosts draw `start`. */
-  align?: "start" | "center" | "end" | undefined;
   description?: ReactNode;
   error?: ReactNode;
   placeholder?: string | undefined;

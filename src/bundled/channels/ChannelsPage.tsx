@@ -2280,6 +2280,7 @@ function ChannelWorkspace({
   });
   const {
     open,
+    retireDetails,
     drawer,
     drawerContext,
     selectedTab,
@@ -2664,8 +2665,21 @@ function ChannelWorkspace({
           : null;
       // Record where Back should return before this opening changes tabs.
       tabState.leaveVisit();
+      const target = navigator?.snapshot().entry.target;
+      // Inline opens the thread over this conversation's composer, unless it
+      // already has a tab, which is focused instead: never both.
+      const inline =
+        target?.kind === "conversation" &&
+        placeIn(
+          { kind: "thread" },
+          inlineHost.current,
+          { channelId },
+          hasThreadTab(channelId, threadRootId),
+        ) === "inline";
       // Retire transient details first; selecting the thread is the last word.
-      open(undefined);
+      // Inline leaves the side pane as it is.
+      if (inline) retireDetails();
+      else open(undefined);
       chosenThread.current = undefined;
       // Reply asks for this thread's reply box: no page takes a visit still
       // being offered after it.
@@ -2698,19 +2712,7 @@ function ChannelWorkspace({
         });
         return;
       }
-      const target = navigator?.snapshot().entry.target;
-      // Inline opens the thread over this conversation's composer, unless it
-      // already has a tab, which is focused instead: never both.
-      if (
-        navigator &&
-        target?.kind === "conversation" &&
-        placeIn(
-          { kind: "thread" },
-          inlineHost.current,
-          { channelId },
-          hasThreadTab(channelId, threadRootId),
-        ) === "inline"
-      ) {
+      if (inline) {
         // Reply on a row answers its thread, so a reply the thread's draft
         // was aimed at before is dropped, as a tab's reply request drops it.
         if (intent === "reply")
@@ -2768,6 +2770,7 @@ function ChannelWorkspace({
       queries,
       scope,
       open,
+      retireDetails,
       setSettings,
       threadPane,
       hasThreadTab,

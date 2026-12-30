@@ -25,10 +25,11 @@ const viewer = "b".repeat(64);
 const pubkey = "a".repeat(64);
 const root = "c".repeat(64);
 const rows: ConversationRow[] = [
-  { key: "shared", channelId: "alpha", community: true },
+  { key: "shared", channelId: "alpha", community: true, title: "" },
   { key: "timer", channelId: "", title: "Timer" },
-  { key: "channel", channelId: "alpha" },
-  { key: "threaded", channelId: "alpha", root },
+  // Goose leaves its conversations' titles empty.
+  { key: "channel", channelId: "alpha", title: "" },
+  { key: "threaded", channelId: "alpha", root, title: "" },
   { key: "hidden", channelId: "secret" },
 ];
 
@@ -39,7 +40,7 @@ function setup(target: string, scope = "thread") {
   let list = {
     ...session.channels.list(),
     status: "ready",
-    channels: [{ id: "alpha", name: "Alpha" }],
+    channels: [{ id: "alpha" }, { id: "beta" }],
   };
   const connection = {
     status: "ready",
@@ -74,7 +75,13 @@ function setup(target: string, scope = "thread") {
       conversation={conversation}
       initialTranscript={initialTranscript}
       close={() => {}}
-      opened={useOpenedSession(rows, conversation, async () => undefined)}
+      opened={useOpenedSession(
+        rows,
+        conversation,
+        async () => undefined,
+        undefined,
+        scope as "thread",
+      )}
       rows={rows}
       status={() => undefined}
       empty="None."
@@ -115,9 +122,10 @@ function setup(target: string, scope = "thread") {
     />,
   );
   return {
-    leaveChannels: () =>
+    /** The owner loses every channel but `ids`. */
+    keepChannels: (...ids: string[]) =>
       act(() => {
-        list = { ...list, channels: [] };
+        list = { ...list, channels: ids.map((id) => ({ id })) };
         for (const listener of listeners) listener();
       }),
   };
@@ -127,21 +135,51 @@ it.each(["shared", "timer", "channel", "threaded"])(
   "shows only the %s session its tab names, until its channel is lost",
   (key) => {
     const row = rows.find((row) => row.key === key) as ConversationRow;
-    const { leaveChannels } = setup(transcriptTarget(rowAddress(pubkey, row)));
+    const { keepChannels } = setup(transcriptTarget(rowAddress(pubkey, row)));
     expect(screen.getByText(/^Transcript of/)).toHaveTextContent(
       `Transcript of ${key}`,
     );
     expect(screen.queryByText("Recent conversations")).toBeNull();
-    leaveChannels();
+    keepChannels();
     expect(screen.queryByText(/^Transcript of/)).toBeNull();
   },
 );
 
 it.each([
-  ["a thread without its own session", { channelId: "alpha", rootId: "other" }],
-  ["a channel its owner can't read", { channelId: "secret" }],
-])("shows no other transcript for %s", async (_, address) => {
-  setup(transcriptTarget({ agent: pubkey, ...address }));
+  [
+    "a thread without its own session",
+    { channelId: "alpha", rootId: "other" },
+    "thread",
+  ],
+  ["a channel its owner can't read", { channelId: "secret" }, "thread"],
+  ["a channel whose session is gone", { channelId: "beta" }, "community"],
+])("shows no other transcript for %s", async (_, address, scope) => {
+  setup(transcriptTarget({ agent: pubkey, ...address }), scope);
   expect(await screen.findByText(/right now\.$/)).toBeVisible();
   expect(screen.queryByText(/^Transcript of/)).toBeNull();
+});
+
+it.each([
+  ["channel", "community"],
+  ["shared", "channel"],
+  ["threaded", "channel"],
+])(
+  "shows a saved %s session after its agent moves to %s scope",
+  (key, scope) => {
+    const row = rows.find((row) => row.key === key) as ConversationRow;
+    setup(transcriptTarget(rowAddress(pubkey, row)), scope);
+    expect(screen.getByText(/^Transcript of/)).toHaveTextContent(
+      `Transcript of ${key}`,
+    );
+  },
+);
+
+it("reads a community session again once its owner loses another channel", () => {
+  const { keepChannels } = setup(
+    transcriptTarget({ agent: pubkey }),
+    "community",
+  );
+  const before = screen.getByText(/^Transcript of/);
+  keepChannels("alpha");
+  expect(screen.getByText(/^Transcript of/)).not.toBe(before);
 });

@@ -32,6 +32,14 @@ const openTranscript = (page) =>
     .getByRole("button", { name: /^View agent activity: Local tester/ })
     .press("Enter");
 
+const openThread = (page, root) =>
+  page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ })
+    .click();
+const closeThread = (page) =>
+  thread(page).getByRole("button", { name: "Close", exact: true }).click();
+
 /** A half-written reply in an inline thread the agent is at work in. */
 test.beforeEach(async ({ page, app }) => {
   await open(page, app);
@@ -43,10 +51,7 @@ test.beforeEach(async ({ page, app }) => {
   const root = app.histories
     .get("primary/alpha")
     .findLast((row) => row.content.startsWith("Thread root"));
-  await page
-    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
-    .getByRole("button", { name: /^View thread:/ })
-    .click();
+  await openThread(page, root);
   await expect(draft(page)).toBeFocused();
   app.relay.publish(
     "primary",
@@ -105,6 +110,7 @@ test("a transcript opened from a thread stays open until it is closed", async ({
 
 test("a transcript moves beside its thread, and opens over it again once that pane is hidden", async ({
   page,
+  app,
 }) => {
   await openTranscript(page);
   await main(page)
@@ -118,19 +124,28 @@ test("a transcript moves beside its thread, and opens over it again once that pa
   await expect(selected(side(page))).toBeVisible();
   await expect(transcript(page)).toHaveCount(1);
 
-  await expect(async () => {
-    if (await side(page).isVisible()) await page.goBack();
-    await expect(side(page)).toBeHidden({ timeout: 500 });
-  }).toPass();
+  await page.goBack();
+  await expect(side(page)).toBeHidden();
+
+  // Another thread leaves that pane hidden.
+  const roots = app.histories
+    .get("primary/alpha")
+    .filter((row) => row.content.startsWith("Thread root"));
+  await closeThread(page);
+  await openThread(page, roots.at(-2));
+  await expect(draft(page)).toHaveText("");
+  await expect(side(page)).toBeHidden();
+  await closeThread(page);
+  await openThread(page, roots.at(-1));
+  await expect(draft(page)).toBeFocused();
+
   await openTranscript(page);
   await expect(selected(main(page))).toBeVisible();
   await expect(side(page)).toBeHidden();
 
   // Closing the thread leaves the transcript open.
   await conversationTab(page).click();
-  await thread(page)
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
+  await closeThread(page);
   await expect(thread(page)).toHaveCount(0);
   await expect(transcript(main(page))).toHaveCount(1);
 });

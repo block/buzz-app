@@ -25,7 +25,7 @@ export const rowAddress = (agent: string, row: ConversationRow) => ({
   agent,
   channelId: (!row.community && row.channelId) || undefined,
   rootId: row.root,
-  key: row.title && row.key,
+  key: row.title ? row.key : undefined,
 });
 
 /** The row at `address`, however its agent keeps sessions now. */

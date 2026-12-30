@@ -497,6 +497,17 @@ export function useConversationTabs({
       threadPane,
     ],
   );
+  /** Closes transient details without choosing what shows next, so a hidden
+   * side pane stays hidden. */
+  const retireDetails = useCallback(() => {
+    const kept = entryList.current.filter(
+      (entry) => entry.channelContext || entry.panel.keepOpen,
+    );
+    entryList.current = kept;
+    if (opening.current && !kept.includes(opening.current))
+      opening.current = undefined;
+    setEntries(kept);
+  }, [setEntries]);
   const panelTabs = entries.filter(
     (entry) =>
       available.includes(entry.panel) &&
@@ -1418,6 +1429,7 @@ export function useConversationTabs({
     panel,
     panelTabs,
     selectOpening,
+    retireDetails,
     selectPanelTab,
     afterClose,
     closePane,

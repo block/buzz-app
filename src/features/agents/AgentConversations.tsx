@@ -105,8 +105,15 @@ export function AgentConversations<T extends ConversationRow>({
   };
   // The open transcript follows its conversation's current row.
   const listed = [...rows, ...standalone, ...(here ? [here] : [])];
+  // A tab may show a thread's session kept for its channel, never one of
+  // another place.
+  const near =
+    here &&
+    (here.community ? undefined : here.channelId) === tab?.address.channelId
+      ? here
+      : undefined;
   const shown = tab
-    ? (rowAt(listed, tab.address) ?? here)
+    ? (rowAt(listed, tab.address) ?? near)
     : open && (listed.find((row) => row.key === open.key) ?? open);
   const opened = shown && (
     <TranscriptSubview

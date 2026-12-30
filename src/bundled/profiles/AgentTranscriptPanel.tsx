@@ -79,6 +79,17 @@ export function askedTranscript(
   return transcript;
 }
 
+/** How often `channels` has lost one. */
+function useLosses(channels: readonly { id: string }[]) {
+  const [seen, setSeen] = useState({ channels, losses: 0 });
+  if (seen.channels === channels) return seen.losses;
+  const ids = new Set(channels.map(({ id }) => id));
+  const lost = seen.channels.some(({ id }) => !ids.has(id));
+  const losses = seen.losses + Number(lost);
+  setSeen({ channels, losses });
+  return losses;
+}
+
 export function AgentTranscriptPanel({
   relay,
   agents,
@@ -130,6 +141,13 @@ export function AgentTranscriptPanel({
       return status === "idle" || status === "loading" ? "loading" : "lost";
     },
   );
+  // A community session's turns come from many channels, so they are read
+  // again once one of those is lost.
+  const losses = useLosses(
+    useSyncExternalStore(channels?.subscribeList ?? noSubscribe, () =>
+      channels && !address?.channelId ? channels.list().channels : noChannels,
+    ),
+  );
   if (!address) return <Said>Unsupported transcript.</Said>;
   if (connection.status !== "ready")
     return <Said>Connect to a community to view this transcript.</Said>;
@@ -163,7 +181,7 @@ export function AgentTranscriptPanel({
       <TranscriptTab value={{ name, address }}>
         <div
           className="p-4"
-          key={`${connection.scope}:${connection.generation}:${target}`}
+          key={`${connection.scope}:${connection.generation}:${target}:${losses}`}
         >
           <AgentTabName name={name} />
           {section?.render()}
@@ -180,6 +198,7 @@ function AgentTabName({ name }: { name: string }) {
 }
 
 const noSubscribe = () => () => {};
+const noChannels: readonly { id: string }[] = [];
 
 const Said = ({ children }: { children: string }) => (
   <p className="m-0 p-4 text-body-sm text-subtle">{children}</p>

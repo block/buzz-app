@@ -1074,15 +1074,15 @@ describe("History focus", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("shows only the transcript its own tab names", () => {
-    const transcript = vi.fn(() => new Promise<never>(() => {}));
-    const address = { agent: "p1", channelId: "c2" };
-    history(transcript, undefined, {}, undefined, address);
-    expect(transcript).toHaveBeenCalledExactlyOnceWith(
-      "p1",
-      "c2",
-      expect.anything(),
+  it("shows only the transcript its own tab names", async () => {
+    history(
+      async (_, key) => ({ turns: [], missing: key === "c2" ? 1 : 0 }),
+      undefined,
+      {},
+      undefined,
+      { agent: "p1", channelId: "c2" },
     );
+    expect(await screen.findByText(/this history is incomplete/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
   });
 });

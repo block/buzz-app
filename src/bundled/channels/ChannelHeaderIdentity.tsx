@@ -111,7 +111,6 @@ export function ChannelHeaderIdentity({
           key={channelId}
           session={session}
           channelId={channelId}
-          sharing={sharing}
         />
       </span>
       <span className={styles.label}>
@@ -128,8 +127,13 @@ export function ChannelHeaderIdentity({
           )}
         </span>
         {archives && (
-          <span className={styles.archives} data-channel-temporary="">
+          <span className={styles.status} data-channel-temporary="">
             <ClockIcon size={16} />
+          </span>
+        )}
+        {sharing && (
+          <span className={styles.status} data-chat-sharing="">
+            <sharing.Icon size={16} aria-hidden="true" />
           </span>
         )}
       </span>

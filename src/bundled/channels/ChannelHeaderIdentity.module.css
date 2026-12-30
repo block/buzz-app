@@ -32,7 +32,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.archives {
+/* What the conversation is, after its name: temporary, then who can see it. */
+.status {
   display: inline-flex;
   flex-shrink: 0;
   margin-inline-start: var(--space-1);
@@ -47,4 +48,11 @@
 
 .soloHeader {
   flex: none;
+}
+/* As in a channel's header: the name shortens and the actions stay beside it. */
+.soloHeader > header {
+  flex-wrap: nowrap;
+}
+.soloHeader > header [class="panel-header-actions"] {
+  flex-shrink: 0;
 }

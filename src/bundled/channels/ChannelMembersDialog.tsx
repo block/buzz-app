@@ -1,5 +1,6 @@
 import { ChannelHeaderIdentity, memberAccess } from "./ChannelHeaderIdentity";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
+import { generalAccessOptions } from "../../features/channels/general-access";
 import {
   useVerifiedNames,
   withVerifiedNames,
@@ -124,6 +125,7 @@ import {
   CircleNotchIcon,
   Filter2Icon,
   InfoIcon,
+  LockIcon,
   UsersIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -527,8 +529,12 @@ export function ChannelMembersButton({
   const setOpen = presentation ? presentation.onOpenChange : setLocalOpen;
   const trigger = useRef<HTMLButtonElement>(null);
   const access = useHeaderChannel(session.channels, channelId, memberAccess);
-  const sharing = useHeaderChatSharing(session, channelId);
-  const SharingIcon = sharing?.Icon ?? UsersIcon;
+  const { sharing, onlyYou } = useHeaderChatSharing(session, channelId);
+  // Until access is known, the plain people icon claims nothing.
+  const AccessIcon = sharing?.Icon ?? (onlyYou ? LockIcon : UsersIcon);
+  const reach =
+    sharing?.label ??
+    (onlyYou ? generalAccessOptions.private.label : undefined);
   return (
     <>
       {conversationName !== undefined ? (
@@ -550,11 +556,11 @@ export function ChannelMembersButton({
           aria-label={[
             label,
             owner && soloOwnerLabel(owner),
-            sharing?.label.toLowerCase(),
+            reach?.toLowerCase(),
           ]
             .filter(Boolean)
             .join(", ")}
-          title={[owner ? soloOwnerLabel(owner) : label, sharing?.label]
+          title={[owner ? soloOwnerLabel(owner) : label, reach]
             .filter(Boolean)
             .join(" · ")}
           aria-haspopup="dialog"
@@ -564,7 +570,7 @@ export function ChannelMembersButton({
             owner ? (
               <SoloOwnerAvatar owner={owner} />
             ) : (
-              <SharingIcon size="1rem" aria-hidden="true" />
+              <AccessIcon size="1rem" aria-hidden="true" />
             )
           }
         />

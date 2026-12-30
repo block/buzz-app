@@ -1,6 +1,5 @@
 import { useProfileGeneration } from "../../features/relay/react";
 import {
-  type ComponentProps,
   useCallback,
   useEffect,
   useMemo,
@@ -16,7 +15,6 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { UsersIcon, RobotIcon } from "../../shared/design-system/icons";
 import { avatarMedia } from "../../shared/avatar-source";
-import type { ChatSharing } from "./ChatSharedMark";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { PROFILE_CACHE_BASE } from "../../features/relay/budget";
 
@@ -24,16 +22,13 @@ const noMembers: readonly string[] = [];
 const shown = 3;
 
 /** Preview people in channels, everyone in DMs (agents too, since their rows
- * name only people), and participating agents in Solo chats, led by who else
- * can see the chat. */
+ * name only people), and participating agents in Solo chats. */
 export function ChannelMemberAvatars({
   session,
   channelId,
-  sharing,
 }: {
   session: RelaySession;
   channelId: string;
-  sharing?: ChatSharing | undefined;
 }) {
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
@@ -130,55 +125,38 @@ export function ChannelMemberAvatars({
   const nextHeld = front.filter(pictured);
   if (nextHeld.join(":") !== held.join(":")) setHeld(nextHeld);
   if (!preview.length) {
-    const Icon = sharing?.Icon ?? (solo ? RobotIcon : UsersIcon);
+    const Icon = solo ? RobotIcon : UsersIcon;
     return (
       <Avatar
         size="small"
         shape="circle"
         alt=""
-        fallback={sharing?.label ?? (solo ? "Agents" : "Members")}
+        fallback={solo ? "Agents" : "Members"}
         fallbackContent={<Icon size="1rem" aria-hidden="true" />}
       />
     );
   }
-  const items: ComponentProps<typeof AvatarStack>["items"] = ordered.map(
-    (id, index) =>
-      // Members past the shown ones only count.
-      index < shown
-        ? {
-            id,
-            name: resolveName(
-              id,
-              profiles.get(id)?.name ??
-                agents.get(id)?.name ??
-                formatPublicKey(id) ??
-                "Member",
-            ),
-            src: avatarMedia(picture(id), session.media),
-            shape: isAgent(id) ? "squircle" : "circle",
-          }
-        : { id, name: "", shape: isAgent(id) ? "squircle" : "circle" },
-  );
   return (
     <AvatarStack
       size="small"
-      // The sharing icon takes its own slot, so it never hides an agent.
-      max={sharing ? shown + 1 : shown}
-      items={
-        sharing
-          ? [
-              {
-                id: "sharing",
-                name: sharing.label,
-                fallbackContent: (
-                  <sharing.Icon size="0.875rem" aria-hidden="true" />
-                ),
-                shape: "circle",
-              },
-              ...items,
-            ]
-          : items
-      }
+      max={shown}
+      items={ordered.map((id, index) =>
+        // Members past the shown ones only count.
+        index < shown
+          ? {
+              id,
+              name: resolveName(
+                id,
+                profiles.get(id)?.name ??
+                  agents.get(id)?.name ??
+                  formatPublicKey(id) ??
+                  "Member",
+              ),
+              src: avatarMedia(picture(id), session.media),
+              shape: isAgent(id) ? "squircle" : "circle",
+            }
+          : { id, name: "", shape: isAgent(id) ? "squircle" : "circle" },
+      )}
     />
   );
 }

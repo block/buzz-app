@@ -29,67 +29,86 @@ const sharingMarks = {
 
 export type ChatSharing = (typeof sharingMarks)[keyof typeof sharingMarks];
 
-/** How far a chat reaches beyond its owner: the whole community outranks the
- * people added to it. Only a known non-agent profile counts as a person, and
- * unknown is not evidence of a private chat. Selects the answer, so profile
+/** Who is in a chat besides the viewer: people, only agents, or not known yet.
+ * Only a known non-agent profile counts as a person, and one member without
+ * evidence either way keeps the answer unknown. Selects the answer, so profile
  * traffic re-renders only when it changes. */
-function useSharing(
+function useCompany(
   session: RelaySession,
   channelId: string | undefined,
   roster: readonly string[] | undefined,
-  community: boolean,
-): ChatSharing | undefined {
+): "people" | "none" | undefined {
   const identities = useAgentIdentities(session);
-  const withPeople = () => {
-    if (!channelId || !roster) return false;
+  const company = () => {
+    if (!channelId || !roster) return undefined;
     const profiles = session.profiles.snapshot();
     const roles =
       session.memberAdministration.snapshot(channelId)?.authority.roles;
-    return roster.some((key) => {
+    let unknown = false;
+    for (const key of roster) {
+      if (key === session.viewer || roles?.[key] === "bot") continue;
       const profile = profiles.get(key);
-      return (
-        key !== session.viewer &&
-        roles?.[key] !== "bot" &&
-        !!profile &&
-        !profile.isAgent &&
-        !profile.nameIsFallback &&
-        !identities.some((agent) => agent.pubkey === key)
-      );
-    });
+      if (
+        profile?.isAgent ||
+        identities.some((identity) => identity.pubkey === key)
+      )
+        continue;
+      if (profile && !profile.nameIsFallback) return "people";
+      unknown = true;
+    }
+    return unknown ? undefined : "none";
   };
-  useSyncExternalStore(session.profiles.subscribe, withPeople);
-  const people = useSyncExternalStore(
-    session.memberAdministration.subscribe,
-    withPeople,
-  );
-  if (community) return sharingMarks.community;
-  return people ? sharingMarks.people : undefined;
+  useSyncExternalStore(session.profiles.subscribe, company);
+  return useSyncExternalStore(session.memberAdministration.subscribe, company);
 }
+
+/** How far a chat reaches beyond its owner: the whole community outranks the
+ * people added to it. */
+const sharingOf = (
+  community: boolean,
+  company: ReturnType<typeof useCompany>,
+): ChatSharing | undefined =>
+  community
+    ? sharingMarks.community
+    : company === "people"
+      ? sharingMarks.people
+      : undefined;
 
 /** A chat's sharing for its sidebar row, which already holds its summary. */
 export const useChatSharing = (
   session: RelaySession,
   channel: ChannelSummary | undefined,
 ) =>
-  useSharing(
-    session,
-    channel?.id,
-    sharedRoster(channel),
+  sharingOf(
     visibleToCommunity(channel),
+    useCompany(session, channel?.id, sharedRoster(channel)),
   );
 
 /** The same sharing for a header, which follows single facts about its chat
- * rather than the summary every message replaces. */
-export const useHeaderChatSharing = (
-  session: RelaySession,
-  channelId: string,
-) =>
-  useSharing(
+ * rather than the summary every message replaces. `onlyYou` is the viewer's
+ * own chat, confirmed private with no one else in it; it stays false until
+ * all of that is known. */
+export function useHeaderChatSharing(session: RelaySession, channelId: string) {
+  const { channels, viewer } = session;
+  const company = useCompany(
     session,
     channelId,
-    useHeaderChannel(session.channels, channelId, sharedRoster),
-    useHeaderChannel(session.channels, channelId, visibleToCommunity),
+    useHeaderChannel(channels, channelId, sharedRoster),
   );
+  const community = useHeaderChannel(channels, channelId, visibleToCommunity);
+  const ownPrivate = useHeaderChannel(
+    channels,
+    channelId,
+    (channel) =>
+      ownSolo(channel, viewer) &&
+      channel?.visibility === "private" &&
+      !channel.metadataPending,
+  );
+  return {
+    sharing: sharingOf(community, company),
+    onlyYou: ownPrivate && company === "none",
+  };
+}
 
 /** The person whose Solo chat another member is viewing. Absent in the
  * viewer's own chats and until the creator's profile is known. */

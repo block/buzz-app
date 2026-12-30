@@ -1642,7 +1642,16 @@ export function createChannelStore(
         }
         if (!live(state, generation) || controller.signal.aborted)
           return keep(page);
-        const read = parseWindow(channelId, cursor, source.relayAuthor, events);
+        let read: WindowPage;
+        try {
+          read = parseWindow(channelId, cursor, source.relayAuthor, events);
+        } catch (error) {
+          if (mine.dropped) throw error;
+          failed.add(page);
+          state.auxPages.push(page);
+          failure = error;
+          continue;
+        }
         // A row written into the range since the page was read takes a place
         // in this limited read: continue until every row of the page is read.
         const seen = new Set(read.events.map((event) => event.id));

@@ -3325,7 +3325,7 @@ it("reports a save when the read that follows it does not answer", async () => {
     return controller.signal;
   });
   try {
-    const client = fake();
+    const { client } = fake();
     vi.mocked(client.memories)
       .mockResolvedValueOnce({ entries: [], partial: false })
       .mockReturnValueOnce(new Promise(() => {}));

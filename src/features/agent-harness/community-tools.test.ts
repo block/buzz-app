@@ -174,6 +174,8 @@ it("checks a save against what is stored, not against an earlier save's read", a
       });
     remember.mockImplementation(async (_slug, body) => {
       stored = body ?? "";
+      // The client only waits for the save; it never reads the event.
+      return {} as Awaited<ReturnType<AgentHandle["remember"]>>;
     });
     const first = set("mine", "old");
     await vi.waitFor(() => expect(checks).toBe(2));

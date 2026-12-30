@@ -32,6 +32,7 @@ import {
 import {
   ArrowSquareOutIcon,
   DotsThreeIcon,
+  SidebarIcon,
 } from "../../shared/design-system/icons";
 import {
   ChannelMembersButton,
@@ -129,17 +130,35 @@ export function SoloToolbar({
   const preferences = session.sidebarPreferences;
   const canOpenActions =
     !channel.cached && (!channel.readOnly || channel.viewerRole === "guest");
+  const place = region && !region.hidden ? region.title : undefined;
+  const showPlace = () => soloNavigationFor(session)?.reveal(channel.id);
+  // A side tab's header keeps its button, so its menu has no need of this.
+  const placeInMenu = !onOpen && place;
+  // Showing the chat's place moves focus there, so it waits for the menu to close.
+  const showPlaceAfterMenu = useRef(false);
+  const actionsButton = (
+    <MenuTrigger
+      render={
+        <IconButton
+          hint="familiar"
+          ref={actionsTrigger}
+          size="toolbar"
+          aria-label="Chat actions"
+          title="Chat actions"
+          icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+        />
+      }
+    />
+  );
   return (
     <>
-      {region && !region.hidden && (
-        <Button
-          size="sm"
-          variant="ghost"
-          shape="capsule"
-          onClick={() => soloNavigationFor(session)?.reveal(channel.id)}
-        >
-          In {region.title}
-        </Button>
+      {/* The first control to leave a narrow header; the menu then has it. */}
+      {place && (
+        <span className={identityStyles.place}>
+          <Button size="sm" variant="ghost" shape="capsule" onClick={showPlace}>
+            <span className={identityStyles.placeName}>In {place}</span>
+          </Button>
+        </span>
       )}
       {channel.archived ? (
         <span>Archived</span>
@@ -159,68 +178,88 @@ export function SoloToolbar({
         </>
       )}
       {/* Archived chats keep their lifecycle actions, including Unarchive. */}
-      {canOpenActions && (
-        <MenuRoot key={regions.binding?.incarnation ?? "recovery"}>
-          <MenuTrigger
-            render={
-              <IconButton
-                hint="familiar"
-                ref={actionsTrigger}
-                size="toolbar"
-                aria-label="Chat actions"
-                title="Chat actions"
-                icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
-              />
-            }
-          />
-          <MenuPopup aria-label="Chat actions" align="end">
+      {(canOpenActions || placeInMenu) && (
+        <MenuRoot
+          key={regions.binding?.incarnation ?? "recovery"}
+          onOpenChange={(open) => {
+            if (open) showPlaceAfterMenu.current = false;
+          }}
+        >
+          {canOpenActions ? (
+            actionsButton
+          ) : (
+            <span className={identityStyles.placeMenu}>{actionsButton}</span>
+          )}
+          <MenuPopup
+            aria-label="Chat actions"
+            align="end"
+            finalFocus={() => {
+              if (!showPlaceAfterMenu.current) return actionsTrigger.current;
+              showPlace();
+              return false;
+            }}
+          >
             {onOpen && (
-              <>
-                <MenuItem onClick={onOpen}>
-                  <MenuIcon>
-                    <ArrowSquareOutIcon size={14} />
-                  </MenuIcon>
-                  Open in main view
-                </MenuItem>
-                <MenuSeparator />
-              </>
+              <MenuItem onClick={onOpen}>
+                <MenuIcon>
+                  <ArrowSquareOutIcon size={14} />
+                </MenuIcon>
+                Open in main view
+              </MenuItem>
             )}
-            <SoloChatMenuItems
-              session={session}
-              channel={channel}
-              onShare={() => setSharing({ visit: signal })}
-              onConvert={onConvert && (() => onConvert(actionsTrigger.current))}
-              onMove={(projectId) => {
-                if (!prepareSoloMove(session, channel.id))
-                  onMove(preferences.assign(channel.id, projectId));
-              }}
-              onStar={(starred) => {
-                if (!prepareSoloMove(session, channel.id))
-                  onMove(preferences.setStar(channel.id, starred));
-              }}
-              onNewWorkspace={() => setCreatingWorkspace(true)}
-              onSettings={() =>
-                setSettingsOpen({
-                  visit: signal,
-                  trigger: actionsTrigger,
-                })
-              }
-              onLifecycle={(action) =>
-                onLifecycle(action, actionsTrigger.current ?? undefined)
-              }
-              onReadResult={setReadError}
-            >
-              {menus
-                ?.slice()
-                .sort(
-                  (a, b) =>
-                    Number(a.pluginId === "buzz.huddles") -
-                    Number(b.pluginId === "buzz.huddles"),
-                )
-                .map(({ key, component: Item }) => (
-                  <Item key={key} session={session} channelId={channel.id} />
-                ))}
-            </SoloChatMenuItems>
+            {placeInMenu && (
+              <MenuItem
+                onClick={() => {
+                  showPlaceAfterMenu.current = true;
+                }}
+              >
+                <MenuIcon>
+                  <SidebarIcon size={14} />
+                </MenuIcon>
+                Show in {placeInMenu}
+              </MenuItem>
+            )}
+            {(onOpen || placeInMenu) && canOpenActions && <MenuSeparator />}
+            {canOpenActions && (
+              <SoloChatMenuItems
+                session={session}
+                channel={channel}
+                onShare={() => setSharing({ visit: signal })}
+                onConvert={
+                  onConvert && (() => onConvert(actionsTrigger.current))
+                }
+                onMove={(projectId) => {
+                  if (!prepareSoloMove(session, channel.id))
+                    onMove(preferences.assign(channel.id, projectId));
+                }}
+                onStar={(starred) => {
+                  if (!prepareSoloMove(session, channel.id))
+                    onMove(preferences.setStar(channel.id, starred));
+                }}
+                onNewWorkspace={() => setCreatingWorkspace(true)}
+                onSettings={() =>
+                  setSettingsOpen({
+                    visit: signal,
+                    trigger: actionsTrigger,
+                  })
+                }
+                onLifecycle={(action) =>
+                  onLifecycle(action, actionsTrigger.current ?? undefined)
+                }
+                onReadResult={setReadError}
+              >
+                {menus
+                  ?.slice()
+                  .sort(
+                    (a, b) =>
+                      Number(a.pluginId === "buzz.huddles") -
+                      Number(b.pluginId === "buzz.huddles"),
+                  )
+                  .map(({ key, component: Item }) => (
+                    <Item key={key} session={session} channelId={channel.id} />
+                  ))}
+              </SoloChatMenuItems>
+            )}
           </MenuPopup>
         </MenuRoot>
       )}

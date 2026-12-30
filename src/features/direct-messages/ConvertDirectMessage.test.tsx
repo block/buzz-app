@@ -22,6 +22,7 @@ import {
 } from "../relay/channel-details-protocol";
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
+import { membershipUnconfirmed } from "../relay/held-answer";
 import { PublishRejected } from "../relay/outbox";
 import { createRelaySession } from "../relay/session";
 import {
@@ -529,8 +530,15 @@ it("reports a conversion as unconfirmed, not done or refused, while membership i
   });
   publish.mockImplementationOnce(async () => unsettle());
   const attempt = details.convertDirectMessage?.(id, "launch");
-  await expect(attempt).rejects.toThrow("may have gone through");
+  // Not a refusal, and not the bare "membership is changing" error, which
+  // would say nothing was sent: the write went out, so that error is only
+  // the cause of the one that asks to check again.
   await expect(attempt).rejects.not.toBeInstanceOf(PublishRejected);
+  await expect(attempt).rejects.not.toSatisfy(membershipUnconfirmed);
+  await expect(attempt).rejects.toHaveProperty(
+    "cause",
+    expect.toSatisfy(membershipUnconfirmed),
+  );
 });
 
 it("says it is already converted when a retry uses another name", async () => {

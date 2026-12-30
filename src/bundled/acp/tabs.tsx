@@ -2,6 +2,7 @@
 // the screen where the owner confirms the exact launch before it can run.
 import {
   type FocusEvent,
+  useContext,
   useEffect,
   useReducer,
   useRef,
@@ -12,6 +13,10 @@ import type { Transcript } from "../../features/agents/activity-transcript";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { useOpenTranscript } from "../../features/agents/OpenedConversation";
 import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
+import {
+  OpenTranscriptTab,
+  TranscriptTab,
+} from "../../features/agents/transcript-tab";
 import {
   COMMON_SETTINGS,
   type Setting,
@@ -992,7 +997,12 @@ export function createTabs({
       initialTranscript && { initial: from, ...initialTranscript },
       close,
     );
-    const shown = transcript.open;
+    const openTab = useContext(OpenTranscriptTab);
+    const tab = useContext(TranscriptTab);
+    const shown =
+      tab?.key === undefined
+        ? transcript.open
+        : rows.find((row) => row.key === tab.key);
     const open = shown?.key;
     // Read again once the open conversation's session changes, and as its
     // work starts and ends: never on a timer, since each read starts a
@@ -1001,7 +1011,15 @@ export function createTabs({
     const working = openRow?.status === "Working";
     return (
       <>
-        {rows.length ? (
+        {tab ? (
+          !shown && (
+            <p>
+              {replays === false
+                ? "This harness can't replay its transcripts."
+                : "No transcript here right now."}
+            </p>
+          )
+        ) : rows.length ? (
           <fieldset aria-label="Conversations" className="grid gap-2">
             {replays === false && (
               <p>This harness can't replay its transcripts.</p>
@@ -1017,7 +1035,9 @@ export function createTabs({
                   {replays !== false && row.replayable && (
                     <Button
                       variant="ghost"
-                      onClick={() => transcript.show(row)}
+                      onClick={() => {
+                        if (!openTab(row)) transcript.show(row);
+                      }}
                     >
                       Transcript
                     </Button>

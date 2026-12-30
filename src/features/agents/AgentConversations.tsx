@@ -1,7 +1,7 @@
 // An agent's Activity tab over the sessions its type lists: the conversation
 // it was opened from, recent ones, and one's transcript. Types supply the
 // rows, their live state and the transcript itself.
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { useClockFormat } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -18,6 +18,7 @@ import {
   useOpenTranscript,
 } from "./OpenedConversation";
 import type { AgentViewProps } from "./service";
+import { OpenTranscriptTab, TranscriptTab } from "./transcript-tab";
 
 export type ConversationRow = Readonly<
   Partial<ChannelLabel> & {
@@ -91,13 +92,19 @@ export function AgentConversations<T extends ConversationRow>({
     initialTranscript && { initial: here, searching, ...initialTranscript },
     close,
   );
+  const openTab = useContext(OpenTranscriptTab);
+  const view = (row: T) => {
+    if (!openTab(row)) show(row);
+  };
+  const tab = useContext(TranscriptTab);
+  const openKey = tab?.key ?? open?.key;
   // The open transcript follows its conversation's current row.
   const shown =
-    open &&
-    ([...rows, ...standalone, ...(here ? [here] : [])].find(
-      (row) => row.key === open.key,
-    ) ??
-      open);
+    openKey === undefined
+      ? undefined
+      : ([...rows, ...standalone, ...(here ? [here] : [])].find(
+          (row) => row.key === openKey,
+        ) ?? (tab?.key === undefined ? open : undefined));
   // Newest first, the opened conversation's channel above the rest.
   const order = (a: T, b: T) =>
     Number(b.channelId === conversation?.channelId) -
@@ -113,76 +120,85 @@ export function AgentConversations<T extends ConversationRow>({
     .sort(order);
   return (
     <div className={styles.activity}>
-      {conversation && (
-        <OpenedConversation
-          conversation={conversation}
-          harness={harness}
-          session={here}
-          searching={searching}
-          error={error}
-          status={here && status(here)}
-          detail={here && detail?.(here)}
-          onView={() => here && show(here)}
-        />
-      )}
-      <section className={styles.section}>
-        <InlineHeader title="Recent conversations" />
-        <SettingsGroup layout="form">
-          {pending ||
-            (recent.length || unlisted?.length ? (
-              <ul className={styles.list}>
-                {unlisted}
-                {recent.map((row) => (
-                  <li key={row.key} className={styles.entry}>
-                    <div className={styles.row}>
-                      <span className={styles.copy}>
-                        {row.title ? (
-                          <span
-                            className="block truncate text-label-sm"
-                            title={label(row)}
-                          >
-                            {label(row)}
+      {tab?.key !== undefined
+        ? !shown &&
+          (pending || (
+            <p className="m-0 text-body-sm text-subtle">
+              This transcript isn't available here right now.
+            </p>
+          ))
+        : conversation && (
+            <OpenedConversation
+              conversation={conversation}
+              harness={harness}
+              session={here}
+              searching={searching}
+              error={error}
+              status={here && status(here)}
+              detail={here && detail?.(here)}
+              onView={() => here && view(here)}
+            />
+          )}
+      {!tab && (
+        <section className={styles.section}>
+          <InlineHeader title="Recent conversations" />
+          <SettingsGroup layout="form">
+            {pending ||
+              (recent.length || unlisted?.length ? (
+                <ul className={styles.list}>
+                  {unlisted}
+                  {recent.map((row) => (
+                    <li key={row.key} className={styles.entry}>
+                      <div className={styles.row}>
+                        <span className={styles.copy}>
+                          {row.title ? (
+                            <span
+                              className="block truncate text-label-sm"
+                              title={label(row)}
+                            >
+                              {label(row)}
+                            </span>
+                          ) : (
+                            <ConversationName
+                              session={row}
+                              title={label(row)}
+                              className="text-label-sm"
+                            />
+                          )}
+                          <span className="block text-body-sm text-subtle">
+                            {[
+                              place(row),
+                              status(row),
+                              row.at &&
+                                formatItemTimestamp(row.at / 1000, {
+                                  withTime: true,
+                                }),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </span>
-                        ) : (
-                          <ConversationName
-                            session={row}
-                            title={label(row)}
-                            className="text-label-sm"
-                          />
-                        )}
-                        <span className="block text-body-sm text-subtle">
-                          {[
-                            place(row),
-                            status(row),
-                            row.at &&
-                              formatItemTimestamp(row.at / 1000, {
-                                withTime: true,
-                              }),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
                         </span>
-                      </span>
-                      <Button
-                        type="button"
-                        variant="subtle"
-                        size="sm"
-                        aria-label={`View transcript: ${label(row)}`}
-                        onClick={() => show(row)}
-                      >
-                        View transcript
-                      </Button>
-                    </div>
-                    {detail?.(row)}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="m-0 text-body-sm text-subtle">{empty}</p>
-            ))}
-          {note}
-        </SettingsGroup>
-      </section>
+                        <Button
+                          type="button"
+                          variant="subtle"
+                          size="sm"
+                          aria-label={`View transcript: ${label(row)}`}
+                          onClick={() => view(row)}
+                        >
+                          View transcript
+                        </Button>
+                      </div>
+                      {detail?.(row)}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="m-0 text-body-sm text-subtle">{empty}</p>
+              ))}
+            {note}
+          </SettingsGroup>
+        </section>
+      )}
       {shown && (
         <PanelSubview
           key={shown.key}

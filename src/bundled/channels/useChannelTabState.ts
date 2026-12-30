@@ -21,6 +21,7 @@ import {
   profileHistoryActive,
   profileHistoryBase,
   profilePanelKey,
+  transcriptBase,
 } from "../../features/profiles/target";
 import { PLUGIN_ID, docLink, parseDocLink } from "../docs/links";
 
@@ -203,7 +204,7 @@ export const panelContentTarget = (entry: PanelOpening) => {
     const doc = parseDocLink(entry.target);
     if (doc) return docLink(doc, doc.community);
   }
-  return entry.target;
+  return transcriptBase(entry.target);
 };
 export const panelTabId = (entry: PanelOpening) =>
   `${entry.panel.key}:${panelContentTarget(entry)}`;
@@ -1703,12 +1704,10 @@ export function useChannelTabState(
   const detailVisits = useCallback(
     (channelId: string, target: string) => {
       const profile = profilePanelKey(target) ?? profileActivityViewKey(target);
-      const address = profile ? profileHistoryBase(target) : target;
+      const base = profile ? profileHistoryBase : transcriptBase;
       return Object.entries(snapshot()[key]?.detailVisits ?? {}).flatMap(
         ([id, detail]) =>
-          detail.channelId === channelId &&
-          (profile ? profileHistoryBase(detail.target) : detail.target) ===
-            address
+          detail.channelId === channelId && base(detail.target) === base(target)
             ? [id]
             : [],
       );

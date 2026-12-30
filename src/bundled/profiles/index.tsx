@@ -1,9 +1,11 @@
 import type { PluginModule } from "../../plugins/api";
-import type { PanelProps } from "../../features/panels/service";
+import type { PanelOpening, PanelProps } from "../../features/panels/service";
 import {
   profilePanelKey,
   profileActivityViewKey,
+  transcriptAddress,
 } from "../../features/profiles/target";
+import { AgentTranscriptPanel, askedTranscript } from "./AgentTranscriptPanel";
 import { ProfilePanel, type PersonProfileInfoContent } from "./ProfilePanel";
 
 export const inject = [
@@ -31,7 +33,29 @@ export const apply: PluginModule["apply"] = (ctx) => {
           linkRenderers={ctx.conversation.links}
         />
       ),
-      { supportsPersonInfoContent: true },
+      {
+        supportsPersonInfoContent: true,
+        askedTranscript: (opening: PanelOpening) =>
+          askedTranscript(ctx.agents, ctx.relay, opening),
+      },
+    ),
+  });
+  // A tab beside its conversation, which stays until closed and can move
+  // between panes, so it is never a dialog over the view.
+  ctx.panels.register({
+    id: "transcript",
+    title: "Transcript",
+    keepOpen: true,
+    addressable: true,
+    inline: false,
+    matches: (target) => !!transcriptAddress(target),
+    component: (props: PanelProps) => (
+      <AgentTranscriptPanel
+        {...props}
+        relay={ctx.relay}
+        navigation={ctx.navigation}
+        agents={ctx.agents}
+      />
     ),
   });
 };

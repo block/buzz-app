@@ -12,6 +12,7 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import {
   openProfileTranscript,
+  transcriptOpening,
   profileActivityViewTarget,
 } from "../../features/profiles/target";
 import type { Agents } from "../../features/agents/service";
@@ -1839,7 +1840,7 @@ function ChannelWorkspace({
             }
           : {}),
       ...(inline &&
-      !detail &&
+      (!detail || detail.inline) &&
       (thread?.kind !== "thread" ||
         (thread.channelId === currentId && rootOfTab(thread) !== inline))
         ? {
@@ -2572,12 +2573,12 @@ function ChannelWorkspace({
         panelTrigger.current = activityAgent.trigger;
         const show = (next: string) => {
           open(
-            {
+            transcriptOpening(panels, {
               channelId: activityAgent.channelId,
               ...(transcript?.rootId && { rootId: transcript.rootId }),
               panel,
               target: next,
-            },
+            }),
             true,
           );
           return true;
@@ -3024,7 +3025,17 @@ function ChannelWorkspace({
           layer.threadId,
         );
         if (!next) return false;
-        if (!openInView(next, layer)) open(leaving(next), true);
+        // The layer is over a thread, whose tab may be in either pane.
+        const host = layer.rootId
+          ? threadTab(tabState.tabs, layer.channelId, layer.rootId)
+          : undefined;
+        if (!openInView(next, layer))
+          open(
+            leaving(next),
+            true,
+            undefined,
+            host ? tabPane(host) : undefined,
+          );
         return true;
       },
       close: () => dismissLayer(),
@@ -3360,7 +3371,9 @@ function ChannelWorkspace({
       }
       const { routedThread, channelId: shownId } = linkContext.current;
       const channelId = viewChannel ?? shownId;
-      const next = channelId && panelOpening(panels, channelId, url, rootId);
+      const next =
+        channelId &&
+        transcriptOpening(panels, panelOpening(panels, channelId, url, rootId));
       if (
         next &&
         view &&
@@ -3379,7 +3392,7 @@ function ChannelWorkspace({
         // Only the linked thread's sheet names another conversation
         // (`viewChannel`). A tab its link opens is beside the conversation
         // on screen, and so is its visit; the panel acts in the thread's.
-        open(panelBeside(next, shownId), fromThread);
+        open(panelBeside(next, shownId), fromThread, undefined, pane);
         return true;
       }
       return false;

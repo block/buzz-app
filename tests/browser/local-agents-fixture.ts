@@ -10,6 +10,12 @@ import { createActivityTab } from "../../src/bundled/builderlab/adapter-type/Act
 import type { WorkOutcome } from "../../src/features/agents/local-activity";
 import type { Agents } from "../../src/features/agents/service";
 import type { RelayData } from "../../src/features/relay/service";
+import { createElement } from "react";
+import {
+  StoredSessions,
+  transcriptControls,
+  useSessions,
+} from "./local-agent-transcripts";
 
 // A real curve point: the owner's session derives a NIP-44 key with it to read
 // the agent's memory.
@@ -37,6 +43,7 @@ const latest = (id: string) => {
   return row;
 };
 const controls = {
+  transcripts: transcriptControls,
   services: () => {
     if (!services) throw new Error("Local agent fixture is not ready");
     return services;
@@ -119,6 +126,11 @@ export const localAgentPlugin: BundledPlugin = {
     inject: ["agents", "relay", "navigation"],
     apply(ctx) {
       services = { agents: ctx.agents, relay: ctx.relay };
+      const Published = createActivityTab(
+        ctx.relay,
+        (section) =>
+          void ctx.navigation.open({ version: 1, kind: "settings", section }),
+      );
       ctx.agents.register({
         id: "tester",
         title: "Local tester",
@@ -167,15 +179,16 @@ export const localAgentPlugin: BundledPlugin = {
             id: "activity",
             title: "Activity",
             role: "activity",
-            component: createActivityTab(
-              ctx.relay,
-              (section) =>
-                void ctx.navigation.open({
-                  version: 1,
-                  kind: "settings",
-                  section,
-                }),
-            ),
+            component: (props) => {
+              const sessions = useSessions();
+              return sessions
+                ? createElement(StoredSessions, {
+                    ...props,
+                    relay: ctx.relay,
+                    sessions,
+                  })
+                : createElement(Published, props);
+            },
           },
         ],
         run(delivery) {

@@ -1,3 +1,4 @@
+import { transcriptOpening } from "../../features/profiles/target";
 import {
   useCallback,
   useEffectEvent,
@@ -848,11 +849,14 @@ export function PageTabs({
         threadPlacementPreference() === "main"
       )
         return false;
-      const entry = panelOpening(
+      const entry = transcriptOpening(
         host.panels,
-        primaryChannel.id,
-        target,
-        primaryTarget?.threadId,
+        panelOpening(
+          host.panels,
+          primaryChannel.id,
+          target,
+          primaryTarget?.threadId,
+        ),
       );
       if (!entry) return false;
       if (

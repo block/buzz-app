@@ -16,7 +16,11 @@ import { UnreadOptions } from "../channels/UnreadBadge";
 import { diagnosticsAvailable } from "../../features/developer/mode";
 import { ChannelBody } from "../channels/ChannelBody";
 import { InlineThreadSheet } from "../channels/InlineThreadSheet";
-import { composesIn, placeOpening } from "../channels/placement";
+import {
+  composesIn,
+  placeOpening,
+  transcriptPanel,
+} from "../channels/placement";
 import { openFromTab } from "../../features/panels/opening-pane";
 import {
   historyPanel,
@@ -299,7 +303,10 @@ export function BestieConversation({
     if (
       navigation?.target.kind !== "page" ||
       !ownsCurrentVisit() ||
-      (detail?.detail === entry.target && detail.rootId === entry.rootId)
+      (detail?.detail === entry.target && detail.rootId === entry.rootId) ||
+      // An address here holds the inline thread or a tab, never both, and the
+      // transcript leaves the thread it was opened from in place.
+      (inline && transcriptPanel(entry.panel))
     )
       return;
     state.leaveVisit();

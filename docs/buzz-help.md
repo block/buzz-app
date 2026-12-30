@@ -662,6 +662,9 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+  A local agent's transcript opens in its own tab, from its working status or
+  the **Activity** tab, and stays open until you close it. **Move to side panel**
+  shows it beside the thread or channel you opened it from.
 - In a local agent's **Settings → Shared channels**, turn on **Minimize my
   mentions** to send top-level messages tagging that agent as thread titles
   when Buzz has loaded another person's profile in that channel. Otherwise,

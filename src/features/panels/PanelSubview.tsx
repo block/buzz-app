@@ -1,4 +1,8 @@
-import { PanelLocalTab, usePanelTabHost } from "./PanelWorkspace";
+import {
+  PanelLocalTab,
+  usePanelTabHost,
+  usePanelTabTitle,
+} from "./PanelWorkspace";
 import {
   createContext,
   useCallback,
@@ -11,14 +15,25 @@ import {
 import { createPortal } from "react-dom";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { ArrowLeftIcon, XIcon } from "../../shared/design-system/icons";
+import {
+  ArrowLeftIcon,
+  TerminalWindowIcon,
+  XIcon,
+} from "../../shared/design-system/icons";
 import styles from "./Panels.module.css";
 
 const Host = createContext<{
   element: HTMLDivElement | null;
-  cover(covered: boolean): void;
+  /** `restoreFocus`: uncovering returns focus to where it was. */
+  cover(covered: boolean, restoreFocus?: boolean): void;
   close(): void;
 } | null>(null);
+
+/** Set around a tab that is itself the detail: its subview fills the tab and
+ * names it after `name` and its own title, with no header or tab of its own. */
+export const SubviewTab = createContext<Readonly<{ name: string }> | undefined>(
+  undefined,
+);
 
 /** Local details keep their feature's authorization/lifetime, but share panel chrome.
  * The covered card keeps its dimensions, scroll position, and mounted controls. */
@@ -33,8 +48,8 @@ export function PanelSubviewHost({
   const [covered, setCovered] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
   const wasCovered = useRef(false);
-  const cover = useCallback((next: boolean) => {
-    if (next && !trigger.current)
+  const cover = useCallback((next: boolean, restoreFocus = true) => {
+    if (next && restoreFocus && !trigger.current)
       trigger.current =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
@@ -73,6 +88,13 @@ export function PanelSubview(props: {
   children: ReactNode;
 }) {
   const tabbed = !!usePanelTabHost();
+  const tab = useContext(SubviewTab);
+  if (tab)
+    return (
+      <TabSubview title={`${tab.name} · ${props.title}`}>
+        {props.children}
+      </TabSubview>
+    );
   return tabbed ? (
     <PanelLocalTab title={props.title} close={props.onBack}>
       {props.children}
@@ -80,6 +102,36 @@ export function PanelSubview(props: {
   ) : (
     <InlinePanelSubview {...props} />
   );
+}
+
+/** As a detail's own tab beside a panel's has. */
+const tabIcon = <TerminalWindowIcon size="1rem" />;
+function TabSubview({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  const host = useContext(Host);
+  const cover = host?.cover;
+  const element = host?.element;
+  usePanelTabTitle(title, tabIcon);
+  useLayoutEffect(() => {
+    if (!element) return;
+    cover?.(true, false);
+    return () => cover?.(false);
+  }, [cover, element]);
+  return element
+    ? createPortal(
+        <SubviewTab value={undefined}>
+          <section className={styles.subview} aria-label={title}>
+            <div className={styles.content}>{children}</div>
+          </section>
+        </SubviewTab>,
+        element,
+      )
+    : null;
 }
 
 function InlinePanelSubview({

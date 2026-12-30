@@ -69,6 +69,7 @@ import { NewAgentTile } from "./NewAgentTile";
 import type { ChannelChoice } from "../../features/agents/attention";
 import {
   AgentDelete,
+  type Deletion,
   AgentRemoveHere,
   inSeveral,
   sharedAgentSettings,
@@ -1593,7 +1594,11 @@ function InventoryCard({
     }
   };
   // The "..." button and right-click share one set of actions.
-  const actions = (remove?: () => void, leave?: () => void) => (
+  const actions = (
+    remove?: () => void,
+    leave?: () => void,
+    deletion: Deletion = "allowed",
+  ) => (
     <>
       {bestie && !bestie.selected && (
         <>
@@ -1627,14 +1632,22 @@ function InventoryCard({
           Remove from this community
         </MenuItem>
       )}
-      {remove && (
-        <MenuItem tone="danger" onClick={remove}>
+      {remove && deletion !== "denied" && (
+        <MenuItem
+          tone="danger"
+          disabled={deletion === "pending"}
+          onClick={remove}
+        >
           Delete agent
         </MenuItem>
       )}
     </>
   );
-  const card = (remove?: () => void, leave?: () => void) => (
+  const card = (
+    remove?: () => void,
+    leave?: () => void,
+    deletion?: Deletion,
+  ) => (
     <CardContextMenu
       name={agent.name}
       card={
@@ -1668,7 +1681,9 @@ function InventoryCard({
                   />
                 }
               />
-              <MenuPopup align="end">{actions(remove, leave)}</MenuPopup>
+              <MenuPopup align="end">
+                {actions(remove, leave, deletion)}
+              </MenuPopup>
             </MenuRoot>
           }
         >
@@ -1697,7 +1712,7 @@ function InventoryCard({
         </AgentCard>
       }
     >
-      {actions(remove, leave)}
+      {actions(remove, leave, deletion)}
     </CardContextMenu>
   );
   return (
@@ -1709,16 +1724,16 @@ function InventoryCard({
           agents={service}
           agent={agent}
           onRemoved={onRemoved}
-          trigger={(remove) =>
+          trigger={(remove, deletion) =>
             inSeveral(service, agent) ? (
               <AgentRemoveHere
                 agents={service}
                 agent={agent}
                 onRemoved={onRemoved}
-                trigger={(leave) => card(remove, leave)}
+                trigger={(leave) => card(remove, leave, deletion)}
               />
             ) : (
-              card(remove)
+              card(remove, undefined, deletion)
             )
           }
         />

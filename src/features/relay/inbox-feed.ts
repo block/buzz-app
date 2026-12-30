@@ -19,9 +19,12 @@ const MENTION_LIMIT = 500;
 const UPDATE_IDS = 250;
 /** Reads over a size budget are halved until they ask for this few. */
 const SMALLEST_READ = 50;
-/** Updates admitted with one group, so they fit the unread evidence bounds. */
+/** Updates read for one group. */
 const UPDATE_EVENTS = 2000;
 const UPDATE_BYTES = 4 * 1024 * 1024;
+/** One admission, so it fits in the room full unread evidence makes at once. */
+const ADMIT_EVENTS = 1000;
+const ADMIT_BYTES = 2 * 1024 * 1024;
 class UpdatesTooLarge extends Error {
   constructor() {
     super("Inbox message updates exceed the read budget. Retry inbox.");
@@ -47,6 +50,69 @@ function updatesOf(events: readonly RelayEvent[], targets: Set<string>) {
     if (event.kind === 40003) targets.add(event.id);
     return true;
   });
+}
+/** Settled events as the batches to admit, oldest mentions first, so what unread
+ * evidence evicts to make room is never newer. An update stays beside every
+ * event it names: the session withholds one whose target it can't find. */
+function admissionBatches(settled: readonly RelayEvent[]) {
+  const events = [
+    ...new Map(settled.map((event) => [event.id, event])).values(),
+  ];
+  const parents = new Map<string, string>();
+  const root = (id: string) => {
+    let at = id;
+    for (let up = parents.get(at); up !== undefined; up = parents.get(at))
+      at = up;
+    return at;
+  };
+  for (const event of events)
+    if (updateKinds.includes(event.kind))
+      for (const [name, id] of event.tags) {
+        if (name !== "e" || !id) continue;
+        const from = root(event.id);
+        const to = root(id);
+        if (from !== to) parents.set(from, to);
+      }
+  const linked = new Map<
+    string,
+    { events: RelayEvent[]; mentions: number; newest: number; bytes: number }
+  >();
+  for (const event of events) {
+    const key = root(event.id);
+    const set = linked.get(key) ?? {
+      events: [],
+      mentions: 0,
+      newest: 0,
+      bytes: 0,
+    };
+    linked.set(key, set);
+    set.events.push(event);
+    set.bytes += listByteSize([event]);
+    if (!mentionKinds.includes(event.kind)) continue;
+    set.mentions++;
+    set.newest = Math.max(set.newest, event.created_at);
+  }
+  const batches: RelayEvent[][] = [];
+  let mentions = 0;
+  let bytes = 0;
+  for (const set of [...linked.values()].sort((a, b) => a.newest - b.newest)) {
+    let batch = batches.at(-1);
+    if (
+      !batch ||
+      batch.length + set.events.length > ADMIT_EVENTS ||
+      mentions + set.mentions > UPDATE_IDS ||
+      bytes + set.bytes > ADMIT_BYTES
+    ) {
+      batch = [];
+      batches.push(batch);
+      mentions = 0;
+      bytes = 0;
+    }
+    batch.push(...set.events);
+    mentions += set.mentions;
+    bytes += set.bytes;
+  }
+  return batches;
 }
 export type InboxFeedSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -141,7 +207,7 @@ export function createInboxFeed({
    * others; resolves to the first such error. */
   async function settle(
     mentions: readonly RelayEvent[],
-    settled: RelayEvent[][],
+    settled: RelayEvent[],
     signal: AbortSignal,
     priority: Priority,
   ): Promise<unknown> {
@@ -149,7 +215,7 @@ export function createInboxFeed({
     if (mentions.length <= UPDATE_IDS)
       try {
         const updates = await readUpdates(mentions, signal, priority);
-        settled.push([...mentions, ...updates]);
+        settled.push(...mentions, ...updates);
         return;
       } catch (error) {
         if (signal.aborted || isTransientFailure(error)) throw error;
@@ -294,7 +360,7 @@ export function createInboxFeed({
           targets: new Set(mentions.map((event) => event.id)),
           updates: new Map(),
         };
-        const settled: RelayEvent[][] = [];
+        const settled: RelayEvent[] = [];
         let failure = await settle(
           mentions,
           settled,
@@ -302,15 +368,11 @@ export function createInboxFeed({
           priority,
         ).catch((error: unknown) => error);
         if (closed || generation !== epoch || owned.signal.aborted) return;
-        // Together, so Activity changes once. Oldest first: unread evidence
-        // makes room for a group by dropping others, so the newest go in last.
-        for (const group of settled.reverse())
+        // In one pass, so Activity changes once.
+        const late = arrived(settled.map((event) => event.id));
+        for (const batch of admissionBatches([...settled, ...late]))
           try {
-            const late = arrived(group.map((event) => event.id));
-            const events = [...group, ...late].map(
-              (event) => [event.id, event] as const,
-            );
-            admit([...new Map(events).values()], owned.signal);
+            admit(batch, owned.signal);
           } catch (error) {
             failure ??= error;
           }

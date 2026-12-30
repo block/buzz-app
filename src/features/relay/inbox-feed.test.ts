@@ -845,6 +845,51 @@ it("a mention without a channel neither shows nor holds up the others", async ()
   expect(rows(h).map((row) => row.preview)).toEqual(["mention"]);
 });
 
+it.each(["stored", "live"] as const)(
+  "applies a %s deletion that names mentions read in different groups",
+  async (source) => {
+    const h = setup();
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    const mentions = Array.from({ length: 300 }, (_, i) =>
+      unsigned(h.alice, {
+        kind: 9,
+        content: `mention ${i}`,
+        created_at: 1000 - i,
+        tags: [
+          ["h", "room"],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const removed = [mentions[0]?.id ?? "", mentions[299]?.id ?? ""];
+    const deletion = unsigned(h.alice, {
+      kind: 5,
+      content: "",
+      created_at: 2000,
+      tags: [["h", "room"], ...removed.map((id) => ["e", id])],
+    });
+    let groups = 0;
+    h.query.mockImplementation(async ([filter]) => {
+      if (filter?.["#p"]) return mentions;
+      if (!filter?.["#e"] || filter.until !== undefined) return [];
+      groups++;
+      if (source === "stored")
+        return removed.some((id) => filter["#e"]?.includes(id))
+          ? [deletion]
+          : [];
+      // The first group's updates are already read.
+      if (groups === 2) h.live.receive([deletion]);
+      return [];
+    });
+    await h.session.inboxFeed.ensure();
+    expect(groups).toBe(2);
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(rows(h).map((row) => row.preview)).toEqual(
+      mentions.slice(1, -1).map((mention) => mention.content),
+    );
+  },
+);
+
 it("keeps the newest mentions when unread evidence has no room for them all", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
@@ -874,16 +919,24 @@ it("keeps the newest mentions when unread evidence has no room for them all", as
       event(40003, `edit ${n} of ${i}`, 20_000 - 2 * i + n, ["e", mention.id]),
     ),
   );
+  // Ties the oldest mentions to a newer one, not the whole page together.
+  const removed = [499, 498, 100].map((i) => mentions[i]?.id ?? "");
+  const deletion = unsigned(h.alice, {
+    kind: 5,
+    content: "",
+    created_at: 30_000,
+    tags: [["h", "room"], ...removed.map((id) => ["e", id])],
+  });
   h.query.mockImplementation(async ([filter]) => {
     if (filter?.["#p"]) return mentions;
     const ids = new Set(filter?.["#e"]);
     const { until = Number.POSITIVE_INFINITY, limit } = filter ?? {};
-    return edits
+    return [deletion, ...edits]
       .filter(
-        (edit) =>
-          filter?.kinds?.includes(edit.kind) &&
-          edit.created_at < until &&
-          ids.has(edit.tags[1]?.[1] ?? ""),
+        (update) =>
+          filter?.kinds?.includes(update.kind) &&
+          update.created_at < until &&
+          update.tags.some(([, id]) => id && ids.has(id)),
       )
       .slice(0, limit);
   });
@@ -892,7 +945,11 @@ it("keeps the newest mentions when unread evidence has no room for them all", as
     rows(h)
       .slice(0, 250)
       .map((row) => row.preview),
-  ).toEqual(Array.from({ length: 250 }, (_, i) => `edit 1 of ${i}`));
+  ).toEqual(
+    Array.from({ length: 248 }, (_, i) => `edit 1 of ${i}`).filter(
+      (_, i) => i !== 100,
+    ),
+  );
 });
 
 it("applies edits and deletions that arrive live while their mentions' stored updates are read", async () => {

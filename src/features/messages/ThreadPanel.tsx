@@ -365,9 +365,8 @@ const THREAD_PLACE = "thread";
 const INLINE_PLACE = "inline-thread";
 /** The reply a returning `visit` was left at, for its first read to reach. */
 function placeToRead(visit: PageNavigation | undefined, key: string) {
-  const { anchor } =
-    (visit?.traversal && (visit.position(key) as ThreadPlace | undefined)) ||
-    {};
+  const place = visit?.traversal ? visit.position(key) : undefined;
+  const anchor = (place as ThreadPlace | undefined)?.anchor;
   return anchor?.createdAt === undefined
     ? undefined
     : { id: anchor.id, createdAt: anchor.createdAt };

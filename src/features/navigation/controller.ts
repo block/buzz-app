@@ -101,10 +101,13 @@ export type Navigation = Readonly<{
   retry(): Promise<OpenResult>;
 }>;
 
-// What a dismissal leaves on screen, for host code only.
-const beneath = new WeakMap<
+// What a dismissal leaves on screen, and the return to it, for host code only.
+const retained = new WeakMap<
   Navigation,
-  (visits: DismissedVisits) => NavigationEntry | undefined
+  {
+    beneath(visits: DismissedVisits): NavigationEntry | undefined;
+    returnTo(entryId: string): void;
+  }
 >();
 /** Host-only: the retained visit a dismissal of `visits` would leave on top,
  * the first one beneath the visit on screen that it doesn't retire, when the
@@ -112,13 +115,10 @@ const beneath = new WeakMap<
 export const visitBeneath = (
   navigation: Navigation | undefined,
   visits: DismissedVisits,
-) => (navigation ? beneath.get(navigation)?.(visits) : undefined);
-
-const returns = new WeakMap<Navigation, (entryId: string) => boolean>();
-/** Host-only: traverse to a retained visit, past any above it, retiring none.
- * False when it can't be reached. */
+) => (navigation ? retained.get(navigation)?.beneath(visits) : undefined);
+/** Host-only: traverse to a retained visit, past any above it, retiring none. */
 export const returnToVisit = (navigation: Navigation, entryId: string) =>
-  returns.get(navigation)?.(entryId) ?? false;
+  retained.get(navigation)?.returnTo(entryId);
 
 /** The host alone receives completion/cancellation authority. Plugins get Navigation. */
 export function createNavigationController(
@@ -641,14 +641,16 @@ export function createNavigationController(
       );
     },
   });
-  beneath.set(navigation, (visits) =>
-    disposed || history.snapshot().invalidAddress
-      ? undefined
-      : history.beneath(visits),
-  );
-  returns.set(navigation, (id) =>
-    transaction(() => !disposed && history.returnTo(id)),
-  );
+  retained.set(navigation, {
+    beneath: (visits) =>
+      disposed || history.snapshot().invalidAddress
+        ? undefined
+        : history.beneath(visits),
+    returnTo: (entryId) =>
+      transaction(() => {
+        if (!disposed) history.returnTo(entryId);
+      }),
+  });
   return {
     navigation,
     /** Shell-owned draft guard; native traversal bounces before presentation unmounts. */

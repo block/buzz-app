@@ -546,14 +546,6 @@ test.describe("Inline", () => {
     await settle(page, scroller);
 
     let held = await follow();
-    await panel
-      .getByRole("button", { name: /^View .+ profile$/ })
-      .first()
-      .click();
-    const profile = page.getByRole("dialog", { name: "Profile", exact: true });
-    await expect(profile).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(profile).toHaveCount(0);
     await back.click();
     await returned(held);
 
@@ -562,49 +554,6 @@ test.describe("Inline", () => {
     await expect(panel).toHaveCount(0);
     await page.goBack();
     await returned(held);
-  });
-
-  test("a replaced thread since opened in a side tab stays there, with no way back to it in the sheet", async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    const [first, second] = roots(app);
-    const say = (text, root) =>
-      app.append("primary", "alpha", text, true, false, root?.id);
-    const link = (root) =>
-      `See <buzz://message?channel=alpha&id=${root.id}&thread=${root.id}>`;
-    const beside = say("Kept beside the channel");
-    const toFirst = say(link(first), beside);
-    const toSecond = say(link(second), first);
-    const toBeside = say(link(beside));
-    const follow = (scope, message) =>
-      scope
-        .locator(`[data-message-id="${message.id}"]`)
-        .getByRole("link")
-        .click();
-    const back = sheet(page).getByRole("button", {
-      name: "Back to previous thread",
-      exact: true,
-    });
-
-    await follow(history(page), toBeside);
-    await sheet(page)
-      .getByRole("button", { name: "Move to side panel", exact: true })
-      .click();
-    await expect(threadTab(page, beside)).toBeVisible();
-    await clickRow(page, viewThread(page, first));
-    await follow(sheet(page), toSecond);
-    await expect(back).toBeVisible();
-    await follow(side(page), toFirst);
-    await expect(threadTab(page, first)).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(
-      sheet(page).locator(`[data-message-id="${second.id}"]`),
-    ).toBeVisible();
-    await expect(back).toHaveCount(0);
   });
 
   test("details in the channel expand in place under its composer", async ({

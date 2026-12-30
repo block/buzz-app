@@ -35,13 +35,9 @@ function setup(host: Parameters<typeof createAgentMemories>[0]) {
   return { client, remember, agentMemories };
 }
 
-it.each([
-  ["a slow native read", 0],
-  // Other agents' listings hold every place for 19 seconds first.
-  ["a read that waited its turn", 19_000],
-])("gives a tool the partial listing %s answers", async (_, waits) => {
+/** AbortSignal.timeout runs on real time; puts it on the fake clock. */
+function fakeClock() {
   vi.useFakeTimers();
-  // AbortSignal.timeout runs on real time; put it on the fake clock.
   vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const controller = new AbortController();
     setTimeout(
@@ -50,6 +46,14 @@ it.each([
     );
     return controller.signal;
   });
+}
+
+it.each([
+  ["a slow native read", 0],
+  // Other agents' listings hold every place for 19 seconds first.
+  ["a read that waited its turn", 19_000],
+])("gives a tool the partial listing %s answers", async (_, waits) => {
+  fakeClock();
   try {
     // It pages until its deadline and answers partial at 9.5 seconds.
     const answer: MemoryListing = {
@@ -143,6 +147,49 @@ it("reads a failed save afresh, not from a read begun before it", async () => {
   await expect(get()).resolves.toMatch(/new$/);
   release();
   await expect(before).resolves.toMatch(/old$/);
+});
+
+it("checks a save against what is stored, not against an earlier save's read", async () => {
+  fakeClock();
+  try {
+    let stored = "old";
+    let checks = 0;
+    let release = () => {};
+    const { client, remember } = setup(async () => {
+      const seen = stored;
+      // The read after the first save is slow to answer.
+      if (++checks === 2) await new Promise<void>((done) => (release = done));
+      return {
+        entries: [
+          { slug: "mem/n", body: seen, eventId: "e".repeat(64), createdAt: 1 },
+        ],
+        partial: false,
+      };
+    });
+    const set = async (text: string, over: string) =>
+      callTool(client, {}, "mem_set", {
+        slug: "n",
+        text,
+        expected: await memoryVersion(over),
+      });
+    remember.mockImplementation(async (_slug, body) => {
+      stored = body ?? "";
+    });
+    const first = set("mine", "old");
+    await vi.waitFor(() => expect(checks).toBe(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(first).resolves.toMatch(/^saved; version /);
+    stored = "the owner's edit";
+    // Answered while the slow read is still out, so it did not share it.
+    await expect(set("again", "mine")).rejects.toThrow(
+      "mem/n changed since version",
+    );
+    expect(stored).toBe("the owner's edit");
+    release();
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
 
 it("shares the session's conditional archive cache across harness tool calls", async () => {

@@ -12,7 +12,9 @@ export const READ_TIMEOUT_MS = MEMORY_WAIT_MS + MEMORY_READ_MS;
 /** One read per connection, agent and slug (or full listing) at a time, which
  * concurrent turns and tool calls share. A new connection, even to the same community, may read as
  * someone else, so it shares nothing with an old one. A read stops once every
- * caller sharing it has stopped waiting. */
+ * caller sharing it has stopped waiting. A `strong` read checks what a write
+ * finds stored now, so it is never shared: an older one may answer with text
+ * since replaced. */
 export class MemoryReads {
   private reads = new WeakMap<object, Map<string, Shared>>();
 
@@ -29,8 +31,8 @@ export class MemoryReads {
       reads = new Map();
       this.reads.set(source.connection, reads);
     }
-    const key = `${agent}\0${slug ?? ""}\0${strong ? "strong" : ""}`;
-    let read = reads.get(key);
+    const key = `${agent}\0${slug ?? ""}`;
+    let read = strong ? undefined : reads.get(key);
     if (!read) {
       const stop = new AbortController();
       const started: Shared = {
@@ -47,7 +49,7 @@ export class MemoryReads {
         if (shared.get(key) === started) shared.delete(key);
       };
       void started.listing.then(done, done);
-      reads.set(key, started);
+      if (!strong) reads.set(key, started);
       read = started;
     }
     // The last caller to stop waiting stops the read, which a later caller

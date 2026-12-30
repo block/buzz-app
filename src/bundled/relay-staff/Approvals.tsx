@@ -280,7 +280,7 @@ function Pending({
   const deletes =
     target &&
     ("pubkey" in target ? (
-      <Person pubkey={target.pubkey} detail="deleted user" />
+      <Person pubkey={target.pubkey} detail="to be deleted" />
     ) : (
       <span className="text-body-sm">
         Community <span className="font-medium">{target.community_host}</span>
@@ -348,8 +348,8 @@ function Pending({
             title={`Approve ${commandLabel(command.kind).toLowerCase()}?`}
             description={
               "pubkey" in target
-                ? "This deletes the user below. It can't be undone."
-                : `This deletes the community ${target.community_host}. It can't be undone.`
+                ? "Approving allows the relay to permanently delete this user."
+                : `Approving allows the relay to permanently delete the community ${target.community_host}.`
             }
             onClose={() => setConfirming(false)}
             actions={

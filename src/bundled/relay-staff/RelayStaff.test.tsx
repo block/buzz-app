@@ -2026,7 +2026,9 @@ describe("deletion approvals", () => {
     expect(await screen.findByText("doomed.example")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /^Approve / }));
     const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("deletes the community doomed.example");
+    expect(dialog).toHaveTextContent(
+      "allows the relay to permanently delete the community doomed.example",
+    );
     expect(sent("approveCommand")).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(sent("approveCommand")).toHaveLength(1));
@@ -4210,6 +4212,36 @@ it("a refused backfill action shows the relay's reason and is not held", async (
     screen.queryByRole("button", { name: "Send again" }),
   ).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Pause notes.v1" })).toBeEnabled();
+});
+
+it("a direct start refused for dual control re-reads the command list and isn't resent", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [backfillRow({ id: "a", state: "pending", startedAt: null })],
+    });
+  routes.listCommands = () => routeMissing;
+  routes.controlBackfill = () =>
+    fail({
+      category: "rejected",
+      status: 409,
+      code: "dual_control_required",
+      message: "needs approval",
+    });
+  await openBackfills();
+  fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+  const reads = sent("listCommands").length;
+  routes.listCommands = () => ok({ signers: 2, commands: [] });
+  fireEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Start",
+    }),
+  );
+  await waitFor(() =>
+    expect(sent("listCommands").length).toBeGreaterThan(reads),
+  );
+  await act(async () => {});
+  expect(sent("controlBackfill")).toHaveLength(1);
+  expect(sent("proposeCommand")).toHaveLength(0);
 });
 
 it("an operator by owner fallback alone sees why the relay refuses backfills", async () => {

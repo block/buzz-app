@@ -2055,7 +2055,7 @@ describe("deletion approvals", () => {
       }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      `deleting ${formatPublicKey(member)}`,
+      `(deletion target: ${formatPublicKey(member)})`,
     );
     expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
   });

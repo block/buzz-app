@@ -183,8 +183,8 @@ export function Approvals() {
     const deletes = !target
       ? ""
       : "pubkey" in target
-        ? `, deleting ${names.text(target.pubkey)}`
-        : `, deleting community ${target.community_host}`;
+        ? ` (deletion target: ${names.text(target.pubkey)})`
+        : ` (deletion target: community ${target.community_host})`;
     write.freeze(
       { route, id: command.id },
       `${commandSummary(command, names.name)}${deletes}`,

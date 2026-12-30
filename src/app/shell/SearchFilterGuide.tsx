@@ -99,10 +99,14 @@ export function guideFilters({
       key: "is",
       label: "What kind it is",
       syntax: "is:",
-      about:
-        "is:dm finds messages in direct messages and group chats. is:thread finds replies in threads.",
+      about: scoped
+        ? "is:thread finds replies in threads."
+        : "is:dm finds messages in direct messages and group chats. is:thread finds replies in threads.",
       examples: [
-        ["is:dm", "Direct messages"],
+        // One conversation's search can't narrow to direct messages.
+        ...(scoped
+          ? []
+          : [["is:dm", "Direct messages and group chats"] as const]),
         ["is:thread", "Thread replies"],
       ],
       icon: ChatsCircleIcon,

@@ -198,6 +198,14 @@ type Result = {
   moreError?: string;
 };
 
+/** A search's messages and the page that follows, for reopening it without
+ * asking again. They answer only the same search in the same session. */
+export type FoundMessages = {
+  session: RelaySession;
+  search: string;
+  result: Pick<Result, "messages" | "next">;
+};
+
 /** Returns the single non-empty channel tag on a searchable message kind. */
 export function searchChannelId(
   event: Pick<EventData, "kind" | "tags">,
@@ -362,7 +370,8 @@ function appendPage(
 export const searchedText = (text: string) =>
   searchTextSyntax(text).fullText ? text : prefixSearchText(text);
 
-/** Finite, ranked results belong to this open palette, not a retained event view. */
+/** Finite, ranked results belong to this palette, which may keep them while it
+ * is closed, not to a retained event view. */
 export function useSearchMessages(
   session: RelaySession,
   query: string,
@@ -379,6 +388,8 @@ export function useSearchMessages(
   rankedPages = 1,
   /** `to:`, `is:` and `has:`, which the caller resolves from the query. */
   constraints: SearchConstraints = noConstraints,
+  /** What this search found before it closed. Read once. */
+  kept?: FoundMessages,
 ) {
   const ordinaryChannel = useCallback(
     (id: string, includePending = false) => {
@@ -434,7 +445,6 @@ export function useSearchMessages(
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
     !channelId;
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<Result>();
   const authorKind =
     parsed.from && session.searchFrom
       ? parseAuthorKindFilter(parsed.from)
@@ -549,8 +559,21 @@ export function useSearchMessages(
       constraintKey,
     ],
   );
+  const asked = JSON.stringify([
+    parsed,
+    fullText,
+    channelId ?? null,
+    newest,
+    constraintKey,
+  ]);
+  const [result, setResult] = useState<Result | undefined>(() =>
+    kept?.session === session && kept.search === asked
+      ? { ...kept.result, owner }
+      : undefined,
+  );
+  const [keptOwner] = useState(result?.owner);
   // The copied result changes synchronously even if React has not committed it yet.
-  const copied = useRef<Result | undefined>(undefined);
+  const copied = useRef(result);
   // A page read belongs to the result it extends; a new search aborts it.
   const more = useRef<AbortController>(undefined);
   const replace = useCallback((next: Result | undefined) => {
@@ -573,8 +596,14 @@ export function useSearchMessages(
       }),
     [session, replace, ordinaryChannel],
   );
+  // Kept messages aren't searched again, so only a new search may abort their
+  // next page: nothing else would ask for it again.
+  useEffect(() => {
+    if (owner === keptOwner) return () => more.current?.abort();
+  }, [owner, keptOwner]);
   useEffect(() => {
     if (!canSearch || unresolvedChannel) return;
+    if (owner === keptOwner) return;
     const controller = new AbortController();
     // Typeahead waits for a brief typing pause; cancellation also owns the delay.
     const cancel = searchDebounce(() => {
@@ -819,6 +848,7 @@ export function useSearchMessages(
     channelId,
     unresolvedChannel,
     owner,
+    keptOwner,
     replace,
     scopedChannelId,
     agents,
@@ -870,6 +900,12 @@ export function useSearchMessages(
   // Typing a first short word after a filter asks nothing new, so the owner
   // stays, but its history doesn't answer that text.
   const current = canSearch && result?.owner === owner ? result : undefined;
+  // A typed name is resolved again: whose it is can change.
+  const keepable =
+    current &&
+    !current.error &&
+    !current.ambiguousAuthor &&
+    !current.namedAuthor;
   return {
     messages: (current?.messages ?? []).filter((message) =>
       ordinaryChannel(message.channelId),
@@ -886,6 +922,19 @@ export function useSearchMessages(
     namedAuthor: current?.namedAuthor,
     newestFirst,
     hasMore: !!current?.next,
+    /** These are the messages kept from before it closed. */
+    reopened: owner === keptOwner,
+    /** What to keep for reopening this search, once it has answered. */
+    found: keepable
+      ? {
+          session,
+          search: asked,
+          result: {
+            messages: current.messages,
+            ...(current.next ? { next: current.next } : {}),
+          },
+        }
+      : undefined,
     loadingMore: !!current?.loadingMore,
     moreError: current?.moreError,
     loadMore,

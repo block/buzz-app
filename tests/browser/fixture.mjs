@@ -1917,7 +1917,10 @@ export const test = base.extend({
                 event.created_at >= filter.since) &&
               (filter.until === undefined || event.created_at <= filter.until),
           )
-          .slice(0, filter.limit);
+          .slice(
+            ((filter.page ?? 1) - 1) * filter.limit,
+            (filter.page ?? 1) * filter.limit,
+          );
       if (
         agentMessageDeletion &&
         filter.kinds?.includes(0) &&

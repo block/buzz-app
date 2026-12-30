@@ -42,6 +42,9 @@ export type ParsedSearchOperators = {
    * `text`, so they are still searched for; this lets the caller say so.
    */
   invalidDates: readonly string[];
+  /** `is:` and `has:` operators (`is:saved`) whose value is none they read.
+   * They stay in `text` too. */
+  invalidFlags: readonly string[];
 };
 
 export type SearchIs = "dm" | "thread";
@@ -239,7 +242,7 @@ export function operatorTokens(raw: string) {
  * `is:` / `has:` kinds all apply. An operator whose value is not recognized
  * (a date such as `after:soon`, or `is:other`) and operators inside quotes
  * stay in the returned `text`; unreadable dates are also listed in
- * `invalidDates`.
+ * `invalidDates`, and unknown `is:` / `has:` kinds in `invalidFlags`.
  *
  * A space may follow `from:` / `to:` before an `@name`, and `in:` before an
  * `@name` or `#channel`: `from: @alice` reads as `from:@alice`.
@@ -259,6 +262,7 @@ export function parseSearchOperators(
   const is = new Set<SearchIs>();
   const has = new Set<SearchHas>();
   const invalidDates: string[] = [];
+  const invalidFlags: string[] = [];
 
   const kept: string[] = [];
   let lastIndex = 0;
@@ -286,7 +290,10 @@ export function parseSearchOperators(
         is.add(named as SearchIs);
       else if (kind === "has" && HAS_KINDS.includes(named as SearchHas))
         has.add(named as SearchHas);
-      else kept.push(typed);
+      else {
+        kept.push(typed);
+        if (value) invalidFlags.push(`${kind}:${value}`);
+      }
       continue;
     }
     const range = parseDateValue(value, kind === "during", now);
@@ -312,6 +319,7 @@ export function parseSearchOperators(
     since,
     until,
     invalidDates,
+    invalidFlags,
   };
 }
 

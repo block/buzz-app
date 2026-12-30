@@ -122,6 +122,7 @@ import {
   type SearchSort,
   useSearchMessages,
 } from "./useSearchMessages";
+import { useTypedOver } from "./search-order";
 import {
   channelChip,
   dateChip,
@@ -135,7 +136,6 @@ import {
   useDeviceMessages,
 } from "../../features/search/device-index";
 import {
-  type DeviceMerge,
   mergedMessages,
   nextDeviceMerge,
 } from "../../features/search/device-merge";
@@ -579,7 +579,12 @@ export function SearchResults({
       ? []
       : flagPrompt[1]?.toLowerCase() === "is"
         ? ([
-            ["dm", "Direct messages", ChatsCircleIcon],
+            // One conversation's search can't narrow to direct messages.
+            ...(scopedChannelId
+              ? []
+              : ([
+                  ["dm", "Direct messages and group chats", ChatsCircleIcon],
+                ] as const)),
             ["thread", "Thread replies", ThreadIcon],
           ] as const)
         : ([["link", "Messages with a link", LinkIcon]] as const)
@@ -865,7 +870,9 @@ export function SearchResults({
   // An order chosen here applies to both until search closes, so adding a
   // filter never undoes it.
   const [savedSort] = useState<SearchSort>(messageSortPreference);
-  const [chosenSort, setChosenSort] = useState<SearchSort>();
+  const place = views?.place;
+  const [chosenSort, setChosenSort] = useState(place?.sort);
+  useTypedOver(!!place, query, () => setChosenSort(undefined));
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
   const sort = chosenSort ?? (effectiveChannelId ? savedSort : "relevance");
@@ -901,7 +908,13 @@ export function SearchResults({
     sort,
     rerankable ? RERANK_PAGES : 1,
     constraints,
+    place?.found,
   );
+  useEffect(() => {
+    if (!place) return;
+    place.sort = query.trim() ? chosenSort : undefined;
+    place.found = search.found;
+  });
   // Offline, asking, or with an `in:` that names no single conversation,
   // nothing is searched, so there is no order to choose.
   const sortable =
@@ -918,7 +931,10 @@ export function SearchResults({
   // The search whose results the person has started moving through: a
   // rerank that lands after that is dropped. Moving through one
   // conversation's hits doesn't hold the next search's.
-  const [movedFor, setMovedFor] = useState<string>();
+  // A reopened search starts with its messages, whose order is settled.
+  const [movedFor, setMovedFor] = useState(
+    search.reopened ? searchKey : undefined,
+  );
   if (movedFor !== undefined && movedFor !== searchKey) setMovedFor(undefined);
   // The search whose relay hits stopped waiting for a rerank.
   const releasedRef = useRef<string>(undefined);
@@ -967,7 +983,7 @@ export function SearchResults({
       deviceIndex ? searchDebounce(() => setAskedFor(searchKey)) : undefined,
     [deviceIndex, searchKey],
   );
-  const mergeRef = useRef<DeviceMerge>(undefined);
+  const mergeRef = useRef(search.reopened ? place?.merge : undefined);
   // Without the device index, or when sorted newest first, there is no merge.
   const nextMerge =
     deviceFirst &&
@@ -979,6 +995,7 @@ export function SearchResults({
     });
   useLayoutEffect(() => {
     mergeRef.current = nextMerge || undefined;
+    if (place) place.merge = mergeRef.current;
   });
   const messageHits = nextMerge
     ? mergedMessages(nextMerge, search.messages, (message) => {
@@ -2843,23 +2860,59 @@ export function SearchResults({
       : operatorChannelAmbiguous
         ? `More than one conversation is named “${operatorChannel}”. Search in that conversation instead.`
         : `No conversation named “${operatorChannel}”.`;
-  // A date operator that is not a date is searched for as text. Say so.
-  const dateNotice = parsed.invalidDates.length ? (
-    <p className="search-peek-note text-body-sm text-subtle">
-      <InfoIcon size={14} aria-hidden="true" />
-      <span>
-        {parsed.invalidDates.map((operand, index) => (
-          <Fragment key={operand}>
-            {index > 0 && ", "}
-            <code>{operand}</code>
-          </Fragment>
-        ))}{" "}
-        {parsed.invalidDates.length > 1 ? "aren’t dates" : "isn’t a date"}, so{" "}
-        {parsed.invalidDates.length > 1 ? "they were" : "it was"} searched as
-        text. Use YYYY-MM-DD, today or yesterday.
-      </span>
-    </p>
-  ) : undefined;
+  // A date operator that is not a date, or an `is:` or `has:` kind there is
+  // none of, is searched for as text. Say so.
+  const asText = (operands: readonly string[], what: string, use: ReactNode) =>
+    operands.length > 0 && (
+      <p className="search-peek-note text-body-sm text-subtle">
+        <InfoIcon size={14} aria-hidden="true" />
+        <span>
+          {operands.map((operand, index) => (
+            <Fragment key={operand}>
+              {index > 0 && ", "}
+              <code>{operand}</code>
+            </Fragment>
+          ))}{" "}
+          {operands.length > 1 ? `aren’t ${what}s` : `isn’t a ${what}`}, so{" "}
+          {operands.length > 1 ? "they were" : "it was"} searched as text. {use}
+        </span>
+      </p>
+    );
+  const invalidDates = [...new Set(parsed.invalidDates)];
+  const invalidFlags = [...new Set(parsed.invalidFlags)];
+  const flagUse = (kind: "is" | "has", values: string) =>
+    invalidFlags.some((flag) => flag.startsWith(`${kind}:`)) && (
+      <>
+        <code>{kind}:</code> takes {values}.{" "}
+      </>
+    );
+  const searchedAsText =
+    invalidDates.length || invalidFlags.length ? (
+      <>
+        {asText(
+          invalidDates,
+          "date",
+          <>
+            Use YYYY-MM-DD, today or yesterday.
+            {invalidDates.some((date) => date.startsWith("during:")) && (
+              <>
+                {" "}
+                <code>during:</code> also takes a month name or a period such as
+                7d.
+              </>
+            )}
+          </>,
+        )}
+        {asText(
+          invalidFlags,
+          "filter",
+          <>
+            {flagUse("is", scopedChannelId ? "thread" : "dm or thread")}
+            {flagUse("has", "link")}
+          </>,
+        )}
+      </>
+    ) : undefined;
   const messageEmpty =
     offline || messagesPending
       ? undefined
@@ -3223,7 +3276,8 @@ export function SearchResults({
     headingStatus: messagesLeadPending ? "Searching…" : undefined,
     reranked: rerank.reranked,
     count: messageCount,
-    notice: dateNotice,
+    notice: searchedAsText,
+    noticeFirst: true,
     destinations: messageRows,
     // Until the relay answers, Messages has no heading or empty state: after
     // a second, one line at the end says it is still looking.
@@ -3335,7 +3389,8 @@ export function SearchResults({
                       : undefined,
                   reranked: rerank.reranked,
                   destinations: messageRows,
-                  notice: dateNotice,
+                  notice: searchedAsText,
+                  noticeFirst: true,
                   headingStatus: slowMessages ? "Searching…" : undefined,
                   empty: messageEmpty,
                 },
@@ -3625,6 +3680,7 @@ export function SearchResults({
             !guideOpen &&
             !!query.trim() &&
             (messagesPending || directoryPending),
+          late: pluginPending,
           onMove: () => setMovedFor(searchKey),
           unsearched: guideOpen
             ? undefined

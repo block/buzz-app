@@ -57,7 +57,7 @@ import type {
   DecisionRequest,
   Decisions,
 } from "../../features/decisions/service";
-import type { SearchGroup } from "./SearchChoices";
+import type { SearchGroup, SearchPlace } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
@@ -13152,6 +13152,80 @@ it("says when a date operator is not a date and was searched as text", async () 
 });
 
 it.each([
+  ["deploy after:soon ", undefined, /after:soon isn’t a date/, /today or/],
+  ["deploy during:soon ", undefined, /during:soon isn’t a date/, /month name/],
+  ["deploy is:saved ", undefined, /is:saved isn’t a filter/, /dm or thread/],
+  ["deploy is:saved ", "crew", /is:saved isn’t a filter/, /takes thread/],
+  ["deploy has:image ", undefined, /has:image isn’t a filter/, /takes link/],
+])(
+  "says above the results that part of %s was searched as text",
+  async (query, scope, what, use) => {
+    const relay = keypair(),
+      viewer = keypair();
+    const { owner } = operatorSession(
+      viewer,
+      relay,
+      [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+      [message(viewer, "crew", query.trim(), 1700000001)],
+    );
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={query}
+          {...operatorProps}
+          {...(scope ? { scopedChannelId: scope } : {})}
+        />,
+      );
+      const row = await screen.findByRole("option", { name: /deploy/ });
+      const note = document.querySelector(".search-peek-note");
+      expect(note).toHaveTextContent(what);
+      expect(note).toHaveTextContent(use);
+      expect(note?.compareDocumentPosition(row)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  [undefined, true],
+  ["crew", false],
+])(
+  "offers is:dm only outside one conversation (%s)",
+  async (scope, offered) => {
+    const relay = keypair(),
+      viewer = keypair();
+    const { owner } = operatorSession(viewer, relay, [
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey]),
+    ]);
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query="is:"
+          {...operatorProps}
+          {...(scope ? { scopedChannelId: scope } : {})}
+        />,
+      );
+      await screen.findByRole("option", { name: /Thread replies/ });
+      expect(
+        !!screen.queryByRole("option", {
+          name: /Direct messages and group chats/,
+        }),
+      ).toBe(offered);
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
   [
     "deploy in:#crew ",
     "More than one conversation is named “crew”. Search in that conversation instead.",
@@ -14584,26 +14658,44 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
   };
   const open = vi.fn();
   const openAsk = vi.fn();
+  const place: SearchPlace = { top: 0, key: "" };
+  const doc = (id: string, label: string) => ({
+    id,
+    label,
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.docs",
+      pageId: id,
+      scope,
+    },
+  });
+  const docs = {
+    items: [doc("doc", "Zebra release"), doc("more", "Zebra notes")],
+  };
   try {
-    render(
-      <SearchResults
-        session={session}
-        query="zebra"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        supplements={{
-          entries: [entry],
-          scope,
-          pagePresentation: () => ({ icon: ChatCircleIcon }),
-          open,
-        }}
-        openNewMessage={vi.fn()}
-        openConversation={vi.fn()}
-        openAsk={openAsk}
-        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
-      />,
-    );
+    const search = () =>
+      render(
+        <SearchResults
+          session={session}
+          query="zebra"
+          onQueryChange={() => {}}
+          input={createRef()}
+          pages={[]}
+          supplements={{
+            entries: [entry],
+            scope,
+            pagePresentation: () => ({ icon: ChatCircleIcon }),
+            open,
+          }}
+          openNewMessage={vi.fn()}
+          openConversation={vi.fn()}
+          openAsk={openAsk}
+          views={{ resultsLabel: "Search results", place }}
+          sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+        />,
+      );
+    const first = search();
     await waitFor(() =>
       expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
         /No /,
@@ -14614,23 +14706,7 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
       key: "Enter",
     });
     expect(openAsk).not.toHaveBeenCalled();
-    await act(async () =>
-      answer({
-        items: [
-          {
-            id: "doc",
-            label: "Zebra release",
-            target: {
-              version: 1,
-              kind: "page",
-              pluginId: "example.docs",
-              pageId: "doc",
-              scope,
-            },
-          },
-        ],
-      }),
-    );
+    await act(async () => answer(docs));
     await screen.findByRole("group", { name: "Docs" });
     await afterShift();
     expect(open).not.toHaveBeenCalled();
@@ -14639,6 +14715,21 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
     });
     expect(open).toHaveBeenCalledOnce();
     expect(openAsk).not.toHaveBeenCalled();
+
+    // Reopened on the second, it is still the one highlighted when the plugin
+    // answers after everything else.
+    fireEvent.click(screen.getByRole("option", { name: /Zebra notes/ }));
+    first.unmount();
+    search();
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    await act(async () => answer(docs));
+    expect(
+      await screen.findByRole("option", { name: /Zebra notes/ }),
+    ).toHaveAttribute("aria-selected", "true");
   } finally {
     cleanup();
     owner.dispose();

@@ -76,6 +76,7 @@ const noOperators = {
   since: null,
   until: null,
   invalidDates: [],
+  invalidFlags: [],
 };
 
 const assert = {
@@ -285,6 +286,7 @@ it("reads is: and has: values in any case, once each", () => {
 it("keeps is: and has: values it does not read as text", () => {
   const parsed = parseSearchOperators("notes is:saved has:image has:");
   assert.equal(parsed.text, "notes is:saved has:image has:");
+  assert.deepEqual(parsed.invalidFlags, ["is:saved", "has:image"]);
   assert.deepEqual(parsed.is, []);
   assert.deepEqual(parsed.has, []);
 });

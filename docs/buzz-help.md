@@ -582,8 +582,8 @@ if that desktop app is up and running.
   start of a filter's name (`fr`, `bef`) and press Tab to add it. A space is
   fine after `from:`, `to:` and `in:` before an `@name`, and after `in:`
   before a `#channel` (`from: @name`); write `from:people` and `from:agents` without one. A date
-  that isn't one, such as `after:soon`, is searched as text, and the results
-  say so. `ask:`
+  that isn't one, such as `after:soon`, or an unknown `is:` or `has:`, such as
+  `is:saved`, is searched as text, and a note above the results says so. `ask:`
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
@@ -592,6 +592,9 @@ if that desktop app is up and running.
   **Most recent** puts messages above other results and shows only the
   community's messages, newest first, until you close search. The arrows are
   missing where the community's relay doesn't support sorting.
+  Within five minutes of opening a result, search reopens as you left it: the
+  same text, group, results and highlighted result. New messages show once you
+  change the search. Press Escape, or type over the text, to start fresh.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J

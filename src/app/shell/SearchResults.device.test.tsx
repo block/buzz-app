@@ -29,6 +29,7 @@ import { setMessageSortPreference } from "../../features/search/message-sort-pre
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { RERANK_WAIT } from "./message-rerank";
 import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
+import type { SearchPlace, SearchViews } from "./SearchChoices";
 import { SearchResults } from "./SearchResults";
 
 beforeEach(() => {
@@ -247,7 +248,10 @@ const groups = () =>
 
 /** ⌘K with a channel above one message, then `before`, then Most recent,
  * which the relay has not answered yet. */
-async function chooseMostRecent(before: () => void = () => {}) {
+async function chooseMostRecent(
+  before: () => void = () => {},
+  views?: SearchViews,
+) {
   const search = await deviceSearch({
     searchSort: true,
     channelName: "rollback",
@@ -258,6 +262,7 @@ async function chooseMostRecent(before: () => void = () => {}) {
       {...search.props}
       query="rollback"
       openConversation={openConversation}
+      views={views}
     />,
   );
   await settle();
@@ -356,6 +361,99 @@ it("calls Channels the best match again when no newest messages are found", asyn
 });
 
 /** A rerank favouring the runbook. Each call waits until the test answers. */
+it("reopens Messages on the same rows without searching again", async () => {
+  const { viewer, wire, known, stored, props, dispose } = await deviceSearch();
+  const place: SearchPlace = { top: 0, key: "" };
+  const openConversation = vi.fn();
+  const search = () =>
+    render(
+      <SearchResults
+        {...props}
+        query="rollback"
+        openConversation={openConversation}
+        views={{ resultsLabel: "Search results", place }}
+      />,
+    );
+  // More than this device lists by itself.
+  const hits = Array.from({ length: 24 }, (_, n) =>
+    message(viewer, "crew", `rollback step ${n}`, 1700000100 - n),
+  );
+  try {
+    const first = search();
+    await settle();
+    await act(async () => wire.next().respond([...hits, known]));
+    openGroup(/^Messages/);
+    const before = rows();
+    expect(before).toHaveLength(25);
+    press("ArrowDown");
+    press("ArrowDown");
+    const opened = screen.getByRole("option", { selected: true }).textContent;
+    first.unmount();
+    // Opening the result loaded newer matches from its conversation.
+    const since = message(viewer, "crew", "rollback rollback", 1700000900);
+    stored.push(since);
+    await act(() => props.session.read([{ ids: [since.id], limit: 1 }]));
+
+    // All there at once, though most came from the community.
+    search();
+    expect(groups()).toEqual(["Messages"]);
+    expect(rows()).toEqual(before);
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+      opened ?? "",
+    );
+    await settle();
+    expect(rows()).toEqual(before);
+    expect(wire.pending).toHaveLength(0);
+  } finally {
+    dispose();
+  }
+});
+
+it("reopens on Most recent with every page read, and searches again once the text changes", async () => {
+  const place: SearchPlace = { top: 0, key: "" };
+  const views = { resultsLabel: "Search results", place };
+  const { props, viewer, wire, openConversation, answer, dispose } =
+    await chooseMostRecent(() => {}, views);
+  const page = (from: number) =>
+    Array.from({ length: 20 }, (_, n) =>
+      message(viewer, "crew", `rollback ${from + n}`, 1700000900 - from - n),
+    );
+  const newer = page(0);
+  const older = page(20).slice(0, 1);
+  try {
+    await answer(newer);
+    openGroup(/^Messages/);
+    fireEvent.click(screen.getByRole("option", { name: /Show more messages/ }));
+    await act(async () => wire.next().respond(older));
+    const last = screen.getByRole("option", { name: /rollback 20/ });
+    fireEvent.pointerMove(last, { clientX: 1, clientY: 1 });
+    fireEvent.pointerMove(last, { clientX: 2, clientY: 2 });
+    cleanup();
+
+    const view = render(
+      <SearchResults
+        {...props}
+        query="rollback"
+        openConversation={openConversation}
+        views={views}
+      />,
+    );
+    press("Enter");
+    expect(openConversation).toHaveBeenCalledExactlyOnceWith(
+      "crew",
+      older[0]?.id,
+    );
+    await settle();
+    expect(wire.pending).toHaveLength(0);
+    // Text typed over it is a new search, by relevance.
+    view.rerender(<SearchResults {...props} query="deploy" views={views} />);
+    await settle();
+    expect(wire.next().filters[0]).not.toHaveProperty("search_sort");
+  } finally {
+    dispose();
+  }
+});
+
 function favourRunbook() {
   const answers: (() => void)[] = [];
   const decisions = {

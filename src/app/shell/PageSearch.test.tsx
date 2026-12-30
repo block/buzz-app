@@ -1508,6 +1508,8 @@ function memorySearch(
     ["design", "design"],
     ["crit", "design-crit"],
     ["release", "release-notes"],
+    ["ops", "design-ops"],
+    ["review", "design-review"],
   ] as const;
   const directoryReads: (readonly Record<string, unknown>[])[] = [];
   const owner = createRelaySession(
@@ -1639,6 +1641,35 @@ it("reopens with the text it was left on after opening a channel, and fresh afte
     await t.closed();
     await t.open();
     expect(t.field()).toHaveValue("");
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("reopens on the group shown, in the order it was in, until new text is typed", async () => {
+  const t = memorySearch();
+  const rows = () => screen.getAllByRole("option");
+  const names = () => rows().map((row) => row.textContent);
+  const shown = () => screen.getByRole("button", { pressed: true });
+  try {
+    await t.open();
+    await userEvent.type(t.field(), "design");
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Channels/ }),
+    );
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    const before = names();
+    // Choosing the last would rank it above all but an exact name.
+    await userEvent.click(rows()[3] as HTMLElement);
+    await t.closed();
+    await t.open();
+    await waitFor(() => expect(names()).toEqual(before));
+    expect(shown()).toHaveAccessibleName(/^Channels/);
+    expect(rows()[3]).toHaveAttribute("aria-selected", "true");
+    // The kept text is selected, so typing starts a new search.
+    await userEvent.keyboard("release");
+    expect(t.field()).toHaveValue("release");
+    expect(shown()).toHaveAccessibleName(/^Top results/);
   } finally {
     await t.dispose();
   }

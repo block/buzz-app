@@ -33,6 +33,14 @@ import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import { channelIconClass } from "../../shared/inline-reference";
 import { PageIcon } from "./PageIcon";
+import {
+  keepOrder,
+  orderOf,
+  useTypedOver,
+  type SearchOrder,
+} from "./search-order";
+import type { DeviceMerge } from "../../features/search/device-merge";
+import type { FoundMessages, SearchSort } from "./useSearchMessages";
 import "./SearchChoices.css";
 
 /** Narrow windows have no room for the preview; SearchChoices.css stacks the
@@ -105,6 +113,8 @@ export type SearchGroup = {
   total?: number;
   empty?: ReactNode;
   notice?: ReactNode;
+  /** Put the notice above the rows: it says how they were searched for. */
+  noticeFirst?: boolean;
   /** Non-interactive visual status; callers own its live announcement. */
   headingStatus?: string | undefined;
   /** Why the group sits where it does, e.g. "Exact name". */
@@ -162,6 +172,9 @@ export type SearchPeek = {
   hints?: ReactNode;
   /** Results that may still arrive, so the list is busy. */
   busy?: boolean;
+  /** A slower source may still answer. The list isn't busy for it, but a
+   * reopened search waits for the row it was left on. */
+  late?: boolean;
   /** Groups whose source hasn't searched this text as typed (a last word
    * too short to search messages, say), so they may still come back, each
    * with the reason shown while it's chosen. */
@@ -248,6 +261,13 @@ export type SearchPlace = {
   top: number;
   key: string;
   anchor?: { key: string; offset: number } | undefined;
+  /** For typed text, the group shown whole and the order of the results. */
+  scope?: string | undefined;
+  order?: SearchOrder | undefined;
+  /** The message order chosen, and the messages listed. */
+  sort?: SearchSort | undefined;
+  found?: FoundMessages | undefined;
+  merge?: DeviceMerge | undefined;
 };
 
 const rowKeysOf = (elements: readonly Element[]) =>
@@ -382,7 +402,7 @@ export function SearchChoices({
     );
   // Upstream order includes usage and remembered choices. Only insert the new
   // groups; never re-rank existing destinations from their display labels.
-  const merged = [...originalGroups];
+  let merged = [...originalGroups];
   for (const group of [...(inlineSettings ?? [])].sort(
     (a, b) => score(a) - score(b),
   )) {
@@ -391,11 +411,19 @@ export function SearchChoices({
     );
     merged.splice(index < 0 ? merged.length : index, 0, group);
   }
+  const place = views?.place;
+  const arriving = !!peek?.busy || !!peek?.late;
   // Peek: Top results, or one group whole.
-  const [peekScope, setPeekScope] = useState<string>();
+  const [peekScope, setPeekScope] = useState(place?.scope);
+  useTypedOver(!!place, query, () => setPeekScope(undefined));
   // Once the person moves, the groups shown keep their places for this text,
-  // and groups that arrive later go after them.
-  const frozen = useRef<{ query: string; labels: string[] }>(undefined);
+  // and groups that arrive later go after them. A search reopened where it
+  // was left keeps its rows' places too.
+  const frozen = useRef<{
+    query: string;
+    labels: string[];
+    rows?: string[];
+  }>(place?.order && { query, ...place.order });
   if (frozen.current && frozen.current.query !== query)
     frozen.current = undefined;
   const [sortedBy, setSortedBy] = useState(sort);
@@ -404,14 +432,7 @@ export function SearchChoices({
     frozen.current = undefined;
     if (lead && peekScope !== lead) setPeekScope(undefined);
   }
-  const order = peek?.ranked ? frozen.current?.labels : undefined;
-  if (order) {
-    const place = (group: SearchGroup) => {
-      const index = order.indexOf(group.label);
-      return index < 0 ? order.length : index;
-    };
-    merged.sort((a, b) => place(a) - place(b));
-  }
+  merged = keepOrder(merged, frozen.current, !!peek?.ranked, lead);
   const resultRows = (group: SearchGroup) =>
     group.destinations.filter((row) => !isAction?.(row.key));
   const ranked = peek?.ranked
@@ -511,7 +532,6 @@ export function SearchChoices({
   const shortcutNumbers = new Map(
     destinations.slice(0, 9).map(({ key }, index) => [key, index + 1]),
   );
-  const place = views?.place;
   const keys = destinations.map(({ key }) => key);
   const suggested = groups.flatMap(({ completes, destinations }) =>
     completes ? destinations.map(({ key }) => key) : [],
@@ -529,6 +549,10 @@ export function SearchChoices({
     onChoose: (key) => {
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();
+      // A row clicked right after scrolling was never highlighted, nor the
+      // scroll reported.
+      keepPlace();
+      if (place) place.key = key;
       destinations.find((row) => row.key === key)?.run();
     },
     open,
@@ -538,7 +562,8 @@ export function SearchChoices({
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
-    ...(place?.key && keys.includes(place.key)
+    initialPending: arriving,
+    ...(place?.key && (arriving || keys.includes(place.key))
       ? { initial: place.key }
       : place?.top
         ? { initial: "" }
@@ -578,6 +603,11 @@ export function SearchChoices({
   useEffect(() => {
     if (place) place.key = selected;
   }, [place, selected]);
+  useEffect(() => {
+    if (!place) return;
+    place.scope = needle ? peekScope : undefined;
+    place.order = needle ? orderOf(merged, isAction) : undefined;
+  });
   const rowBox = (key: string) =>
     document.getElementById(highlight.rowId(key))?.getBoundingClientRect();
   const inView = (key: string) => {
@@ -600,6 +630,7 @@ export function SearchChoices({
   const keepPlace = () => {
     const content = resultsContent.current;
     if (!place || !content) return;
+    place.top = content.scrollTop;
     place.key = inView(selected) ? selected : "";
     // Rows stack in order: find the first one reaching into the view.
     const top = content.getBoundingClientRect().top;
@@ -629,7 +660,12 @@ export function SearchChoices({
   >();
   // Peek's one group shown whole, when long, draws only the rows near the
   // view: each says where it sits, and the highlighted one stays drawn.
-  const virtual = !!scoped && scoped.destinations.length > VIRTUAL_ROWS;
+  // Messages wrap to different heights, and only drawn rows have real ones to
+  // put a reopened search back in place by.
+  const virtual =
+    !!scoped &&
+    scoped.tone !== "message" &&
+    scoped.destinations.length > VIRTUAL_ROWS;
   const highlighted = virtual
     ? destinations.findIndex(({ key }) => key === selected)
     : -1;
@@ -659,7 +695,9 @@ export function SearchChoices({
           anchor.offset
         : restore.current;
     content.scrollTop = target;
-    if (Math.abs(content.scrollTop - target) <= 1) restore.current = 0;
+    // Rows still to come may land above these.
+    if (!arriving && Math.abs(content.scrollTop - target) <= 1)
+      restore.current = 0;
   };
   /** Once the kept place is back, a highlight left out of view is dropped,
    * so Enter never chooses a row nobody can see. */
@@ -675,12 +713,12 @@ export function SearchChoices({
     const target = restore.current;
     restoreScroll();
     restore.current = target;
-  }, [destinations.length]);
+  }, [destinations.length, arriving]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useEffect(() => {
     restoreScroll();
     settle();
-  }, [destinations.length]);
+  }, [destinations.length, arriving]);
   const shown = useRef(onRowsShown);
   shown.current = onRowsShown;
   const watching = !!onRowsShown;
@@ -1252,12 +1290,10 @@ export function SearchChoices({
               onPointerDown={() => {
                 restore.current = 0;
               }}
-              onScroll={(event) => {
+              onScroll={() => {
                 if (restore.current) return;
                 // Enter never chooses a row scrolled out of sight.
                 if (selected && !inView(selected)) highlight.clear();
-                if (!place) return;
-                place.top = event.currentTarget.scrollTop;
                 keepPlace();
               }}
             >
@@ -1284,6 +1320,7 @@ export function SearchChoices({
                       destinations,
                       empty,
                       notice,
+                      noticeFirst,
                       headingStatus,
                       why,
                       reranked,
@@ -1403,6 +1440,19 @@ export function SearchChoices({
                               </div>
                             )}
                             <div className="navigation-section-rows">
+                              {notice && noticeFirst && (
+                                <div
+                                  role={hasControls ? "row" : "presentation"}
+                                >
+                                  <div
+                                    role={
+                                      hasControls ? "gridcell" : "presentation"
+                                    }
+                                  >
+                                    {notice}
+                                  </div>
+                                </div>
+                              )}
                               {virtual ? (
                                 // Only the rows near the view are drawn; the
                                 // highlighted one stays, for the field to point at.
@@ -1422,7 +1472,7 @@ export function SearchChoices({
                                   renderRow(row, multiline),
                                 )
                               )}
-                              {(notice ||
+                              {((notice && !noticeFirst) ||
                                 (!destinations.length && !headingStatus)) && (
                                 <div
                                   role={hasControls ? "row" : "presentation"}
@@ -1432,7 +1482,7 @@ export function SearchChoices({
                                       hasControls ? "gridcell" : "presentation"
                                     }
                                   >
-                                    {notice}
+                                    {!noticeFirst && notice}
                                     {!destinations.length && (
                                       <p className="search-palette-group-empty">
                                         {empty ?? "No matching results."}

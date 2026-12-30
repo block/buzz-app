@@ -21,8 +21,10 @@ const owner = "a".repeat(64);
 /** A harness's client over the session's real memory reads. */
 function setup(host: Parameters<typeof createAgentMemories>[0]) {
   const agentMemories = createAgentMemories(host, owner, () => true).capability;
+  // One session, as a connected community keeps, so its reads can be shared.
+  const session = { agentMemories };
   const relay = {
-    snapshot: () => ({ status: "ready", session: { agentMemories } }),
+    snapshot: () => ({ status: "ready", session }),
   } as unknown as RelayData;
   const community = new CommunityTools(() => ownerReads(relay, self));
   const remember = vi.fn<AgentHandle["remember"]>();
@@ -137,9 +139,9 @@ it("reads a failed save afresh, not from a read begun before it", async () => {
       expected: await memoryVersion("old"),
     }),
   ).rejects.toThrow("mem/n may or may not have been saved");
-  const after = get();
+  // Answered while the earlier read is still out, so it did not share it.
+  await expect(get()).resolves.toMatch(/new$/);
   release();
-  await expect(after).resolves.toMatch(/new$/);
   await expect(before).resolves.toMatch(/old$/);
 });
 

@@ -195,7 +195,6 @@ fn main() {
             "relay_sign_reminder",
             "relay_sign_reminder_deletion",
             "relay_agent_resolve",
-            "relay_git_authorization",
             "relay_agent_log_proof",
             "relay_agent_observer",
             "relay_agent_control",

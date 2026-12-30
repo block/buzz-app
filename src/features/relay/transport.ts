@@ -163,7 +163,7 @@ export interface ReadTransport {
    * The token is the NIP-98 value after `Authorization: Nostr `. */
   readonly authorizeGit?: (
     repository: string,
-  ) => Promise<{ repository: string; token: string } | null>;
+  ) => Promise<{ repository: string; token?: string } | null>;
   readonly uploadAttachment?: AttachmentUpload;
   /** Host-owned idempotent DM opening, or with `history.channelId`, adding
    * `pubkeys` to that DM. Returns the DM the relay settled on; the session

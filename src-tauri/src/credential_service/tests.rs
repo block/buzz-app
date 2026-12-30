@@ -1272,6 +1272,41 @@ async fn an_expired_git_scope_cannot_fall_back_to_its_live_parent() {
 }
 
 #[tokio::test]
+async fn scoped_agent_git_signs_exact_requests_without_fi() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    let fixture = fixture();
+    let (_issued, parent) = bound(&fixture).await;
+    let repo = format!("https://relay.example/git/{}/widgets", fixture.agent.owner);
+    let scope = ask(&fixture, &parent, "git_scope", &[&repo, "git-upload-pack"]).await;
+    assert_eq!(scope.0, StatusCode::OK, "{}", scope.1);
+    let scope: Value = serde_json::from_str(scope.1["result"].as_str().unwrap()).unwrap();
+    let token = scope["token"].as_str().unwrap();
+    assert!(token.starts_with("git."));
+    let url = format!("{repo}/info/refs?service=git-upload-pack");
+    let reply = ask(&fixture, token, "git_http_auth", &["GET", &url]).await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+    let headers: Value = serde_json::from_str(reply.1["result"].as_str().unwrap()).unwrap();
+    assert_eq!(headers["federated_identity"], "");
+    let proof = headers["authorization"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Nostr ")
+        .unwrap();
+    let bytes = STANDARD.decode(proof).unwrap();
+    let event: nostr::event::Event = serde_json::from_slice(&bytes).unwrap();
+    event.verify().unwrap();
+    let signed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(signed["pubkey"], fixture.agent.pubkey);
+    assert_eq!(signed["kind"], 27235);
+    let tags = signed["tags"].as_array().unwrap();
+    assert!(tags.contains(&json!(["u", url])));
+    assert!(tags.contains(&json!(["method", "GET"])));
+    assert!(tags.contains(&serde_json::from_str::<Value>(&fixture.agent.auth).unwrap()));
+}
+
+#[tokio::test]
 async fn scoped_git_requires_evidence_for_a_configured_fi_community() {
     let identity = crate::federated_identity::testing::restoring();
     // Discovery yields no assertion, but the Desktop config still covers this host.

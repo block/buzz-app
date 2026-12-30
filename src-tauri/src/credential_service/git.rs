@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 pub(super) const SCOPE: &str = "git_scope";
 pub(super) const AUTH: &str = "git_http_auth";
-pub(super) const TOKEN_PREFIX: &str = "git_";
+pub(super) const TOKEN_PREFIX: &str = "git.";
 const LIFETIME: Duration = Duration::from_secs(10 * 60);
 const MAX_LIVE_SCOPES: usize = 1024;
 // The carrier requests evidence just before dispatching each Git HTTP request.

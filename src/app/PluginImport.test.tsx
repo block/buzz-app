@@ -3486,7 +3486,7 @@ function requestedHarness(
   },
   authorizeGit?: (
     repository: string,
-  ) => Promise<{ repository: string; token: string } | null>,
+  ) => Promise<{ repository: string; token?: string } | null>,
 ) {
   const git = vi.fn(async () => preview);
   const discard = vi.fn(async () => {});
@@ -4110,29 +4110,36 @@ it("does not open a dialog when the request cannot be claimed", async () => {
   expect(git).not.toHaveBeenCalled();
 });
 
-it("carries a pinned commit through the signed community branch", async () => {
-  const authorizeGit = vi.fn(async () => ({
-    repository: "https://example.com/plugins.git?signed",
-    token: "signed-token",
-  }));
-  const { git, element } = requestedHarness(
-    requestedPreview(pinned),
-    { commit: pinned },
-    [],
-    undefined,
-    authorizeGit,
-  );
-  render(element);
-  fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
-  expect(authorizeGit).toHaveBeenCalledWith("https://example.com/plugins.git");
-  expect(git).toHaveBeenCalledWith(
-    "https://example.com/plugins.git?signed",
-    "v1",
-    "signed-token",
-    { commit: pinned },
-  );
-});
+it.each(["signed-token", undefined])(
+  "carries a pinned community commit with authorization %s",
+  async (token) => {
+    const authorizeGit = vi.fn(async () => ({
+      repository: "https://example.com/plugins.git?signed",
+      ...(token ? { token } : {}),
+    }));
+    const { git, element } = requestedHarness(
+      requestedPreview(pinned),
+      { commit: pinned },
+      [],
+      undefined,
+      authorizeGit,
+    );
+    render(element);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Find plugins" }),
+    );
+    await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+    expect(authorizeGit).toHaveBeenCalledWith(
+      "https://example.com/plugins.git",
+    );
+    expect(git).toHaveBeenCalledWith(
+      "https://example.com/plugins.git?signed",
+      "v1",
+      token,
+      { commit: pinned },
+    );
+  },
+);
 
 function linkedHarness(
   preview: ImportPreview,

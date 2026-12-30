@@ -302,43 +302,6 @@ pub(crate) fn git_repository(community: &str, repository: &str) -> Result<Url> {
     Ok(url)
 }
 
-/// NIP-98 for one repository URL. The relay accepts it for 60 seconds on every Git route
-/// of that repository, so one clone reuses it. Returns the token after `Authorization: Nostr `;
-/// never a general signing capability.
-#[tauri::command]
-pub(crate) async fn relay_git_authorization(
-    host: tauri::State<'_, IdentityHost>,
-    fi: tauri::State<'_, FederatedIdentity>,
-    community: String,
-    repository: String,
-) -> Result<String> {
-    let url = git_repository(&community, &repository)?;
-    let assertion = evidence(host.inner(), Some(fi.inner()), &url).await?;
-    let proof = git_authorization(host.inner(), &url).await?;
-    admit(host.inner(), Some(fi.inner()), assertion.as_ref()).await?;
-    Ok(proof)
-}
-
-pub(crate) async fn git_authorization(host: &IdentityHost, url: &Url) -> Result<String> {
-    let auth = host
-        .sign(EventTemplate {
-            kind: 27235,
-            created_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "System clock is unavailable")?
-                .as_secs(),
-            content: String::new(),
-            tags: vec![
-                vec!["u".into(), url.to_string()],
-                vec!["method".into(), "GET".into()],
-            ],
-        })
-        .await?;
-    Ok(STANDARD.encode(
-        serde_json::to_vec(&auth).map_err(|_| "Could not encode repository authorization")?,
-    ))
-}
-
 /// Content of a live channel Canvas, in UTF-8 bytes. Mirrors
 /// `LIVE_CANVAS_BYTES` in `canvas-limits.ts`.
 pub(crate) const LIVE_CANVAS_BYTES: usize = 256 * 1024;

@@ -1632,7 +1632,7 @@ async fn upload(
 }
 
 /// The repository URL and the Git access supported by this Desktop build.
-/// On a federated community the bundled launcher obtains a scoped credential.
+/// On exact-proof relays a supported local harness gets the bundled launcher.
 /// Legacy builds use the headers Git sends as the agent for the next minute:
 /// `Authorization`, then the agent's sign-in evidence when the community
 /// requires it. The key stays native. These are the only assertion headers
@@ -1651,9 +1651,21 @@ pub(crate) async fn app_agent_git_auth<R: tauri::Runtime>(
 ) -> Result<Value, String> {
     use tauri::Manager as _;
     let credentials = app.state::<crate::credential_service::CredentialService>();
+    let launcher = bundled_git_carrier(&app).filter(|_| scoped_git == Some(true));
+    agent_git_access(&state, &credentials, pubkey, relay, owner, repo, launcher).await
+}
+
+async fn agent_git_access(
+    state: &AppAgentHost,
+    credentials: &crate::credential_service::CredentialService,
+    pubkey: String,
+    relay: String,
+    owner: String,
+    repo: String,
+    launcher: Option<String>,
+) -> Result<Value, String> {
     let (member, stamp) = state.caller_stamp(pubkey.clone(), relay.clone()).await?;
     let origin = member.relay.replacen("wss://", "https://", 1);
-    let launcher = bundled_git_carrier(&app).filter(|_| scoped_git == Some(true));
     let launcher = if launcher.is_some()
         && credentials
             .exact_git_proofs(origin.trim_end_matches('/'))
@@ -1669,7 +1681,7 @@ pub(crate) async fn app_agent_git_auth<R: tauri::Runtime>(
         GIT_EVIDENCE
     };
     let (agent, key, evidence) = state.signer_at(pubkey, relay, stamp, margin).await?;
-    if let Some(launcher) = launcher.filter(|_| evidence.header().is_some()) {
+    if let Some(launcher) = launcher {
         let url = agent.git_repository_url(&owner, &repo)?;
         evidence.dispatch()?;
         return Ok(serde_json::json!({ "url": url, "launcher": launcher }));
@@ -2960,6 +2972,50 @@ mod tests {
             protection: None,
             protection_revision: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn exact_git_without_fi_returns_launcher_without_a_root_header() {
+        use crate::federated_identity::testing::{community, reply};
+        let community = community(false).await;
+        let origin = community.origin.origin().ascii_serialization();
+        let relay = origin.replacen("https://", "wss://", 1);
+        let server = community.serve(vec![reply(
+            "200 OK",
+            r#"{"supported_extensions":["buzz-git-exact-proof"]}"#,
+        )]);
+        let key = Secret::generate().unwrap();
+        let agent = agent_at(relay.clone(), &key);
+        let dir = tempfile::tempdir().unwrap();
+        let host = AppAgentHost::holding(
+            dir.path().join("agents.json"),
+            &agent,
+            key,
+            AgentTokens::unconfigured(),
+        );
+        let credentials = crate::credential_service::CredentialService::test_fixture(
+            community.host.clone(),
+            community.fi.clone(),
+        );
+        let result = agent_git_access(
+            &host,
+            &credentials,
+            agent.pubkey,
+            relay,
+            agent.owner.clone(),
+            "repo".into(),
+            Some("/bin/buzz".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "url": format!("{origin}/git/{}/repo.git", agent.owner),
+                "launcher": "/bin/buzz",
+            })
+        );
+        assert_eq!(server.heads().await.len(), 1);
     }
 
     #[tokio::test]

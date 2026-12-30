@@ -1631,56 +1631,92 @@ function serveWindow(
   });
 }
 
-it("a read cut off at its limit installs no bound, so a freed slot still shows an older unread message", async () => {
+it("a repair after a read that filled its limit reads only what is newer, and still reports older rows missing", async () => {
   const h = setup(2);
   const t = nowSeconds();
-  const busy = Array.from({ length: 500 }, (_, i) =>
-    message(h.peer, "other", `busy ${i}`, t - 100 - i),
-  );
-  // Older than the newest busy message by more than the repair overlap.
-  const quiet = message(h.peer, "room-1", "quiet", t - 5000);
-  let rows: readonly RelayEvent[] = [...busy, quiet];
+  // The busy channel fills the sample; the quiet message is cut off.
+  let rows: readonly RelayEvent[] = [
+    ...Array.from({ length: 500 }, (_, i) =>
+      message(h.peer, "other", `busy ${i}`, t - 2000 - i * 10),
+    ),
+    message(h.peer, "room-1", "quiet", t - 50_000),
+  ];
   serveWindow(h, () => rows);
-  const quietCount = () =>
-    h.session.unread.snapshot({ kind: "channel", channelId: "room-1" })
-      .observedCount;
+  const incomplete = () =>
+    h.session.unread.messages?.("room-1").incomplete === true;
   await discovered(h);
   await h.session.unread.ensure();
-  // The busy channel filled the sample; the quiet message was cut off.
-  expect(evidenceReads(h)[0]).toMatchObject({ limit: 500 });
-  expect(quietCount()).not.toBe(1);
-  // One recent message is deleted; its slot is free for the quiet one.
-  rows = rows.filter((event) => event !== busy[0]);
+  const fresh = message(h.peer, "room-1", "fresh", t - 100);
+  rows = [...rows, fresh];
   h.reconnect();
   await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(2));
-  expect(evidenceReads(h)[1]?.since).toBeUndefined();
-  await vi.waitFor(() => expect(quietCount()).toBe(1));
+  expect(evidenceReads(h)[1]?.since).toBe(t - 2000 - 960);
+  await vi.waitFor(() =>
+    expect(
+      h.session.unread.messages?.("room-1").items?.map(({ id }) => id),
+    ).toEqual([fresh.id]),
+  );
+  // The short read did not cover the rows the first one cut off.
+  expect(incomplete()).toBe(true);
+  // Only an explicit refresh reads the older rows again.
+  rows = [fresh];
+  await h.session.unread.refresh();
+  expect(evidenceReads(h)[2]?.since).toBeUndefined();
+  expect(incomplete()).toBe(false);
 });
 
-it("a bounded read that comes back at its limit drops the bound for the next read", async () => {
+it("a bounded read that comes back at its limit moves the bound and reports what it cut off", async () => {
   const h = setup();
   const t = nowSeconds();
   let rows: readonly RelayEvent[] = [
-    message(h.peer, "other", "first", t - 100),
-    message(h.peer, "other", "second", t - 101),
+    message(h.peer, "other", "first", t - 2000),
   ];
   serveWindow(h, () => rows);
+  const incomplete = () =>
+    h.session.unread.messages?.("other").incomplete === true;
   await discovered(h);
   await h.session.unread.ensure();
-  h.reconnect();
-  await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(2));
-  // The first read was short, so the second one is bounded.
-  expect(evidenceReads(h)[1]?.since).toBe(t - 100 - 960);
-  // A burst fills the bounded read to its limit: it may have cut rows off.
+  expect(incomplete()).toBe(false);
   rows = Array.from({ length: 500 }, (_, i) =>
     message(h.peer, "other", `burst ${i}`, t - 50 - i),
   );
   h.reconnect();
-  await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(3));
-  expect(evidenceReads(h)[2]?.since).toBeDefined();
+  await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(2));
+  expect(evidenceReads(h)[1]?.since).toBe(t - 2000 - 960);
   h.reconnect();
-  await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(4));
-  expect(evidenceReads(h)[3]?.since).toBeUndefined();
+  await vi.waitFor(() => expect(evidenceReads(h)).toHaveLength(3));
+  expect(evidenceReads(h)[2]?.since).toBe(t - 50 - 960);
+  expect(incomplete()).toBe(true);
+});
+
+it("gaining or losing a channel reads only the new one in full", async () => {
+  const h = setup(130);
+  const recent = nowSeconds() - 1000;
+  const rows = h.ids.map((id) => message(h.peer, id, "recent", recent));
+  serveWindow(h, () => rows);
+  await discovered(h);
+  await h.session.unread.ensure();
+  const reads = () =>
+    evidenceReads(h).map((read) => [read?.["#h"]?.length, read?.since]);
+  const bounded = [
+    [128, recent - 960],
+    [2, recent - 960],
+  ];
+  const before = reads().length;
+  // Sorted by id it would come first and move every batch.
+  h.ids.push("a-new");
+  h.receive([
+    roster(h.relay, "a-new", [h.viewer.pubkey], 30),
+    metadata(h.relay, "a-new", "a-new", 30),
+  ]);
+  await vi.waitFor(() => expect(reads()).toHaveLength(before + 3));
+  expect(reads().slice(before)).toEqual([...bounded, [1, undefined]]);
+  // It has no messages, yet it now shares a bounded batch.
+  h.ids.splice(h.ids.indexOf("room-1"), 1);
+  h.receive([roster(h.relay, "room-1", [], 30)]);
+  h.reconnect();
+  await vi.waitFor(() => expect(reads()).toHaveLength(before + 5));
+  expect(reads().slice(before + 3)).toEqual(bounded);
 });
 
 /** Holds the next repair read until released; later reads answer at once. */

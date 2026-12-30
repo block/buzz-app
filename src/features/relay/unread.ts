@@ -317,8 +317,8 @@ export type UnreadMessagesSnapshot = Readonly<{
   truncated?: true;
   /** Unread messages may be missing from the list: no repair has sampled
    * every channel, evidence is stale, capacity dropped the channel's oldest
-   * rows, or the channel's last repair batch filled its limit and a row it
-   * left out could be unread. */
+   * rows, or a repair batch filled its limit and a row it left out could be
+   * unread. */
   incomplete?: true;
 }>;
 export type ReadingHandle = Readonly<{
@@ -749,13 +749,14 @@ export function createUnread({
   let refresh: Promise<void> | undefined;
   const lifetime = new AbortController();
   const events = new RevisedMap<string, RelayEvent>();
-  // Per repair batch (its channel IDs): the newest created_at a complete read of
-  // it returned. `events` only grows until a reset below, so a later repair needs
-  // just what is newer; every path that empties or shrinks `events` clears this,
-  // and the next repair of every batch reads unbounded again. A repair whose
-  // read spans a reset (`resets` moved) must not answer for the cleared evidence.
+  // Per channel: repairs have read everything after its `capped` cut-off (all of
+  // it without one) up to this created_at, so a later repair needs just what is
+  // newer. Every path that empties `events` clears this, and losing access drops
+  // the channel's own; the next repair then reads those channels unbounded. A
+  // repair whose read spans a reset (`resets` moved) must not answer for the
+  // cleared evidence.
   const repaired = new Map<string, number>();
-  /** Reduced per-batch repair limit learned after `RelayReadTooLarge`. */
+  /** Reduced repair limit, by channel, learned after `RelayReadTooLarge`. */
   const repairLimits = new Map<string, number>();
   let resets = 0;
   function forget() {
@@ -821,8 +822,8 @@ export function createUnread({
   let sampled = false;
   /** Repairs that finished, so evidence listeners can tell one from a lookup. */
   let repairs = 0;
-  /** Channels whose last repair batch filled its limit, with the oldest
-   * message that batch returned: older rows of each may be missing. */
+  /** Channels a repair read only in part because its batch filled the limit,
+   * with the oldest message that batch returned: older rows may be missing. */
   const capped = new Map<string, number>();
   /** Channels that lost rows to capacity since evidence was last emptied. */
   const narrowed = new Set<string>();
@@ -3441,7 +3442,8 @@ export function createUnread({
   function purge() {
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
-    forget();
+    for (const channelId of repaired.keys())
+      if (!allowed(channelId)) repaired.delete(channelId);
     repairLimits.clear();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
@@ -3954,8 +3956,14 @@ export function createUnread({
           (channel) => !channel.cached && viewerMember(channel, viewer),
         )
         .map((channel) => channel.id)
-        // Batches key their marks, so they must not move when a channel is renamed.
-        .sort();
+        // A batch reads from its oldest mark, so channels with close marks share
+        // one, and channels without a mark do not make the others read in full.
+        .sort(
+          (a, b) =>
+            (repaired.get(b) ?? -1) - (repaired.get(a) ?? -1) ||
+            (a < b ? -1 : 1),
+        );
+      const unmarked = ids.findIndex((id) => !repaired.has(id));
       if (!ids.length) {
         freshness = "observed";
         owing = false;
@@ -3968,12 +3976,17 @@ export function createUnread({
         // Keep roster scope: an unscoped read also includes unjoined open channels.
         // Each bounded batch owns its queue-inclusive deadline after marker sync;
         // optional profiles must not block the initial user-visible observation.
-        for (let offset = 0; offset < ids.length; offset += 128) {
-          const batch = ids.slice(offset, offset + 128);
-          const key = batch.join(",");
-          const mark = repaired.get(key);
+        let newest = 0;
+        for (let offset = 0, end = 0; offset < ids.length; offset = end) {
+          end = Math.min(offset + 128, ids.length);
+          if (offset < unmarked) end = Math.min(end, unmarked);
+          const batch = ids.slice(offset, end);
+          // Sorted newest first, so the last channel has the batch's oldest mark.
+          const mark = repaired.get(ids[end - 1] ?? "");
           const asked = Math.floor(Date.now() / 1000);
-          let limit = repairLimits.get(key) ?? REPAIR_LIMIT;
+          let limit = Math.min(
+            ...batch.map((id) => repairLimits.get(id) ?? REPAIR_LIMIT),
+          );
           let result: readonly RelayEvent[];
           for (;;) {
             const signal = AbortSignal.any([
@@ -4004,7 +4017,7 @@ export function createUnread({
               )
                 throw readError;
               limit = Math.floor(limit / 2);
-              repairLimits.set(key, limit);
+              for (const id of batch) repairLimits.set(id, limit);
             }
           }
           // An overflow, refresh or cache clear while this read was out
@@ -4020,27 +4033,28 @@ export function createUnread({
                     .map((event) => event.created_at),
                 )
               : undefined;
+          // A bounded read says nothing of the rows an earlier one cut off.
           for (const id of batch)
-            if (cut === undefined) capped.delete(id);
-            else capped.set(id, cut);
+            if (cut !== undefined) capped.set(id, cut);
+            else if (mark === undefined) capped.delete(id);
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
           if (!accept(result, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
-          // unseen history. Only a read that returned fewer than its limit saw
-          // everything in its window, so only it installs or advances the mark;
-          // the earlier mark was itself such a read, so coverage chains. A read
-          // that filled its limit may have cut off older rows (a deletion would
-          // later free a slot for one), so it drops the mark and the next repair
-          // reads unbounded. An empty read sets nothing either.
-          const newest = Math.max(
-            0,
-            ...result.map((event) => event.created_at),
-          );
-          if (result.length >= limit) repaired.delete(key);
-          else if (newest)
-            repaired.set(key, Math.max(mark ?? 0, Math.min(newest, asked)));
+          // unseen history. A read that filled its limit is complete only after
+          // its cut-off, which `capped` keeps reporting until a full read. One
+          // at a reduced limit sets no mark: the next repair can read deeper.
+          // An earlier batch's newest event counts too: this read came after it,
+          // so a channel with no messages still gets a mark.
+          newest = Math.max(newest, ...result.map((event) => event.created_at));
+          for (const id of batch)
+            if (cut !== undefined && limit < REPAIR_LIMIT) repaired.delete(id);
+            else if (newest)
+              repaired.set(
+                id,
+                Math.max(repaired.get(id) ?? 0, Math.min(newest, asked)),
+              );
         }
         freshness = "observed";
         owing = false;
@@ -4230,7 +4244,7 @@ export function createUnread({
    * up their oldest first, so a quiet channel keeps its newest unread through a
    * busy one's traffic. A deletion or edit leaves with the messages it names,
    * so no retained message loses one; the caller then drops deletions and
-   * edits left without a target. Batch marks stay: each channel still retains
+   * edits left without a target. Repair marks stay: each channel still retains
    * everything newer than its oldest kept row, and reading every batch in full
    * would only bring the dropped rows back. Held rows that a read just
    * `returned` go last, with everything linked to them by edits and deletions. */

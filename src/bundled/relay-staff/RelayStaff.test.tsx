@@ -9,7 +9,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { npubEncode } from "nostr-tools/nip19";
 import userEvent from "@testing-library/user-event";
 import type { Profile } from "../../features/relay/contracts";
@@ -26,6 +34,7 @@ import { cards } from "./index";
 import { ProfilesContext } from "./people";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
 import {
+  abbreviatedPublicKey,
   formatPublicKey,
   publicKeyLabels,
 } from "../../shared/identity/public-key";
@@ -1668,7 +1677,7 @@ it("an operator rejection after reopening reaches the active view", async () => 
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
   await screen.findByText("No staff configured.");
   await act(async () => release(fail({ message: "Operator change refused" })));
-  await screen.findByText("Operator change refused");
+  await screen.findByText(/Operator change refused/);
 });
 
 it("a lift refused after reopening shows on the active Restrictions view, once", async () => {
@@ -1805,9 +1814,19 @@ it("an owner-fallback operator on a one-signer relay adds the first roster opera
       },
     ]);
   routes.listCommands = () =>
-    fail({ category: "forbidden", status: 403, message: "explicit only" });
+    fail({
+      category: "forbidden",
+      status: 403,
+      code: "forbidden",
+      message: "explicit only",
+    });
   routes.proposeCommand = () =>
-    fail({ category: "forbidden", status: 403, message: "explicit only" });
+    fail({
+      category: "forbidden",
+      status: 403,
+      code: "forbidden",
+      message: "explicit only",
+    });
   routes.putOperator = () => ok(null);
   mount();
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
@@ -1940,7 +1959,7 @@ it("approving a backfill start whose receipt failed reports the failure", async 
   );
   expect(
     await screen.findByText(
-      "Approved, but the start failed: capture timed out",
+      /approved, but the start failed: capture timed out/,
     ),
   ).toBeInTheDocument();
   expect(screen.queryByText("Approved and run.")).toBeNull();
@@ -1965,7 +1984,7 @@ it("Approvals lists pending commands; only another operator's can be approved", 
   expect(await screen.findByText("Start backfill notes")).toBeInTheDocument();
   expect(screen.getByText("Set staff role")).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: /^Approve Make .* moderator$/ }),
+    screen.getByRole("button", { name: /^Approve Set role moderator: / }),
   ).toHaveAttribute("aria-disabled", "true");
   fireEvent.click(
     screen.getByRole("button", { name: "Approve Start backfill notes" }),
@@ -1982,6 +2001,7 @@ it("a pending channel rename is approved from the CLI, not the app", async () =>
     kind: "channel_rename",
     intent: {
       community_host: "c.example",
+      channel_id: "chan-1",
       expected_name: "old",
       new_name: "new",
     },
@@ -1991,7 +2011,7 @@ it("a pending channel rename is approved from the CLI, not the app", async () =>
   routes.listCommands = () => ok({ signers: 2, commands: [rename] });
   mount();
   fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
-  const summary = 'Rename "old" to "new" on c.example';
+  const summary = 'Rename channel chan-1 from "old" to "new" on c.example';
   expect(await screen.findByText(summary)).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: `Approve ${summary}` }),
@@ -2014,7 +2034,7 @@ it("operator changes without a request id start fresh each time", async () => {
     target: { value: member },
   });
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
-  await screen.findByText("Operator change refused");
+  await screen.findByText(/Operator change refused/);
   fireEvent.change(screen.getByLabelText("Public key"), {
     target: { value: signer },
   });
@@ -2065,7 +2085,7 @@ it("an operator result finished while closed is delivered once on next mount", a
   await late.release(fail({ message: "Finished while closed" }));
   reopen();
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
-  expect(await screen.findByText("Finished while closed")).toBeVisible();
+  expect(await screen.findByText(/Finished while closed/)).toBeVisible();
   reopen();
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
   await screen.findByText("No staff configured.");
@@ -2090,7 +2110,7 @@ it("only the original context claims a finished operator attempt", async () => {
   expect(screen.queryByText("Original context only")).toBeNull();
   await select({ signer });
   fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
-  expect(await screen.findByText("Original context only")).toBeVisible();
+  expect(await screen.findByText(/Original context only/)).toBeVisible();
 });
 
 it("strict-mode and concurrent consumers claim each attempt once", async () => {
@@ -4445,7 +4465,9 @@ it("approval people show names when profiles exist and short keys when they don'
   fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
   await screen.findByRole("button", { name: "Preview Alice identity" });
   expect(
-    screen.getByText(`Make Alice (${formatPublicKey(member)}) moderator`),
+    screen.getByText(
+      `Set role moderator: "Alice" (${abbreviatedPublicKey(member)})`,
+    ),
   ).toBeInTheDocument();
   // No profile: the short key stands in, and no raw key is echoed.
   const ownerLabel = formatPublicKey(owner) as string;
@@ -4531,7 +4553,12 @@ it("an owner-fallback operator's Staff changes wait for the roster read", async 
   routes.probe = () =>
     probe({ role: "operator", source: "owner_fallback", canStaff: true });
   routes.listCommands = () =>
-    fail({ category: "forbidden", status: 403, message: "explicit only" });
+    fail({
+      category: "forbidden",
+      status: 403,
+      code: "forbidden",
+      message: "explicit only",
+    });
   const roster = held();
   let reads = 0;
   // The Staff view's own roster read answers at once; the write-path check's waits.
@@ -4590,4 +4617,299 @@ it("Backfill Start waits for the command list, then takes the direct route it im
   );
   await waitFor(() => expect(sent("controlBackfill")).toHaveLength(1));
   expect(sent("proposeCommand")).toHaveLength(0);
+});
+
+describe("operator commands", () => {
+  const other = "c".repeat(64);
+  const theirs = (patch: Record<string, unknown> = {}) =>
+    pendingCommand({
+      id: "3c7e1e2f-0b22-4d8f-8b54-2a6c9f3e4d2b",
+      kind: "backfill_start",
+      intent: { id: "notes" },
+      proposed_by: other,
+      ...patch,
+    });
+  const approvals = async (commands: unknown[]) => {
+    routes.probe = () => probe({ role: "operator", canStaff: true });
+    routes.listCommands = () => ok({ signers: 2, commands });
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  };
+  const staffWithCommands = async (commands: () => StaffOutcome<unknown>) => {
+    routes.probe = () => probe({ role: "operator", canStaff: true });
+    routes.listOperators = () =>
+      ok([{ pubkey: other, effectiveRole: "moderator", sources: ["db"] }]);
+    routes.listCommands = commands;
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  };
+  const add = async () => {
+    fireEvent.change(await screen.findByLabelText("Public key"), {
+      target: { value: member },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  };
+
+  it("Cancel sends a cancel for that command and reloads the list", async () => {
+    const command = theirs();
+    routes.cancelCommand = () => ok({ ...command, status: "cancelled" });
+    await approvals([command]);
+    const reads = sent("listCommands").length;
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Cancel Start backfill notes",
+      }),
+    );
+    await screen.findByText("Cancelled.");
+    expect(sent("cancelCommand")).toEqual([
+      { route: "cancelCommand", id: command.id },
+    ]);
+    expect(sent("approveCommand")).toHaveLength(0);
+    await waitFor(() =>
+      expect(sent("listCommands").length).toBeGreaterThan(reads),
+    );
+  });
+
+  it("a refused approval shows the relay's reason for that command", async () => {
+    const command = theirs();
+    routes.approveCommand = () =>
+      fail({ code: "conflict", status: 409, message: "already decided" });
+    await approvals([command]);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Approve Start backfill notes",
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("already decided");
+    expect(alert).toHaveTextContent(command.id);
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  });
+
+  it("an unconfirmed decision stays named after its row is gone and blocks new decisions", async () => {
+    const first = theirs();
+    const second = theirs({ id: "4d2b2a6c-9f3e-4d8f-8b54-3c7e1e2f0b22" });
+    routes.approveCommand = () =>
+      fail({ category: "ambiguous", status: 502, message: "" });
+    await approvals([first, second]);
+    const [approve] = await screen.findAllByRole("button", {
+      name: "Approve Start backfill notes",
+    });
+    routes.listCommands = () => ok({ signers: 2, commands: [second] });
+    fireEvent.click(approve as HTMLElement);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`Approve Start backfill notes`);
+    expect(alert).toHaveTextContent(first.id);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: "Approve Start backfill notes" }),
+      ).toHaveLength(1),
+    );
+    // A fresh decision would replace the held one, so none can start.
+    expect(
+      screen.getByRole("button", { name: "Approve Start backfill notes" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Cancel Start backfill notes" }),
+    ).toBeDisabled();
+    routes.approveCommand = () => ok({ ...first, status: "executed" });
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await screen.findByText("Approved and run.");
+    expect(sent("approveCommand")).toEqual([
+      { route: "approveCommand", id: first.id },
+      { route: "approveCommand", id: first.id },
+    ]);
+  });
+
+  it("Remove under the command API proposes the removal", async () => {
+    routes.proposeCommand = () =>
+      ok(
+        pendingCommand({ kind: "operator_remove", intent: { pubkey: other } }),
+      );
+    await staffWithCommands(() => ok({ signers: 2, commands: [] }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+    expect(sent("deleteOperator")).toHaveLength(0);
+    const [proposed] = sent("proposeCommand") as Extract<
+      StaffRequest,
+      { route: "proposeCommand" }
+    >[];
+    expect(proposed?.command).toEqual({
+      kind: "operator_remove",
+      intent: { pubkey: other },
+    });
+  });
+
+  it("each proposal gets its own command id", async () => {
+    routes.proposeCommand = () => ok(pendingCommand({ status: "executed" }));
+    await staffWithCommands(() => ok({ signers: 1, commands: [] }));
+    await add();
+    await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Public key")).toBeEnabled(),
+    );
+    await add();
+    await waitFor(() => expect(sent("proposeCommand")).toHaveLength(2));
+    const [a, b] = sent("proposeCommand") as Extract<
+      StaffRequest,
+      { route: "proposeCommand" }
+    >[];
+    expect(a?.requestId).not.toBe(b?.requestId);
+  });
+
+  it("Discard clears an unconfirmed change's error", async () => {
+    routes.proposeCommand = () =>
+      fail({ category: "ambiguous", status: 502, message: "" });
+    await staffWithCommands(() => ok({ signers: 2, commands: [] }));
+    await add();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByLabelText("Public key")).toBeEnabled();
+  });
+
+  it("Staff keeps Proposed through a failed read, and Refresh clears it once the command is gone", async () => {
+    routes.proposeCommand = () => ok(pendingCommand());
+    await staffWithCommands(() => ok({ signers: 2, commands: [] }));
+    routes.listCommands = () =>
+      fail({ category: "rejected", status: 409, message: "down" });
+    await add();
+    await screen.findByText(/runs once a second operator approves/);
+    await waitFor(() =>
+      expect(
+        sent("listCommands").length + sent("listOperators").length,
+      ).toBeGreaterThan(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await act(async () => {});
+    expect(
+      screen.getByText(/runs once a second operator approves/),
+    ).toBeInTheDocument();
+    const rosterReads = sent("listOperators").length;
+    routes.listCommands = () => ok({ signers: 2, commands: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/runs once a second operator approves/),
+      ).toBeNull(),
+    );
+    expect(sent("listOperators").length).toBeGreaterThan(rosterReads);
+  });
+
+  it("an owner-fallback operator refused by an uncoded gateway 403 keeps the command path", async () => {
+    routes.probe = () =>
+      probe({ role: "operator", source: "owner_fallback", canStaff: true });
+    routes.listOperators = () =>
+      ok([
+        {
+          pubkey: signer,
+          effectiveRole: "operator",
+          sources: ["owner_fallback"],
+        },
+      ]);
+    routes.listCommands = () =>
+      fail({ category: "forbidden", status: 403, message: "" });
+    routes.proposeCommand = () => ok(pendingCommand());
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    await add();
+    await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+    expect(sent("putOperator")).toHaveLength(0);
+  });
+
+  it("a proposal refused for its route re-reads the command list", async () => {
+    routes.proposeCommand = () =>
+      fail({
+        category: "forbidden",
+        status: 403,
+        code: "forbidden",
+        message: "",
+      });
+    await staffWithCommands(() => ok({ signers: 2, commands: [] }));
+    const reads = sent("listCommands").length;
+    await add();
+    await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(sent("listCommands").length).toBeGreaterThan(reads),
+    );
+  });
+
+  describe("backfill starts", () => {
+    const row = () =>
+      ok({
+        backfills: [
+          backfillRow({ id: "a", state: "pending", startedAt: null }),
+        ],
+      });
+    const propose = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+      fireEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "Start",
+        }),
+      );
+    };
+    const started = (patch: Record<string, unknown> = {}) =>
+      pendingCommand({ kind: "backfill_start", intent: { id: "a" }, ...patch });
+
+    it("a pending start says it awaits approval, not done, and Start stays blocked until a fresh list drops it", async () => {
+      routes.listBackfills = row;
+      routes.listCommands = () => ok({ signers: 2, commands: [] });
+      routes.proposeCommand = () => ok(started());
+      await openBackfills();
+      const refresh = held();
+      routes.listCommands = refresh.route;
+      await propose();
+      await screen.findByText(/runs once a second operator approves/);
+      expect(screen.queryByText(/done/)).toBeNull();
+      // The earlier empty list is still on screen; it proves nothing.
+      const start = screen.getByRole("button", { name: "Start a" });
+      expect(start).toBeDisabled();
+      await refresh.release(ok({ signers: 2, commands: [started()] }));
+      expect(start).toBeDisabled();
+      routes.listCommands = () => ok({ signers: 2, commands: [] });
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(start).toBeEnabled());
+      expect(
+        screen.queryByText(/runs once a second operator approves/),
+      ).toBeNull();
+    });
+
+    it("another operator's pending start blocks Start for that backfill", async () => {
+      routes.listBackfills = row;
+      routes.listCommands = () =>
+        ok({ signers: 2, commands: [started({ proposed_by: other })] });
+      await openBackfills();
+      await waitFor(() =>
+        expect(sent("listCommands").length).toBeGreaterThan(0),
+      );
+      await act(async () => {});
+      expect(screen.getByRole("button", { name: "Start a" })).toBeDisabled();
+    });
+
+    it("a held start offers Send again, which keeps focus while it resends", async () => {
+      routes.listBackfills = row;
+      routes.listCommands = () => ok({ signers: 2, commands: [] });
+      routes.proposeCommand = () =>
+        fail({ category: "ambiguous", status: 502, message: "" });
+      await openBackfills();
+      await propose();
+      const again = await screen.findByRole("button", { name: "Send again" });
+      expect(screen.getByRole("button", { name: "Discard" })).toBeEnabled();
+      const resend = held();
+      routes.proposeCommand = resend.route;
+      again.focus();
+      fireEvent.click(again);
+      await waitFor(() => expect(sent("proposeCommand")).toHaveLength(2));
+      expect(screen.getByRole("button", { name: "Send again" })).toBe(again);
+      expect(document.activeElement).toBe(again);
+      expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
+      await resend.release(ok(started({ status: "executed" })));
+      await screen.findByText(/Start a: done/);
+    });
+  });
 });

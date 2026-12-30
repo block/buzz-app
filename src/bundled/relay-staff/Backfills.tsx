@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -11,12 +11,19 @@ import type {
   BackfillDto,
   BackfillState,
   CommandDto,
-  StaffOutcome,
   StaffRequest,
 } from "../../features/relay-staff/contract";
 import { startReceipt } from "../../features/relay-staff/contract";
-import { AWAITING, proposal, useCommands, type Proposal } from "./Approvals";
-import { describe, useRead, useSession, useWrite } from "./session";
+import {
+  AWAITING,
+  pendingAnswer,
+  proposal,
+  useCommands,
+  useProposed,
+  type Proposal,
+} from "./Approvals";
+import { LastWrite } from "./recovery";
+import { useRead, useSession, useWrite } from "./session";
 import { absoluteTime, Loaded, time } from "./ui";
 
 type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
@@ -114,8 +121,32 @@ export function Backfills() {
   /** Start goes through the command API, which may hold it for approval. */
   const start = useWrite<Proposal>("backfillStart", (outcome) => {
     reload();
-    if (outcome.ok && outcome.value.status === "pending") commands.reload();
+    if (outcome.ok) commands.reload();
+    else commands.recheck(outcome.failure);
   });
+  const proposed = useProposed(commands.list, pendingAnswer(start.held));
+  // Once the proposal is over, its result is on the backfill's row.
+  const [shownProposal, setShownProposal] = useState(proposed);
+  useEffect(() => {
+    if (proposed === shownProposal) return;
+    if (shownProposal) reload();
+    setShownProposal(proposed);
+  }, [proposed, shownProposal, reload]);
+  /** Backfills with a start awaiting approval, whoever proposed it. */
+  const awaiting = new Set(
+    commands.list.state === "ok"
+      ? commands.list.value.commands.flatMap((command) =>
+          command.kind === "backfill_start"
+            ? [command.intent.id as string]
+            : [],
+        )
+      : [],
+  );
+  if (proposed) awaiting.add(startOf(start.held?.sent ?? null) ?? "");
+  const refresh = () => {
+    reload();
+    commands.reload();
+  };
   const [starting, setStarting] = useState<string | null>(null);
   const locked =
     write.busy || write.frozen !== null || start.busy || start.frozen !== null;
@@ -144,11 +175,49 @@ export function Backfills() {
     <div className="flex flex-col gap-4">
       {/* One stable place above the list, so a reload never remounts it and
           focus stays on Send again. */}
-      <LastControl write={write} />
-      <LastStart write={start} />
+      <LastWrite
+        write={write}
+        what={(sent) => `${LABELS[sent.action]} ${sent.id}`}
+        success={(value, sent, recovery) => (
+          <ControlResult
+            what={`${LABELS[sent.action]} ${sent.id}`}
+            result={value as BackfillControlDto}
+          >
+            {recovery}
+          </ControlResult>
+        )}
+      />
+      <LastWrite
+        write={start}
+        what={(sent) => `Start ${startOf(sent)}`}
+        success={(value, sent, recovery) => {
+          const command = value as CommandDto;
+          const what = `Start ${startOf(sent)}`;
+          const receipt = startReceipt(command);
+          if (receipt)
+            return (
+              <ControlResult what={what} result={receipt}>
+                {recovery}
+              </ControlResult>
+            );
+          // A proposal no longer pending shows its result on the row.
+          if (command.status === "pending" && proposed !== command.id)
+            return null;
+          return (
+            <p className="text-body-sm" role="status">
+              {what}:{" "}
+              {command.status === "pending"
+                ? AWAITING
+                : command.status === "executed"
+                  ? "done."
+                  : "cancelled."}
+            </p>
+          );
+        }}
+      />
       <Loaded
         read={list}
-        onRetry={reload}
+        onRetry={refresh}
         unsupportedText="This relay doesn't support backfills yet."
       >
         {({ backfills }) => (
@@ -158,7 +227,7 @@ export function Backfills() {
                 Progress counts only committed work. A backfill has no known
                 total.
               </p>
-              <Button size="sm" variant="ghost" onClick={reload}>
+              <Button size="sm" variant="ghost" onClick={refresh}>
                 Refresh
               </Button>
             </div>
@@ -192,7 +261,8 @@ export function Backfills() {
                           disabled={
                             (locked && !loading) ||
                             missing ||
-                            (action === "start" && commands.resolving)
+                            (action === "start" &&
+                              (commands.resolving || awaiting.has(backfill.id)))
                           }
                           focusableWhenDisabled={missing || undefined}
                           loading={loading}
@@ -220,7 +290,7 @@ export function Backfills() {
                     <Button onClick={() => setStarting(null)}>Cancel</Button>
                     <Button
                       variant="primary"
-                      disabled={commands.resolving}
+                      disabled={commands.resolving || awaiting.has(starting)}
                       onClick={() => {
                         const id = starting;
                         setStarting(null);
@@ -252,114 +322,8 @@ const actions = (backfill: BackfillDto) =>
     (action) => action !== "validate" || backfill.startedAt !== null,
   );
 
-/**
- * The last action's result, for the backfill it names. One the relay did not
- * confirm, or a validation still running, stays held: Send again repeats its
- * request ID, Discard gives it up. While Send again is in flight the last
- * result stays shown, so focus and context stay where they were.
- */
-function LastControl({
-  write,
-}: {
-  write: ReturnType<typeof useWrite<Control>>;
-}) {
-  const { held, busy, frozen } = write;
-  const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Control }>(null);
-  // Remember the last settled answer once it is on screen, so a resend can
-  // keep showing it while it is in flight.
-  useEffect(() => {
-    if (!busy && held?.outcome && held.sent)
-      last.current = { outcome: held.outcome, sent: held.sent };
-  }, [busy, held]);
-  const resending = busy && last.current?.sent.requestId === frozen?.requestId;
-  const shown = busy ? (resending ? last.current : null) : held;
-  const outcome = shown?.outcome;
-  const sent = shown?.sent;
-  if (!outcome || !sent) return null;
-  const what = `${LABELS[sent.action]} ${sent.id}`;
-  const recovery = frozen && (
-    <>
-      <Button size="sm" loading={busy} onClick={() => write.run()}>
-        Send again
-      </Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={write.discard}>
-        Discard
-      </Button>
-    </>
-  );
-  if (outcome.ok)
-    return (
-      <ControlResult what={what} result={outcome.value as BackfillControlDto}>
-        {recovery}
-      </ControlResult>
-    );
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p
-        className="flex items-center gap-1.5 text-body-sm text-danger"
-        role="alert"
-      >
-        <WarningCircleIcon /> {what}: {describe(outcome.failure)}
-      </p>
-      {recovery}
-    </div>
-  );
-}
-
 const startOf = (write: Proposal | null) =>
   write?.command.kind === "backfill_start" ? write.command.intent.id : null;
-
-/**
- * The last proposed start: awaiting a second operator, run now, or failed.
- * An unconfirmed one keeps its command ID for Send again.
- */
-function LastStart({
-  write,
-}: {
-  write: ReturnType<typeof useWrite<Proposal>>;
-}) {
-  const { held, busy, frozen } = write;
-  const outcome = busy ? null : held?.outcome;
-  const sent = held?.sent;
-  if (!outcome || !sent) return null;
-  const what = `Start ${startOf(sent)}`;
-  if (outcome.ok) {
-    const command = outcome.value as CommandDto;
-    const { status } = command;
-    const receipt = startReceipt(command);
-    if (receipt) return <ControlResult what={what} result={receipt} />;
-    return (
-      <p className="text-body-sm" role="status">
-        {what}:{" "}
-        {status === "pending"
-          ? AWAITING
-          : status === "executed"
-            ? "done."
-            : "cancelled."}
-      </p>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p
-        className="flex items-center gap-1.5 text-body-sm text-danger"
-        role="alert"
-      >
-        <WarningCircleIcon /> {what}: {describe(outcome.failure)}
-      </p>
-      {frozen && (
-        <>
-          <Button size="sm" onClick={() => write.run()}>
-            Send again
-          </Button>
-          <Button size="sm" variant="ghost" onClick={write.discard}>
-            Discard
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
 
 /** A source position as the definition records it. */
 const position = (value: unknown) =>

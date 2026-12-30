@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -11,8 +11,15 @@ import type {
   StaffRole,
   StaffRoleSource,
 } from "../../features/relay-staff/contract";
-import { AWAITING, proposal, useCommands } from "./Approvals";
-import { describe, useRead, useSession, useWrite } from "./session";
+import {
+  AWAITING,
+  pendingAnswer,
+  proposal,
+  useCommands,
+  useProposed,
+} from "./Approvals";
+import { LastWrite } from "./recovery";
+import { useRead, useSession, useWrite } from "./session";
 import { NamesSource, Person, PeopleScope, usePeople } from "./people";
 import { containsSecretKey, Loaded, SECRET_KEY_WARNING } from "./ui";
 
@@ -54,45 +61,48 @@ export function Operators() {
   const [list, reload] = useRead({ route: "listOperators" }, [context]);
   const [input, setInput] = useState("");
   const [role, setRole] = useState<StaffRole>("moderator");
+  /** Form validation only; a write's failure comes from the held write. */
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const commands = useCommands();
   /**
    * A change to your own entry re-checks your role. Under dual control the
    * relay holds the change for a second operator instead of applying it.
    */
   const write = useWrite<OperatorWrite>("operators", (outcome, change) => {
-    if (!outcome.ok) return setError(describe(outcome.failure));
-    setError("");
+    if (!outcome.ok) {
+      if (change.route === "proposeCommand") {
+        commands.recheck(outcome.failure);
+        reload();
+      }
+      return;
+    }
     const adds =
       change.route === "putOperator" ||
       (change.route === "proposeCommand" &&
         change.command.kind === "operator_upsert");
     if (adds) setInput("");
-    if (
-      change.route === "proposeCommand" &&
-      "status" in outcome.value &&
-      outcome.value.status === "pending"
-    ) {
-      setNotice(AWAITING);
-      return commands.reload();
-    }
-    reload();
+    if (pendingAnswer({ outcome }) === null) reload();
+    else commands.reload();
     if (target(change) === context.signer) staff.reprobe(context);
   });
+  const proposed = useProposed(commands.list, pendingAnswer(write.held));
+  // Once the proposal is over, its result is on the roster.
+  const [shownProposal, setShownProposal] = useState(proposed);
+  useEffect(() => {
+    if (proposed === shownProposal) return;
+    if (shownProposal) reload();
+    setShownProposal(proposed);
+  }, [proposed, shownProposal, reload]);
   const working = write.busy && write.frozen ? target(write.frozen) : null;
   /**
    * Every operator change shares one write, so all controls wait for it, and
    * for an unconfirmed one to be sent again or discarded.
    */
   const busy = write.busy || write.frozen !== null || commands.resolving;
-  // An unconfirmed change's failure comes from the held write, not this
-  // view, so its recovery survives leaving Staff and coming back.
-  const { held } = write;
-  const shownError =
-    write.frozen && held?.outcome && !held.outcome.ok
-      ? describe(held.outcome.failure)
-      : error;
+  const refresh = () => {
+    reload();
+    commands.reload();
+  };
   const [removing, setRemoving] = useState<OperatorDto | null>(null);
   const pubkey = typedPublicKey(input);
   const secret = containsSecretKey(input);
@@ -101,7 +111,6 @@ export function Operators() {
 
   const after = (change: Change) => {
     setError("");
-    setNotice("");
     write.run(
       !commands.viaCommands
         ? change
@@ -126,162 +135,166 @@ export function Operators() {
   };
 
   return (
-    <Loaded read={list} onRetry={reload}>
-      {(operators) => (
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
-            <p className="text-caption font-medium text-secondary">Add staff</p>
-            <div className="flex items-end gap-2">
-              <Field
-                label="Public key"
-                error={secret ? SECRET_KEY_WARNING : undefined}
-              >
-                <Input
-                  placeholder="npub or 64-hex public key"
-                  value={input}
-                  disabled={busy}
-                  onChange={(event) => setInput(event.target.value)}
-                />
-              </Field>
-              <Select
-                label="Role"
-                variant="compact"
-                value={role}
-                groups={ROLES}
-                disabled={busy}
-                onValueChange={(value) => setRole(value as StaffRole)}
-              />
-              <Button
-                size="sm"
-                loading={working !== null && working === pubkey}
-                disabled={!pubkey || busy}
-                onClick={() => add(operators)}
-              >
-                Add
+    <div className="flex flex-col gap-4">
+      <LastWrite
+        write={write}
+        what={(sent) =>
+          `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${target(sent)}`
+        }
+      />
+      {proposed && (
+        <p className="text-body-sm" role="status">
+          {AWAITING}
+        </p>
+      )}
+      {error && (
+        <p className="text-body-sm text-danger" role="alert">
+          {error}
+        </p>
+      )}
+      <Loaded read={list} onRetry={refresh}>
+        {(operators) => (
+          <div className="flex flex-col gap-4">
+            <div className="flex justify-end">
+              <Button size="sm" variant="ghost" onClick={refresh}>
+                Refresh
               </Button>
             </div>
-          </div>
-          {notice && (
-            <p className="text-body-sm" role="status">
-              {notice}
-            </p>
-          )}
-          {shownError && (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-body-sm text-danger" role="alert">
-                {shownError}
+            <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
+              <p className="text-caption font-medium text-secondary">
+                Add staff
               </p>
-              {/* An unconfirmed change keeps its command ID for the resend. */}
-              {write.frozen && (
-                <>
-                  <Button size="sm" onClick={() => write.run()}>
-                    Send again
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={write.discard}>
-                    Discard
-                  </Button>
-                </>
-              )}
+              <div className="flex items-end gap-2">
+                <Field
+                  label="Public key"
+                  error={secret ? SECRET_KEY_WARNING : undefined}
+                >
+                  <Input
+                    placeholder="npub or 64-hex public key"
+                    value={input}
+                    disabled={busy}
+                    onChange={(event) => setInput(event.target.value)}
+                  />
+                </Field>
+                <Select
+                  label="Role"
+                  variant="compact"
+                  value={role}
+                  groups={ROLES}
+                  disabled={busy}
+                  onValueChange={(value) => setRole(value as StaffRole)}
+                />
+                <Button
+                  size="sm"
+                  loading={working !== null && working === pubkey}
+                  disabled={!pubkey || busy}
+                  onClick={() => add(operators)}
+                >
+                  Add
+                </Button>
+              </div>
             </div>
-          )}
-          {operators.length === 0 ? (
-            <p className="text-body-sm text-secondary">No staff configured.</p>
-          ) : (
-            <PeopleScope people={names}>
-              <NamesSource />
-              <ul className="flex flex-col gap-1">
-                {operators.map((operator) => {
-                  const fixed = configBacked(operator);
-                  const name = names.text(operator.pubkey);
-                  return (
-                    <li
-                      key={operator.pubkey}
-                      className="flex items-center gap-2 rounded-md border px-3 py-2 text-body-sm"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <Person
-                          pubkey={operator.pubkey}
-                          detail={
-                            operator.pubkey === context.signer
-                              ? "you"
+            {operators.length === 0 ? (
+              <p className="text-body-sm text-secondary">
+                No staff configured.
+              </p>
+            ) : (
+              <PeopleScope people={names}>
+                <NamesSource />
+                <ul className="flex flex-col gap-1">
+                  {operators.map((operator) => {
+                    const fixed = configBacked(operator);
+                    const name = names.text(operator.pubkey);
+                    return (
+                      <li
+                        key={operator.pubkey}
+                        className="flex items-center gap-2 rounded-md border px-3 py-2 text-body-sm"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <Person
+                            pubkey={operator.pubkey}
+                            detail={
+                              operator.pubkey === context.signer
+                                ? "you"
+                                : undefined
+                            }
+                          />
+                        </span>
+                        <span className="text-caption text-secondary">
+                          {operator.sources
+                            .map((source) => SOURCES[source])
+                            .join(", ")}
+                        </span>
+                        {fixed ? (
+                          <span className="text-caption">
+                            {operator.effectiveRole}
+                          </span>
+                        ) : (
+                          <Select
+                            label={`Role for ${name}`}
+                            variant="compact"
+                            value={operator.effectiveRole}
+                            groups={ROLES}
+                            disabled={busy}
+                            onValueChange={(value) =>
+                              value !== operator.effectiveRole &&
+                              after({
+                                route: "putOperator",
+                                pubkey: operator.pubkey,
+                                role: value as StaffRole,
+                              })
+                            }
+                          />
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={fixed || busy}
+                          title={
+                            fixed
+                              ? "Set in relay configuration; cannot be removed here"
                               : undefined
                           }
-                        />
-                      </span>
-                      <span className="text-caption text-secondary">
-                        {operator.sources
-                          .map((source) => SOURCES[source])
-                          .join(", ")}
-                      </span>
-                      {fixed ? (
-                        <span className="text-caption">
-                          {operator.effectiveRole}
-                        </span>
-                      ) : (
-                        <Select
-                          label={`Role for ${name}`}
-                          variant="compact"
-                          value={operator.effectiveRole}
-                          groups={ROLES}
-                          disabled={busy}
-                          onValueChange={(value) =>
-                            value !== operator.effectiveRole &&
-                            after({
-                              route: "putOperator",
-                              pubkey: operator.pubkey,
-                              role: value as StaffRole,
-                            })
-                          }
-                        />
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={fixed || busy}
-                        title={
-                          fixed
-                            ? "Set in relay configuration; cannot be removed here"
-                            : undefined
-                        }
-                        onClick={() => setRemoving(operator)}
-                      >
-                        Remove
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </PeopleScope>
-          )}
-          {removing && (
-            <AlertDialog
-              title="Remove staff?"
-              description={
-                removing.pubkey === context.signer
-                  ? "You are removing your own staff access. You may not be able to undo this."
-                  : `${names.text(removing.pubkey)} (${removing.effectiveRole}) loses relay staff access.`
-              }
-              onClose={() => setRemoving(null)}
-              actions={
-                <>
-                  <Button onClick={() => setRemoving(null)}>Cancel</Button>
-                  <Button
-                    variant="destructive"
-                    disabled={commands.resolving}
-                    onClick={() => {
-                      const target = removing.pubkey;
-                      setRemoving(null);
-                      after({ route: "deleteOperator", pubkey: target });
-                    }}
-                  >
-                    Remove
-                  </Button>
-                </>
-              }
-            />
-          )}
-        </div>
-      )}
-    </Loaded>
+                          onClick={() => setRemoving(operator)}
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </PeopleScope>
+            )}
+            {removing && (
+              <AlertDialog
+                title="Remove staff?"
+                description={
+                  removing.pubkey === context.signer
+                    ? "You are removing your own staff access. You may not be able to undo this."
+                    : `${names.text(removing.pubkey)} (${removing.effectiveRole}) loses relay staff access.`
+                }
+                onClose={() => setRemoving(null)}
+                actions={
+                  <>
+                    <Button onClick={() => setRemoving(null)}>Cancel</Button>
+                    <Button
+                      variant="destructive"
+                      disabled={commands.resolving}
+                      onClick={() => {
+                        const target = removing.pubkey;
+                        setRemoving(null);
+                        after({ route: "deleteOperator", pubkey: target });
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </>
+                }
+              />
+            )}
+          </div>
+        )}
+      </Loaded>
+    </div>
   );
 }

@@ -377,3 +377,26 @@ test("parseActivityRow and activityRowWire preserve read_through.id when present
     root,
   );
 });
+
+test("parseActivityPage parses unread_mentions.after when valid and omits it when absent or malformed", () => {
+  const withAfter = parseActivityPage({
+    rows: [],
+    unread_mentions: { ids: [root], after: 1796742800 },
+  });
+  expect(withAfter.unreadMentions).toEqual([root]);
+  expect(withAfter.unreadMentionsAfter).toBe(1796742800);
+
+  const withoutAfter = parseActivityPage({
+    rows: [],
+    unread_mentions: { ids: [root] },
+  });
+  expect(withoutAfter.unreadMentions).toEqual([root]);
+  expect("unreadMentionsAfter" in withoutAfter).toBe(false);
+
+  const badAfter = parseActivityPage({
+    rows: [],
+    unread_mentions: { ids: [root], after: -1 },
+  });
+  expect(badAfter.unreadMentions).toEqual([root]);
+  expect(badAfter.unreadMentionsAfter).toBeUndefined();
+});

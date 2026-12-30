@@ -23,7 +23,12 @@ import {
   ServerPool,
   SHARED_POOL,
 } from "./agent-sessions";
-import { AcpProcess, REQUEST_TIMEOUT_MS, TOOL_SERVER } from "./process";
+import {
+  AcpProcess,
+  authMethodsOf,
+  REQUEST_TIMEOUT_MS,
+  TOOL_SERVER,
+} from "./process";
 import { AcpSession } from "./session";
 import { readTranscript } from "./transcript";
 import type { AcpHooks, Mark, Pinned, ToolServer } from "./types";
@@ -3616,5 +3621,28 @@ describe("a turn a final send ends", () => {
     });
     await session.idle();
     expect(process.cancelled).toHaveLength(1);
+  });
+});
+
+describe("authMethodsOf", () => {
+  it("keeps only well-formed sign-in methods, each id once", () => {
+    expect(authMethodsOf({ id: "a", name: "A" })).toEqual([]);
+    expect(
+      authMethodsOf([
+        null,
+        "oauth",
+        { id: "", name: "Empty" },
+        { id: "no-name" },
+        { id: 7, name: "Number" },
+        { id: "oauth", name: "Google", description: 3 },
+        { id: "oauth", name: "Again" },
+        { id: "key", name: "Key", description: "Paste it", type: "env_var" },
+        { id: "odd", name: "Odd", type: 1 },
+      ]),
+    ).toEqual([
+      { id: "oauth", name: "Google" },
+      { id: "key", name: "Key", description: "Paste it", type: "env_var" },
+      { id: "odd", name: "Odd", type: "unknown" },
+    ]);
   });
 });

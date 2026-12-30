@@ -225,6 +225,7 @@ it("drops a saved session's title once the owner can't read its channel", async 
   await visit();
   render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
   await screen.findByText("Session a");
+  await vi.waitFor(() => expect(listed.size).toBeGreaterThan(0));
   readable = false;
   act(() => {
     for (const listener of listed) listener();

@@ -114,6 +114,9 @@ export type ActivityPage = Readonly<{
   /** Every mention unread now, by id. Null when nothing changed; undefined
    * when the relay sent none this client can read. */
   unreadMentions?: readonly string[] | null | undefined;
+  /** Relay arrival cutoff (Unix seconds) for `unreadMentions`, when supplied:
+   * mentions arriving after this second and absent from `unreadMentions` are read. */
+  unreadMentionsAfter?: number | undefined;
 }>;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -145,7 +148,7 @@ type Preview = NonNullable<ActivityRow["preview"]>;
 /** A row's preview: null when it has none, undefined when malformed. */
 function parsePreview(raw: unknown): Preview | null | undefined {
   if (raw === null) return null;
-  if (!record(raw) || !whole(raw.created_at)) return;
+  if (!record(raw) || !whole(raw.created_at) || raw.created_at > MAX_AT) return;
   if (!matches(raw.id, HEX) || !matches(raw.pubkey, HEX)) return;
   return Object.freeze({
     id: raw.id,
@@ -329,7 +332,15 @@ function parseUnreadMentions(raw: unknown): ActivityPage["unreadMentions"] {
   if (raw === null) return null;
   const ids = record(raw) ? raw.ids : undefined;
   if (!Array.isArray(ids) || ids.length > ACTIVITY_PAGE_LIMIT) return;
-  return ids.every((id) => matches(id, HEX)) ? freezeArray(ids) : undefined;
+  return ids.every((id) => matches(id, HEX))
+    ? freezeArray([...new Set(ids)])
+    : undefined;
+}
+
+/** `unread_mentions.after`: whole Unix seconds within `MAX_AT`, when valid. */
+function parseUnreadMentionsAfter(raw: unknown): number | undefined {
+  if (!record(raw) || !whole(raw.after) || raw.after > MAX_AT) return;
+  return raw.after;
 }
 
 /** A relay page, or a saved list read back as one with `maxRows` its cap. */
@@ -339,6 +350,10 @@ export function parseActivityPage(
 ): ActivityPage {
   if (!record(raw) || !Array.isArray(raw.rows)) throw malformed();
   if (raw.rows.length > maxRows) throw malformed();
+  const unreadMentions = parseUnreadMentions(raw.unread_mentions);
+  const unreadMentionsAfter = unreadMentions
+    ? parseUnreadMentionsAfter(raw.unread_mentions)
+    : undefined;
   return Object.freeze({
     rows: parseRows(raw.rows, "fail"),
     totals: parseTotals(raw.totals),
@@ -346,7 +361,8 @@ export function parseActivityPage(
     next: token(raw.next, CURSOR),
     marker: token(raw.marker, MARKER),
     reset: flag(raw.reset),
-    unreadMentions: parseUnreadMentions(raw.unread_mentions),
+    unreadMentions,
+    ...(unreadMentionsAfter !== undefined ? { unreadMentionsAfter } : {}),
   });
 }
 

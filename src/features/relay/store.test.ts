@@ -4,7 +4,8 @@ import { cachedRoster, writableRoster } from "./testing";
 import { assert, afterEach, describe, expect, it, vi } from "vitest";
 import { huddleDescription } from "../huddle/lifecycle";
 import { ReadError } from "./errors";
-import { listByteSize } from "./budget";
+import { listByteSize, PROFILE_CACHE_BASE } from "./budget";
+import { profileTarget } from "../profiles/target";
 import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
@@ -618,6 +619,72 @@ describe("channel store", () => {
       expect(queries.window("c").rows.map((row) => row.id)).not.toContain(
         late.id,
       );
+    });
+    it("requests profiles for links added by aux edits, older live edits, and caps link-heavy windows", async () => {
+      const auxLinked = id(0x2001);
+      const liveLinked = id(0x2002);
+      const { take, page, scripted, live } = await opened();
+      const requestedProfiles = () =>
+        scripted.pending
+          .flatMap((read) => read.filters)
+          .filter((filter) => filter.kinds?.includes(0))
+          .flatMap((filter) => filter.authors ?? []);
+      // 1. Older page edit arriving in fillAux requests its linked profile.
+      const target = row(10);
+      await page(newer, target);
+      const auxEdit = on(
+        40003,
+        target,
+        `Edited [@Aux](${profileTarget(auxLinked)})`,
+      );
+      take(true).respond([target, auxEdit, below(newer)]);
+      await flush();
+      expect(requestedProfiles()).toContain(auxLinked);
+      // 2. Live edit more than 12 rows from the end requests its linked profile.
+      const filler = Array.from({ length: 14 }, (_, i) =>
+        message(alice, "c", `fill ${i}`, 30 + i),
+      );
+      live.receive(filler);
+      await flush();
+      const liveEdit = signed(alice, {
+        kind: 40003,
+        content: `Edited [@Live](${profileTarget(liveLinked)})`,
+        created_at: 50,
+        tags: [
+          ["e", target.id],
+          ["h", "c"],
+        ],
+      });
+      live.receive([liveEdit]);
+      await flush();
+      expect(requestedProfiles()).toContain(liveLinked);
+      // 3. Link-heavy window (>1024 links across rows) stays within budget and still requests profiles.
+      const heavyRows = Array.from({ length: 35 }, (_, r) => {
+        const body = Array.from(
+          { length: 32 },
+          (_, i) => `[@L](${profileTarget(id(0x3000 + r * 32 + i))})`,
+        ).join(" ");
+        return message(alice, "c", body, 100 + r);
+      });
+      const latestLink = id(0x3000 + 34 * 32 + 31);
+      const heavy = setup();
+      heavy.store.session.channels.ensure("c");
+      heavy
+        .next()
+        .respond([
+          ...heavyRows,
+          bounds(relay, "c", "head", { has_more: false, next_cursor: null }),
+        ]);
+      await flush();
+      const heavyRequested = heavy.pending
+        .flatMap((read) => read.filters)
+        .filter((filter) => filter.kinds?.includes(0))
+        .flatMap((filter) => filter.authors ?? []);
+      expect(heavyRequested.length).toBeGreaterThan(0);
+      expect(heavyRequested.length).toBeLessThanOrEqual(PROFILE_CACHE_BASE);
+      expect(heavyRequested).toContain(alice.pubkey);
+      expect(heavyRequested).toContain(latestLink);
+      heavy.store.dispose();
     });
     it("keeps a live row from the head read when aux merges", async () => {
       const late = message(alice, "c", "late", 25);

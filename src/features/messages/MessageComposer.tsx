@@ -6500,96 +6500,6 @@ function Composer({
                 }}
               />
             )}
-            {!editing.target && (
-              <ComposerAttachments
-                // A scheduled message's files are its conversation's media.
-                media={
-                  replacing
-                    ? (url: string) => session.media(url, undefined, channelId)
-                    : session.media
-                }
-                renderers={extensions?.attachments}
-                items={sentFiles}
-                gifs={
-                  replacing
-                    ? undefined
-                    : gifs?.map((markdown) => ({
-                        markdown,
-                        // The alt text names the tile even when its media is unavailable.
-                        title:
-                          markdown.slice(2, markdown.indexOf("](")) || "GIF",
-                        source: draftGif(markdown, session.media)?.source,
-                      }))
-                }
-                removeGif={(markdown) => {
-                  saveDraft({
-                    ...valueRef.current,
-                    gifs:
-                      valueRef.current.gifs?.filter(
-                        (item) => item !== markdown,
-                      ) ?? [],
-                  });
-                  input.current?.focus();
-                }}
-                disabled={editingDisabled}
-                links={
-                  linked && extensions?.linkPreviews ? (
-                    <ComposerLinkPreviews
-                      settled={settledLinks}
-                      settle={settleLinks}
-                      current={() => draftLinkSource(valueRef.current).text}
-                      registry={extensions.linkPreviews}
-                      settings={extensions.settings}
-                      communityOrigin={splitPartition(scope)?.communityOrigin}
-                      onOpenLink={(url) => onOpenLink?.(url) ?? false}
-                      onDrawn={setLinksDrawn}
-                      replace={(edit) => {
-                        const mapped = draftLinkSource(valueRef.current).edit(
-                          edit,
-                        );
-                        if (!mapped) return false;
-                        const { start, end, text } = mapped;
-                        const replaced = !!input.current?.insertText(
-                          text,
-                          undefined,
-                          { start, end },
-                          undefined,
-                          false,
-                        );
-                        // The removed card took focus with it.
-                        if (replaced) input.current?.focus();
-                        return replaced;
-                      }}
-                    />
-                  ) : undefined
-                }
-                linksDrawn={linksDrawn}
-                onExitComplete={() => setAttachmentsExiting(false)}
-                remove={(id) => {
-                  const item = composerFiles.items.find(
-                    (candidate) => candidate.id === id,
-                  );
-                  composerFiles.store.remove(id);
-                  if (item?.status === "error" && item.error === error)
-                    setError(undefined);
-                  input.current?.focus();
-                }}
-                // An upload waits for the release, as a new file does.
-                retry={
-                  replyHeld
-                    ? undefined
-                    : (id) => {
-                        if (sendHeld.current) return;
-                        const item = composerFiles.items.find(
-                          (candidate) => candidate.id === id,
-                        );
-                        composerFiles.store.retry(id);
-                        if (item?.status === "error" && item.error === error)
-                          setError(undefined);
-                      }
-                }
-              />
-            )}
             <ComposerLinkMenu
               active={presented}
               editor={input}
@@ -6964,6 +6874,97 @@ function Composer({
                 </span>
               )}
             </ComposerLinkMenu>
+            {/* After the text, as a sent message's cards follow its body. */}
+            {!editing.target && (
+              <ComposerAttachments
+                // A scheduled message's files are its conversation's media.
+                media={
+                  replacing
+                    ? (url: string) => session.media(url, undefined, channelId)
+                    : session.media
+                }
+                renderers={extensions?.attachments}
+                items={sentFiles}
+                gifs={
+                  replacing
+                    ? undefined
+                    : gifs?.map((markdown) => ({
+                        markdown,
+                        // The alt text names the tile even when its media is unavailable.
+                        title:
+                          markdown.slice(2, markdown.indexOf("](")) || "GIF",
+                        source: draftGif(markdown, session.media)?.source,
+                      }))
+                }
+                removeGif={(markdown) => {
+                  saveDraft({
+                    ...valueRef.current,
+                    gifs:
+                      valueRef.current.gifs?.filter(
+                        (item) => item !== markdown,
+                      ) ?? [],
+                  });
+                  input.current?.focus();
+                }}
+                disabled={editingDisabled}
+                links={
+                  linked && extensions?.linkPreviews ? (
+                    <ComposerLinkPreviews
+                      settled={settledLinks}
+                      settle={settleLinks}
+                      current={() => draftLinkSource(valueRef.current).text}
+                      registry={extensions.linkPreviews}
+                      settings={extensions.settings}
+                      communityOrigin={splitPartition(scope)?.communityOrigin}
+                      onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                      onDrawn={setLinksDrawn}
+                      replace={(edit) => {
+                        const mapped = draftLinkSource(valueRef.current).edit(
+                          edit,
+                        );
+                        if (!mapped) return false;
+                        const { start, end, text } = mapped;
+                        const replaced = !!input.current?.insertText(
+                          text,
+                          undefined,
+                          { start, end },
+                          undefined,
+                          false,
+                        );
+                        // The removed card took focus with it.
+                        if (replaced) input.current?.focus();
+                        return replaced;
+                      }}
+                    />
+                  ) : undefined
+                }
+                linksDrawn={linksDrawn}
+                onExitComplete={() => setAttachmentsExiting(false)}
+                remove={(id) => {
+                  const item = composerFiles.items.find(
+                    (candidate) => candidate.id === id,
+                  );
+                  composerFiles.store.remove(id);
+                  if (item?.status === "error" && item.error === error)
+                    setError(undefined);
+                  input.current?.focus();
+                }}
+                // An upload waits for the release, as a new file does.
+                retry={
+                  replyHeld
+                    ? undefined
+                    : (id) => {
+                        if (sendHeld.current) return;
+                        const item = composerFiles.items.find(
+                          (candidate) => candidate.id === id,
+                        );
+                        composerFiles.store.retry(id);
+                        if (item?.status === "error" && item.error === error)
+                          setError(undefined);
+                      }
+                }
+              />
+            )}
           </div>
           {!editing.target &&
             threadRootId &&

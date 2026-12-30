@@ -1,5 +1,7 @@
 import { expect, test } from "vitest";
-import { shownModels } from "./setup";
+import { explainTurn, shownModels } from "./setup";
+
+const SETTINGS = "buzz://settings?section=agents&provider=buzz.pi%2Fpi";
 
 const model = (id: string, label: string) => ({ id, label, thinking: [] });
 
@@ -22,4 +24,16 @@ test("sorts provider models naturally by label without mutating input", () => {
     "gpt-2",
     "claude-fable-5-2",
   ]);
+});
+
+test("explains a provider Pi has no key for, quoting Pi", () => {
+  expect(explainTurn("Provider is not configured: openai", SETTINGS)).toBe(
+    `Pi is missing an API key for openai. Head to [Settings](${SETTINGS}) to add one.\n\nPi said:\n> Provider is not configured: openai`,
+  );
+});
+
+test("leaves any other failure as it is", () => {
+  expect(explainTurn("401 invalid x-api-key", SETTINGS)).toBe(
+    "401 invalid x-api-key",
+  );
 });

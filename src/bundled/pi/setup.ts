@@ -3,6 +3,7 @@
 // Keys and sign-ins go to Pi's own `~/.pi/agent/auth.json`, shared with the
 // `pi` command, never into Buzz.
 import type { ModelChoice } from "../../features/agents/ModelPicker";
+import { withProviderWords } from "../../features/agents/failure-words";
 import type { Pi, SignIn } from "./pi";
 import type { ReviewPrompt } from "../../features/agent-protection/models";
 
@@ -57,6 +58,21 @@ export function runsAt(levels: readonly string[], level: string) {
     levels[0] ??
     "off"
   );
+}
+
+/** A failed turn's error as its report in the conversation says it, in
+ * Markdown: Pi's refusal to run a provider it has no key for links to
+ * `settings`, where the key is saved once for every Pi agent. Pi's own words
+ * are kept under it. */
+export function explainTurn(error: string, settings: string) {
+  const missing = /Provider is not configured: ([\w.-]+)/.exec(error);
+  return missing
+    ? withProviderWords(
+        `Pi is missing an API key for ${missing[1]}. Head to [Settings](${settings}) to add one.`,
+        "Pi",
+        error,
+      )
+    : error;
 }
 
 /** How long a list of models waits for a provider the agent isn't using. */

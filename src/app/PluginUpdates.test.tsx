@@ -2057,7 +2057,8 @@ it("refuses a queued update when the installed revision changes after review ope
   );
 });
 
-it("keeps a stale queued review mounted to show its confirmation refusal", async () => {
+/** Opens Notes' review on revision "new", with later fetches held. */
+async function openReview() {
   const f = fixture();
   f.mount();
   await screen.findByRole("button", {
@@ -2066,7 +2067,6 @@ it("keeps a stale queued review mounted to show its confirmation refusal", async
   const capability = f.installRequests.updates;
   const token = capability?.getSnapshot().candidates[0]?.token;
   if (!capability || !token) throw new Error("Expected a fresh update token");
-
   let queue: ReturnType<typeof capability.queueUpdates>;
   act(() => {
     queue = capability.queueUpdates([token]);
@@ -2074,27 +2074,147 @@ it("keeps a stale queued review mounted to show its confirmation refusal", async
   const accepted = queue;
   if (!accepted) throw new Error("Expected an accepted fresh queue");
   const review = await screen.findByRole("dialog", { name: "Update Notes" });
-
-  f.imports.checkGit.mockResolvedValueOnce({
-    ...f.discovered,
-    candidates: [{ ...f.candidate, revision: "newer" }],
+  const update = () =>
+    within(review).getByRole("button", { name: "Update" }) as HTMLButtonElement;
+  await waitFor(() => expect(update()).toBeEnabled());
+  const preview = (revision: string, publisher: string | null = null) => ({
+    ...f.fresh,
+    candidates: [{ ...f.candidate, revision, publisher }],
   });
-  await act(async () => {
-    await capability.refresh();
+  /** A background check finds `revision`. */
+  const published = async (
+    revision: string,
+    publisher: string | null = null,
+  ) => {
+    f.imports.checkGit.mockResolvedValue(preview(revision, publisher));
+    await act(async () => {
+      await capability.refresh();
+    });
+  };
+  const hold = () => {
+    let resolve!: (value: ImportPreview) => void;
+    let reject!: (reason: Error) => void;
+    const held = new Promise<ImportPreview>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    f.imports.git.mockImplementationOnce(() => held);
+    return { resolve, reject };
+  };
+  const status = () => capability.getQueue(accepted.id)?.items[0]?.status;
+  return { f, review, update, preview, published, hold, status };
+}
+
+it("gets a newer version before installing, and waits for another press", async () => {
+  const r = await openReview();
+  await r.published("newer", "Example publisher");
+  const held = r.hold();
+  fireEvent.click(r.update());
+  expect(
+    await within(r.review).findByText("Getting the latest version…"),
+  ).toBeVisible();
+  expect(r.update()).toBeDisabled();
+
+  const next = r.preview("newer", "Example publisher");
+  next.candidates = next.candidates.map((candidate) => ({
+    ...candidate,
+    manifest: {
+      ...candidate.manifest,
+      host: { networkOrigins: ["https://added.example.net"] },
+    },
+  }));
+  await act(async () => held.resolve(next));
+  await waitFor(() => expect(r.update()).toBeEnabled());
+  // The new version's own access and publisher are shown for review.
+  expect(r.review).toHaveTextContent("added.example.net");
+  expect(r.review).toHaveTextContent("Publisher: Example publisher.");
+  expect(r.f.installImport).not.toHaveBeenCalled();
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.status()).toBe("installed"));
+});
+
+it("tries once more when a version lands while it gets the latest", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  const held = r.hold();
+  r.f.imports.git.mockResolvedValueOnce(r.preview("newest"));
+  fireEvent.click(r.update());
+  await within(r.review).findByText("Getting the latest version…");
+  await r.published("newest");
+  await act(async () => held.resolve(r.preview("newer")));
+
+  await waitFor(() => expect(r.update()).toBeEnabled());
+  expect(r.f.imports.git).toHaveBeenCalledTimes(3);
+  fireEvent.click(r.update());
+  await waitFor(() => expect(r.status()).toBe("installed"));
+});
+
+it("stops after a second try and offers Try again", async () => {
+  const r = await openReview();
+  await r.published("v2");
+  let next = 2;
+  r.f.imports.git.mockImplementation(async () => {
+    const found = `v${next}`;
+    await r.published(`v${++next}`);
+    return r.preview(found);
   });
-
-  expect(screen.getByRole("dialog", { name: "Update Notes" })).toBeVisible();
-  fireEvent.click(within(review).getByRole("button", { name: "Update" }));
-
-  expect(await within(review).findByRole("alert")).toHaveTextContent(
-    "The update candidate changed after it was checked. Check for updates again before reviewing it.",
+  fireEvent.click(r.update());
+  expect(await within(r.review).findByRole("alert")).toHaveTextContent(
+    "Notes changed again while Buzz was getting it.",
   );
-  expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("reviewing");
-  expect(f.installImport).not.toHaveBeenCalled();
-  fireEvent.click(within(review).getByRole("button", { name: "Close" }));
-  await waitFor(() =>
-    expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("failed"),
+  expect(r.f.imports.git).toHaveBeenCalledTimes(3);
+  expect(r.f.installImport).not.toHaveBeenCalled();
+
+  r.f.imports.git.mockResolvedValue(r.preview(`v${next}`));
+  fireEvent.click(within(r.review).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(r.update()).toBeEnabled());
+});
+
+it("offers Try again when it cannot get the latest version", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  r.f.imports.git.mockRejectedValueOnce(new Error("Network unreachable"));
+  fireEvent.click(r.update());
+  expect(await within(r.review).findByRole("alert")).toHaveTextContent(
+    "Network unreachable",
   );
+
+  r.f.imports.git.mockResolvedValue(r.preview("newer"));
+  fireEvent.click(within(r.review).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(r.update()).toBeEnabled());
+  expect(r.f.installImport).not.toHaveBeenCalled();
+});
+
+it("says so when the latest version is the installed one", async () => {
+  const r = await openReview();
+  await r.published("old");
+  r.f.imports.git.mockResolvedValue(r.preview("old"));
+  fireEvent.click(r.update());
+  expect(
+    await within(r.review).findByText("Notes is up to date."),
+  ).toBeVisible();
+  expect(r.f.installImport).not.toHaveBeenCalled();
+  fireEvent.click(within(r.review).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(r.status()).toBe("cancelled"));
+});
+
+it("cancels the review when closed while getting the latest version", async () => {
+  const r = await openReview();
+  await r.published("newer");
+  const first = r.hold();
+  const held = r.hold();
+  fireEvent.click(r.update());
+  await within(r.review).findByText("Getting the latest version…");
+  // Close during the second try, when the screen already shows a newer one.
+  await r.published("newest");
+  await act(async () => first.resolve(r.preview("newer")));
+  await waitFor(() => expect(r.f.imports.git).toHaveBeenCalledTimes(3));
+  fireEvent.click(within(r.review).getByRole("button", { name: "Close" }));
+  await act(async () => held.resolve(r.preview("newer")));
+
+  await waitFor(() => expect(r.status()).toBe("cancelled"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(r.f.installImport).not.toHaveBeenCalled();
 });
 
 it("waits for another plugin review to release the shared review slot", async () => {
@@ -2236,63 +2356,72 @@ it("keeps an update queued while a claimed install request acquires and releases
   );
 });
 
-it.each(["drift", "missing"] as const)(
-  "keeps a %s refusal visible, then refreshes the candidate before another review",
-  async (kind) => {
-    const f = fixture();
-    if (kind === "drift") f.freshCandidate.revision = "newer";
-    else f.fresh.candidates = [];
-    f.mount();
+it("offers Update on the first screen for a version newer than the check's", async () => {
+  const f = fixture();
+  f.freshCandidate.revision = "newer";
+  f.mount();
+  fireEvent.click(
     await screen.findByRole("button", {
       name: "Update Notes. Notes reloads after you confirm.",
-    });
-    const capability = f.installRequests.updates;
-    const token = capability?.getSnapshot().candidates[0]?.token;
-    if (!capability || !token) throw new Error("Expected a fresh update token");
-    let queue: ReturnType<typeof capability.queueUpdates>;
-    act(() => {
-      queue = capability.queueUpdates([token]);
-    });
-    const accepted = queue;
-    if (!accepted) throw new Error("Expected an accepted fresh queue");
-    const failure =
-      kind === "drift"
-        ? "The update candidate changed after it was checked. Check for updates again before reviewing it."
-        : "The saved folder or repository no longer contains this plugin at its installed path.";
-    const review = await screen.findByRole("dialog");
-    const refusal = await within(review).findByText(failure, { exact: false });
-    expect(refusal).toBeVisible();
-    expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe(
-      "reviewing",
-    );
-    expect(f.installImport).not.toHaveBeenCalled();
+    }),
+  );
+  const review = await screen.findByRole("dialog", { name: "Update Notes" });
+  const update = await within(review).findByRole("button", { name: "Update" });
+  await waitFor(() => expect(update).toBeEnabled());
+  expect(f.imports.git).toHaveBeenCalledOnce();
+  fireEvent.click(update);
+  await waitFor(() => expect(f.installImport).toHaveBeenCalledOnce());
+});
 
-    f.candidate.revision = "newer";
-    f.freshCandidate.revision = "newer";
-    f.fresh.candidates = [f.freshCandidate];
-    fireEvent.click(within(review).getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("failed");
-      expect(capability.getSnapshot().status).toBe("fresh");
-      expect(capability.getSnapshot().candidates[0]?.candidateRevision).toBe(
-        "newer",
-      );
-      expect(capability.getSnapshot().candidates[0]?.token).not.toBe(token);
-    });
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Update Notes. Notes reloads after you confirm.",
-      }),
+it("keeps a missing-plugin refusal visible, then refreshes the candidate before another review", async () => {
+  const f = fixture();
+  f.fresh.candidates = [];
+  f.mount();
+  await screen.findByRole("button", {
+    name: "Update Notes. Notes reloads after you confirm.",
+  });
+  const capability = f.installRequests.updates;
+  const token = capability?.getSnapshot().candidates[0]?.token;
+  if (!capability || !token) throw new Error("Expected a fresh update token");
+  let queue: ReturnType<typeof capability.queueUpdates>;
+  act(() => {
+    queue = capability.queueUpdates([token]);
+  });
+  const accepted = queue;
+  if (!accepted) throw new Error("Expected an accepted fresh queue");
+  const failure =
+    "The saved folder or repository no longer contains this plugin at its installed path.";
+  const review = await screen.findByRole("dialog");
+  const refusal = await within(review).findByText(failure, { exact: false });
+  expect(refusal).toBeVisible();
+  expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("reviewing");
+  expect(f.installImport).not.toHaveBeenCalled();
+
+  f.candidate.revision = "newer";
+  f.freshCandidate.revision = "newer";
+  f.fresh.candidates = [f.freshCandidate];
+  fireEvent.click(within(review).getByRole("button", { name: "Close" }));
+  await waitFor(() => {
+    expect(capability.getQueue(accepted.id)?.items[0]?.status).toBe("failed");
+    expect(capability.getSnapshot().status).toBe("fresh");
+    expect(capability.getSnapshot().candidates[0]?.candidateRevision).toBe(
+      "newer",
     );
-    const nextReview = await screen.findByRole("dialog", {
-      name: "Update Notes",
-    });
-    expect(
-      await within(nextReview).findByRole("button", { name: "Update" }),
-    ).toBeEnabled();
-    expect(f.installImport).not.toHaveBeenCalled();
-  },
-);
+    expect(capability.getSnapshot().candidates[0]?.token).not.toBe(token);
+  });
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
+  );
+  const nextReview = await screen.findByRole("dialog", {
+    name: "Update Notes",
+  });
+  expect(
+    await within(nextReview).findByRole("button", { name: "Update" }),
+  ).toBeEnabled();
+  expect(f.installImport).not.toHaveBeenCalled();
+});
 
 it("keeps a queued update retryable after its fresh preview cannot be loaded", async () => {
   const f = fixture();

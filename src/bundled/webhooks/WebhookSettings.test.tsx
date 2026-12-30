@@ -2238,6 +2238,18 @@ it("shares a new integration only when asked, and never one whose caller picks t
   create();
   await waitFor(() => expect(delivery()).toContain("Integration created"));
   expect(policiesSent(requests)).toEqual(["anyone"]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("creates the integration but says so when sharing it wasn't saved", async () => {
+  await setup({ savesPolicy: false });
+  await ready();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /Let other channels use this/ }),
+  );
+  create();
+  await waitFor(() => expect(delivery()).toContain("Integration created"));
+  expect(screen.getByRole("alert").textContent).toMatch(/Couldn’t confirm/);
 });
 
 it("lets the owner share an existing integration and stop sharing it", async () => {

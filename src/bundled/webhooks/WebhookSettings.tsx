@@ -60,6 +60,7 @@ import {
 import {
   type Integration,
   latestIntegrationSources,
+  readAddPolicy,
   rememberProviders,
   useChannelNames,
   useIdentities,
@@ -98,6 +99,7 @@ type Progress = {
   registration?: { name: string; key: string };
   agent?: string;
   attested?: boolean;
+  shareUnsaved?: boolean;
   sent?: Record<string, unknown> | undefined;
 };
 
@@ -752,6 +754,7 @@ function Form({
   const [providerId, setProviderId] = useState(first?.id ?? "");
   const [mode, setMode] = useState<DeliveryMode>("channel_subscriptions");
   const [reusable, setReusable] = useState(false);
+  const [shareUnsaved, setShareUnsaved] = useState(false);
   const [behaviour, setBehaviour] = useState<UpdateBehaviour>(
     preset?.behaviour ?? "new_message",
   );
@@ -833,13 +836,23 @@ function Form({
         live();
         // Channel filters don't apply when the caller picks the channel, so
         // there's nothing for other channels to reuse.
+        const share = reusable && mode === "channel_subscriptions";
         await keys.attest(
           agent,
           authorization,
           community,
-          reusable && mode === "channel_subscriptions" ? "anyone" : undefined,
+          share ? "anyone" : undefined,
         );
         live();
+        // A sign-in server that doesn't know this setting ignores it. The
+        // integration still works, so say so instead of failing setup.
+        if (share) {
+          const saved = await readAddPolicy(session, agent, "strong").catch(
+            () => undefined,
+          );
+          live();
+          pending.shareUnsaved = saved !== "anyone";
+        }
         pending.attested = true;
       }
       pending.sent ??= configureBody({
@@ -863,6 +876,7 @@ function Form({
         typeof reply.delivery_url !== "string"
       )
         throw new Error("The gateway returned no webhook URL.");
+      setShareUnsaved(!!pending.shareUnsaved);
       progress.current = {};
       setSecret("");
       saveSetup(relay, session.viewer, integrationId, "connect");
@@ -889,20 +903,26 @@ function Form({
 
   if (registered && provider)
     return active ? (
-      <Setup
-        registered={registered}
-        provider={provider}
-        session={session}
-        gateway={gateway}
-        relay={relay}
-        copyText={host.writeClipboardText}
-        mode={mode}
-        expressions={expressions}
-        initialStep="connect"
-        onSaved={(saved) => onSecretSaved(registered.integrationId, saved)}
-        onDone={() => openDetail(registered.integrationId)}
-        requestDelete={requestDelete}
-      />
+      <>
+        <ErrorText>
+          {shareUnsaved &&
+            "Couldn’t confirm that other channels can use this. Check the setting on the integration’s page."}
+        </ErrorText>
+        <Setup
+          registered={registered}
+          provider={provider}
+          session={session}
+          gateway={gateway}
+          relay={relay}
+          copyText={host.writeClipboardText}
+          mode={mode}
+          expressions={expressions}
+          initialStep="connect"
+          onSaved={(saved) => onSecretSaved(registered.integrationId, saved)}
+          onDone={() => openDetail(registered.integrationId)}
+          requestDelete={requestDelete}
+        />
+      </>
     ) : null;
   return (
     <>

@@ -366,6 +366,7 @@ type ThreadReading = Readonly<{
   expandedActivity: ReadonlySet<string>;
   openRelays: ReadonlySet<string>;
   details: ReadonlyMap<string, DetailsState>;
+  newMessageCount: number;
 }>;
 type CaptureReading = () => Omit<ThreadReading, "routed"> | undefined;
 /** An open thread on its way to another host: its loaded view and, once it
@@ -863,6 +864,8 @@ function OwnedThreadPanel({
       return () => {
         navigation?.signal.removeEventListener("abort", cancel);
         if (handover) handover.current = undefined;
+        // The next host keeps this handover, which must not keep these rows.
+        captureReading.current = undefined;
         // The thread's next host mounts after this cleanup, in the same task.
         if (moving) setTimeout(() => release()?.dispose());
         else release()?.dispose();
@@ -1447,7 +1450,9 @@ function ThreadMessages({
     ),
     complete: countsArrivals(snapshot),
   });
-  const [newMessageCount, setNewMessageCount] = useState(0);
+  const [newMessageCount, setNewMessageCount] = useState(
+    reading?.newMessageCount ?? 0,
+  );
   const restoredVisit = useRef<object | undefined>(undefined);
   const olderDemand = useRef(false);
   // The latest message, when it is details that drew themselves expanded.
@@ -2464,6 +2469,7 @@ function ThreadMessages({
             expandedActivity,
             openRelays,
             details: detailsState,
+            newMessageCount,
           }
         : undefined;
   });

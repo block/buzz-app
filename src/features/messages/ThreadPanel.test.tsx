@@ -891,6 +891,7 @@ it.each([false, true])(
     h.snapshot.target = row;
     h.render();
     h.snapshot.status = "ready";
+    h.snapshot.recovering = true;
     h.render();
     if (deactivateBeforeReveal) {
       expect(navigation.complete).not.toHaveBeenCalled();
@@ -909,6 +910,14 @@ it.each([false, true])(
     h.rerenderProps();
     host.removeAttribute("inert");
     h.element.focus();
+    // An older read still waiting on recovery holds reading back.
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(observe).not.toHaveBeenCalled();
+    h.snapshot.recovering = undefined;
+    h.render();
+    // The rows measure again in the next frame, which restarts the dwell.
+    await act(async () => {});
+    await act(() => vi.advanceTimersToNextFrame());
     await act(() => vi.advanceTimersByTimeAsync(299));
     expect(observe).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
@@ -1173,6 +1182,7 @@ function unreadReplies(h: ReturnType<typeof messagesHarness>) {
 }
 it("opens at the first unread reply behind a line that reading keeps, paging past the newest page to find it", () => {
   const h = messagesHarness(ordinaryNavigation());
+  const move = movable(h);
   const { reply, unread, read: thread } = unreadReplies(h);
   const [read, first, later] = [
     reply("read", 2),
@@ -1224,6 +1234,11 @@ it("opens at the first unread reply behind a line that reading keeps, paging pas
   expect(screen.getAllByRole("separator", { name: "New messages" })).toEqual([
     line,
   ]);
+  // So does moving the thread, which also keeps its count of arrivals.
+  expect(screen.getByRole("button", { name: /1 new message/ })).toBeVisible();
+  move();
+  expect(screen.getByRole("separator", { name: "New messages" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /1 new message/ })).toBeVisible();
 });
 it.each([
   ["", false],

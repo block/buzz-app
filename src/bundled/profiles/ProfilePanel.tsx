@@ -11,6 +11,7 @@ import {
   useConversationOpener,
   useTranscriptFocus,
 } from "./transcript-opening";
+import { showsTranscripts } from "./AgentTranscriptPanel";
 import { ProfileInfoBento } from "./ProfileInfoBento";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { historyPresentation } from "../../features/agents/history-presentation";
@@ -311,11 +312,16 @@ function OwnedAgentProfile({
     return false;
   };
   // A listed session's transcript opens in its own tab, where there are any.
+  // It opens over an unsaved edit instead, which leaving could lose.
   const openTranscriptTab = (row: ConversationRow) => {
     const transcript = transcriptTarget(rowAddress(owned.agent.pubkey, row));
-    if (!context?.canOpen(transcript)) return false;
-    openLink(transcript);
-    return true;
+    return (
+      showsTranscripts(agents, owned.agent, session.viewer) &&
+      !unsaved.dirty &&
+      !unsaved.saving &&
+      !!context?.canOpen(transcript) &&
+      !!go(transcript)
+    );
   };
   return (
     <OpenTranscriptTab value={openTranscriptTab}>

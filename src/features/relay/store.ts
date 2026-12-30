@@ -6113,6 +6113,7 @@ export function createChannelStore(
   const queries: ChannelQueries = Object.freeze({
     list: () => list,
     discoveryRevision: () => publishedDiscoveryRevision,
+    accessLosses: () => discovery?.accessRevision ?? 0,
     get: (id: string) => {
       const channel = discovery?.get(id);
       const metadataCached = savedMetadata(id);

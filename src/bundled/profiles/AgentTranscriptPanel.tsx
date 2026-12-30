@@ -35,13 +35,19 @@ const scopeOf = (agent: Agent) => {
   return scope === undefined ? undefined : sessionScope(scope);
 };
 
-const showsTranscripts = (agents: Agents, agent: Agent, viewer?: string) =>
+/** Whether `agent`'s transcripts open in tabs of their own. A hosted agent's
+ * Activity can't show one alone, so its profile keeps them. */
+export const showsTranscripts = (
+  agents: Agents,
+  agent: Agent,
+  viewer?: string,
+) =>
   agent.owner === viewer &&
   !agent.unfinished &&
   agent.place !== "elsewhere" &&
   !!agents
     .types()
-    .find((type) => type.key === agent.type)
+    .find((type) => type.key === agent.type && !type.remote)
     ?.tabs?.some((tab) => tab.role === "activity");
 
 /** The transcript an opening of a profile's Activity asks for, when this app
@@ -77,17 +83,6 @@ export function askedTranscript(
   });
   moveProfileTranscript(target, transcript);
   return transcript;
-}
-
-/** How often `channels` has lost one. */
-function useLosses(channels: readonly { id: string }[]) {
-  const [seen, setSeen] = useState({ channels, losses: 0 });
-  if (seen.channels === channels) return seen.losses;
-  const ids = new Set(channels.map(({ id }) => id));
-  const lost = seen.channels.some(({ id }) => !ids.has(id));
-  const losses = seen.losses + Number(lost);
-  setSeen({ channels, losses });
-  return losses;
 }
 
 export function AgentTranscriptPanel({
@@ -128,25 +123,30 @@ export function AgentTranscriptPanel({
     connection.status === "ready" ? connection.session.channels : undefined;
   // A community session is read from the conversation its tab is beside.
   const channelId = address?.channelId ?? context?.channelId;
+  // A timer's or watch's session is its owner's, outside any conversation.
+  const standalone = !!address?.key && !address.channelId;
   // The owner may lose the conversation while its tab stays open.
   const access = useSyncExternalStore(
     channels?.subscribeList ?? noSubscribe,
     () => {
       if (
-        channelId &&
-        ownerReads(relay, pubkey, owned?.agent.owner)?.ownerReadable(channelId)
+        standalone ||
+        (channelId &&
+          ownerReads(relay, pubkey, owned?.agent.owner)?.ownerReadable(
+            channelId,
+          ))
       )
         return "readable";
       const status = channels?.list().status;
       return status === "idle" || status === "loading" ? "loading" : "lost";
     },
   );
-  // A community session's turns come from many channels, so they are read
-  // again once one of those is lost.
-  const losses = useLosses(
-    useSyncExternalStore(channels?.subscribeList ?? noSubscribe, () =>
-      channels && !address?.channelId ? channels.list().channels : noChannels,
-    ),
+  // A community session's turns come from many channels, joined or not, so
+  // they are read again once access to any is lost.
+  const losses = useSyncExternalStore(
+    channels?.subscribeList ?? noSubscribe,
+    () =>
+      address?.channelId || standalone ? 0 : (channels?.accessLosses?.() ?? 0),
   );
   if (!address) return <Said>Unsupported transcript.</Said>;
   if (connection.status !== "ready")
@@ -155,7 +155,7 @@ export function AgentTranscriptPanel({
     return <Said>Loading transcript…</Said>;
   if (!owned || !showsTranscripts(agents, owned.agent, connection.viewer))
     return <Said>This agent isn’t on this device.</Said>;
-  if (access === "lost" || !channelId)
+  if (access === "lost")
     return <Said>You can’t read this conversation right now.</Said>;
   const { rootId } = address;
   const { name } = owned.agent;
@@ -164,14 +164,15 @@ export function AgentTranscriptPanel({
     agent: owned.agent,
     type: owned.type,
     memories: undefined,
-    ...(!address.key && {
-      conversation: {
-        channelId,
-        ...(rootId && { rootId }),
-        // Where threads can have sessions of their own, only that one.
-        ...(rootId && scopeOf(owned.agent) && { invocation: true as const }),
-      },
-    }),
+    ...(!address.key &&
+      channelId && {
+        conversation: {
+          channelId,
+          ...(rootId && { rootId }),
+          // Where threads can have sessions of their own, only that one.
+          ...(rootId && scopeOf(owned.agent) && { invocation: true as const }),
+        },
+      }),
     initialTranscript,
     close,
     openConversation,
@@ -198,7 +199,6 @@ function AgentTabName({ name }: { name: string }) {
 }
 
 const noSubscribe = () => () => {};
-const noChannels: readonly { id: string }[] = [];
 
 const Said = ({ children }: { children: string }) => (
   <p className="m-0 p-4 text-body-sm text-subtle">{children}</p>

@@ -15,10 +15,14 @@ import type {
 } from "../../features/agents/service";
 import { rowAddress } from "../../features/agents/transcript-tab";
 import type { Navigation } from "../../features/navigation/controller";
-import { transcriptTarget } from "../../features/profiles/target";
+import {
+  openProfileTranscript,
+  profileActivityViewTarget,
+  transcriptTarget,
+} from "../../features/profiles/target";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import { createRelaySession } from "../../features/relay/session";
-import { AgentTranscriptPanel } from "./AgentTranscriptPanel";
+import { AgentTranscriptPanel, askedTranscript } from "./AgentTranscriptPanel";
 
 afterEach(cleanup);
 
@@ -38,6 +42,7 @@ const rows: ConversationRow[] = [
 function setup(target: string, scope = "thread") {
   const { session } = createRelaySession(null);
   const listeners = new Set<() => void>();
+  let losses = 0;
   let list = {
     ...session.channels.list(),
     status: "ready",
@@ -54,6 +59,7 @@ function setup(target: string, scope = "thread") {
         ...session.channels,
         get: () => undefined,
         list: () => list,
+        accessLosses: () => losses,
         subscribeList: (listener: () => void) => {
           listeners.add(listener);
           return () => void listeners.delete(listener);
@@ -142,15 +148,22 @@ function setup(target: string, scope = "thread") {
     /** The owner loses every channel but `ids`. */
     keepChannels: (...ids: string[]) =>
       act(() => {
+        losses++;
         list = { ...list, channels: ids.map((id) => ({ id })) };
         for (const listener of listeners) listener();
       }),
   };
 }
 
-it.each(["shared", "timer", "channel", "threaded"])(
-  "shows only the %s session its tab names, until its channel is lost",
-  (key) => {
+it.each([
+  ["shared", false],
+  // Its owner's own, whatever is beside it.
+  ["timer", true],
+  ["channel", false],
+  ["threaded", false],
+])(
+  "shows only the %s session its tab names; still shown once its channel is lost: %s",
+  (key, stays) => {
     const row = rows.find((row) => row.key === key) as ConversationRow;
     const { keepChannels } = setup(transcriptTarget(rowAddress(pubkey, row)));
     expect(screen.getByText(/^Transcript of/)).toHaveTextContent(
@@ -158,7 +171,7 @@ it.each(["shared", "timer", "channel", "threaded"])(
     );
     expect(screen.queryByText("Recent conversations")).toBeNull();
     keepChannels();
-    expect(screen.queryByText(/^Transcript of/)).toBeNull();
+    expect(!!screen.queryByText(/^Transcript of/)).toBe(stays);
   },
 );
 
@@ -200,4 +213,29 @@ it("reads a community session again once its owner loses another channel", () =>
   keepChannels("alpha");
   expect(screen.queryByText("Message in beta")).toBeNull();
   expect(screen.getByText("Message in alpha")).toBeVisible();
+});
+
+it.each([
+  ["opens a local agent's transcript in its own tab", undefined, true],
+  ["leaves a hosted agent's to its profile", {}, false],
+])("%s", (_, remote, own) => {
+  const target = profileActivityViewTarget(pubkey) ?? "";
+  openProfileTranscript(target, () => true);
+  const { session } = createRelaySession(null);
+  const asked = askedTranscript(
+    {
+      find: () => ({
+        type: "tester",
+        owner: viewer,
+        place: "here",
+        config: {},
+      }),
+      types: () => [{ key: "tester", remote, tabs: [{ role: "activity" }] }],
+    } as unknown as Agents,
+    {
+      snapshot: () => ({ status: "ready", viewer, session }),
+    } as unknown as RelayData,
+    { channelId: "alpha", target } as never,
+  );
+  expect(!!asked).toBe(own);
 });

@@ -1,13 +1,8 @@
 /**
- * The relay's `/buzz/v1` rows on top of the NIP-RS unread capability. Row
- * state (a sidebar row bold, a thread listed, an Activity row) comes from the
- * relay once its list has loaded; message display (the "new" divider, which
- * messages are unread) still comes from local evidence, since the relay's rows
- * carry no per-message read position. Every mark is saved locally as before
- * and also sent to the relay as an intent once the NIP-RS carryover has
- * settled (the store holds it until then). Mark as unread on one message is
- * the relay's "unread from here": the channel or thread it was marked in is
- * unread on every device until read again on one.
+ * Relay rows supply both the list and per-message positions after carryover.
+ * Verified messages, visit receipts and undo remain local. During migration
+ * NIP-RS supplies the list until every carry has settled. Mark as unread on
+ * one message rewinds the channel or thread on all devices.
  *
  * Entering a channel sends no intent; reading its latest message on screen
  * does. For what is still unread after that, such as thread replies, only its
@@ -210,6 +205,66 @@ export function relayUnreadMessages(
   const loaded = ({ status }: ActivityState) =>
     status === "ready" || status === "stale";
   return {
+    primary: () => store.isCarried,
+    async ready() {
+      await store.whenHydrated();
+      if (!loaded(store.snapshot())) await store.whenRead();
+    },
+    refresh: store.syncNow,
+    freshness() {
+      const state = store.snapshot();
+      if (store.isCarried && loaded(state))
+        return state.status === "ready" ? "observed" : "stale";
+    },
+    mention(id, createdAt, seq) {
+      const state = store.snapshot();
+      if (!store.isCarried || !loaded(state) || !state.mentions) return;
+      if (state.mentions.includes(id)) return true;
+      if (coversMention(state, createdAt, seq)) return false;
+    },
+    subscribe(channels, listener) {
+      let previous = store.snapshot();
+      let carried = store.isCarried;
+      return store.subscribe(() => {
+        if (!store.isCarried) return;
+        const next = store.snapshot();
+        const all =
+          !carried ||
+          previous.status !== next.status ||
+          previous.mentionsAfter !== next.mentionsAfter ||
+          previous.mentionsCoveredSeq !== next.mentionsCoveredSeq ||
+          previous.mentions !== next.mentions;
+        const before = previous;
+        previous = next;
+        carried = true;
+        if (all) return listener();
+        // Rows without verified history have no message projections to
+        // invalidate. The sidebar reads those directly from the store.
+        if (!channels.size || before === next) return;
+        const old = indexRows(before.rows);
+        const current = indexRows(next.rows);
+        const changed = new Set<string>();
+        for (const id of channels) {
+          const prior = old.threads.get(id);
+          const threads = current.threads.get(id);
+          if (
+            old.conversation.get(id) !== current.conversation.get(id) ||
+            prior?.length !== threads?.length ||
+            threads?.some((row, i) => row !== prior?.[i])
+          )
+            changed.add(id);
+        }
+        if (changed.size) listener(changed);
+      });
+    },
+    position(channelId, rootId) {
+      const state = store.snapshot();
+      if (!store.isCarried || !loaded(state)) return;
+      const index = indexRows(state.rows);
+      return rootId
+        ? index.thread.get(threadKey(channelId, rootId))
+        : index.conversation.get(channelId);
+    },
     in(channelId) {
       const state = store.snapshot();
       const { rows, mentions } = state;
@@ -311,6 +366,7 @@ function channelSnapshot(
       : counted;
   return Object.freeze({
     ...base,
+    position: row,
     observedCount: observed,
     attentionCount: attention,
     manual: kept ? base.manual : "none",
@@ -347,6 +403,7 @@ function threadSnapshot(
   if (readOnRelay(row)) {
     return Object.freeze({
       ...base,
+      position: row,
       observedCount: observed,
       attentionCount: attention,
       manual: "none",
@@ -355,6 +412,7 @@ function threadSnapshot(
   }
   return Object.freeze({
     ...base,
+    position: row,
     row: projectedRow,
   });
 }
@@ -411,12 +469,31 @@ const unreadOnRelay = (row: ActivityRow | undefined) =>
  * arrival `mentionsAfter` so a fast-clock mention is never cleared early. */
 const MENTION_CLOCK_SKEW_SECS = 900;
 
-type MentionState = Readonly<{
-  ids: ReadonlySet<string>;
-  after: number | undefined;
-  coveredSeq: number | undefined;
-  readAt: number | undefined;
-}>;
+type MentionWindow = Pick<
+  ActivityState,
+  "mentionsAfter" | "mentionsCoveredSeq" | "mentionsReadAt"
+>;
+
+type MentionState = MentionWindow & Readonly<{ ids: ReadonlySet<string> }>;
+
+/** Absence can clear a mention only if the settled read covered it. */
+function coversMention(
+  { mentionsAfter, mentionsCoveredSeq, mentionsReadAt }: MentionWindow,
+  createdAt: number,
+  seq: number | undefined,
+) {
+  if (mentionsCoveredSeq === undefined) return false;
+  if (
+    (seq === undefined || seq > mentionsCoveredSeq) &&
+    mentionsReadAt !== undefined &&
+    createdAt >= mentionsReadAt - MENTION_CLOCK_SKEW_SECS
+  )
+    return false;
+  return (
+    mentionsAfter !== undefined &&
+    createdAt > mentionsAfter + MENTION_CLOCK_SKEW_SECS
+  );
+}
 
 type RelayContext = Readonly<{
   base: UnreadCapability;
@@ -460,20 +537,13 @@ function mentionReadOnRelay(
   if (mentions?.ids.has(message.id)) return false;
   if (readOnRelay(messageRow(ctx, channelId, message.id, fallbackRootId).row))
     return true;
-  if (!mentions || mentions.coveredSeq === undefined) return false;
-  const found = event(message.id);
-  if (!found || !isContent(found)) return false;
-  const seq = eventSeq?.(message.id);
   if (
-    (seq === undefined || seq > mentions.coveredSeq) &&
-    mentions.readAt !== undefined &&
-    message.createdAt >= mentions.readAt - MENTION_CLOCK_SKEW_SECS
+    !mentions ||
+    !coversMention(mentions, message.createdAt, eventSeq?.(message.id))
   )
     return false;
-  return (
-    mentions.after !== undefined &&
-    message.createdAt > mentions.after + MENTION_CLOCK_SKEW_SECS
-  );
+  const found = event(message.id);
+  return !!found && isContent(found);
 }
 
 /** Whether `unread_mentions` names `messageId` unread (after pending local
@@ -1616,6 +1686,22 @@ function rowViews(
   isDm?: ActivityUnreadOptions["isDm"],
   quietAgents?: ActivityUnreadOptions["quietAgents"],
 ) {
+  const syncView = memo(
+    (
+      local: ReturnType<UnreadCapability["sync"]>,
+      status: ActivityState["status"],
+    ) =>
+      Object.freeze({
+        ...local,
+        status:
+          local.status === "error"
+            ? ("error" as const)
+            : status === "stale"
+              ? ("stale" as const)
+              : ("reconciled" as const),
+        completeness: "snapshot" as const,
+      }),
+  );
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
   const isDmChannel = (channelId: string, index: RowIndex) =>
@@ -1651,9 +1737,9 @@ function rowViews(
       for (const id of raw) if (!isClearedMention(id)) ids.add(id);
       return Object.freeze({
         ids,
-        after,
-        coveredSeq,
-        readAt,
+        mentionsAfter: after,
+        mentionsCoveredSeq: coveredSeq,
+        mentionsReadAt: readAt,
       });
     },
   );
@@ -1978,6 +2064,14 @@ function rowViews(
     };
   };
   return {
+    sync() {
+      const local = base.sync();
+      return rows.loaded()
+        ? syncView("sync", local, store.snapshot().status)
+        : local;
+    },
+    subscribeSync: (listener: () => void) =>
+      both(base.subscribeSync(listener), listener),
     snapshot(target: ReadTarget) {
       const snapshot = base.snapshot(target);
       if (!rows.loaded()) return snapshot;

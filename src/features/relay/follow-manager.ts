@@ -221,6 +221,7 @@ export function createThreadFollowSync({
   capacity,
   broadcastName,
   showRelay = true,
+  relayPrimary = () => false,
 }: {
   viewer: string;
   reader: RelayReader;
@@ -236,6 +237,7 @@ export function createThreadFollowSync({
   capacity?: {
     admit(events: readonly RelayEvent[]): void;
     observeSize(event: RelayEvent): void;
+    observeSnapshot?(events: readonly RelayEvent[]): void;
     refresh(): Promise<void>;
     /** The read-state owner's own-author reads: gap repair and snapshots. */
     subscribeOwn?(
@@ -248,6 +250,9 @@ export function createThreadFollowSync({
   /** Whether the relay's own choices show. In shadow mode they only date a
    * new choice, so its comparison sees NIP-RS alone. */
   showRelay?: boolean;
+  /** Save dated choices locally for immediate activity sync. Defer NIP-RS
+   * recovery until a publication actually needs the owned heads. */
+  relayPrimary?: () => boolean;
 }) {
   const synced =
     !!host?.decodeFollows && !!host.signFollows && !!host.publishFollows;
@@ -531,10 +536,13 @@ export function createThreadFollowSync({
     priority: "foreground" | "background",
   ) {
     if (snapshotted() && reader.readStateSnapshot) {
-      await ingest(
-        await reader.readStateSnapshot({ signal, priority, fresh: true }),
+      const events = await reader.readStateSnapshot({
         signal,
-      );
+        priority,
+        fresh: true,
+      });
+      capacity?.observeSnapshot?.(events);
+      await ingest(events, signal);
       ready = true;
       return true;
     }
@@ -597,10 +605,14 @@ export function createThreadFollowSync({
         // Re-read a lost capacity basis before taking the shared publisher
         // lock: read state's refresh may be queued behind a flush that is
         // itself waiting for that lock.
-        try {
-          capacity?.admit([]);
-        } catch {
-          await capacity?.refresh();
+        // With activity primary, recover() above supplies the complete
+        // snapshot inside the lock, including the shared size budget.
+        if (!relayPrimary() || !capacity?.observeSnapshot) {
+          try {
+            capacity?.admit([]);
+          } catch {
+            await capacity?.refresh();
+          }
         }
         await (lock ? lock(signal, run) : run());
         settled();
@@ -767,7 +779,7 @@ export function createThreadFollowSync({
       try {
         // Cached choices show now; taps stay closed until recovery.
         await load();
-        if (!synced) {
+        if (!synced || relayPrimary()) {
           health({ status: "local", complete: false });
           return;
         }
@@ -783,7 +795,7 @@ export function createThreadFollowSync({
   // Gap repair and reconnects: read state re-reads the complete snapshot,
   // and follow heads reconcile from that same read.
   const stopOwn = capacity?.subscribeOwn?.((events, full) => {
-    if (!full || closed || !synced) return;
+    if (!full || closed || relayPrimary() || !synced) return;
     void queue(async () => {
       try {
         await ingest(events, budget());
@@ -838,7 +850,7 @@ export function createThreadFollowSync({
     },
     /** Saves one explicit choice; resolves only after it is durable (§3). */
     set(key: string, follow: boolean): Promise<void> {
-      if (!synced) {
+      if (!synced && !relayPrimary()) {
         const next = new Map(legacy.read());
         next.delete(key);
         next.set(key, follow);
@@ -851,7 +863,8 @@ export function createThreadFollowSync({
         // A relay without the snapshot keeps the tap as a local edit. Known
         // gap: a later full recovery can retire it if the bounded read missed
         // a newer own head.
-        if (!ready && snapshotted()) throw new Error(NOT_READY);
+        if (!ready && snapshotted() && !relayPrimary())
+          throw new Error(NOT_READY);
         const saved = await save((current, journal) => {
           if (ownUnreadable(current)) throw new Error(UNREADABLE);
           const placed = place(shared(current, journal), key, follow);
@@ -904,6 +917,7 @@ export function createThreadFollowSync({
       if (
         closed ||
         !synced ||
+        relayPrimary() ||
         !events.some(
           (event) => event.pubkey === viewer && followCoordinate(event),
         )

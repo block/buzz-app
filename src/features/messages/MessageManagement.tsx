@@ -32,6 +32,7 @@ import { useListedChannel } from "../relay/listed-channel";
 import { headReadPending } from "../relay/live-recovery";
 import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
+import type { ActivityPosition } from "../relay/activity-position";
 import type { AgentOwnerAuthorization } from "../relay/messages";
 import type { OutgoingEvent } from "../relay/outbox";
 import { PIN_KIND, refusedPinCommand, UNPIN_KIND } from "../relay/pins";
@@ -147,6 +148,7 @@ type MessageVisit = Readonly<{
   entryMessageIds: ReadonlySet<string> | undefined;
   entryHistoryComplete: boolean;
   entryReadRevision: number;
+  entryPosition: ActivityPosition | undefined;
   entryAttention: ReadonlyMap<string, Pick<MessageAttention, "unread"> | null>;
   active: boolean;
   ready: boolean;
@@ -342,7 +344,13 @@ export function MessageManagement({
       string,
       Pick<MessageAttention, "unread"> | null
     >();
-    if (channelId)
+    const position =
+      channelId && session.relayActivity?.mode === "on"
+        ? session.unread.snapshot({ kind: "channel", channelId }).position
+        : undefined;
+    // A read relay row can still have messages marked unread on this device.
+    const entryPosition = position?.unread ? position : undefined;
+    if (channelId && !entryPosition)
       for (const row of rows) {
         const attention = session.unread.attention(channelId, row.id);
         entryAttention.set(
@@ -375,6 +383,7 @@ export function MessageManagement({
         !window.hasMore &&
         !window.historyLimited,
       entryReadRevision: session.unread.revision(),
+      entryPosition,
       entryAttention,
     };
   };
@@ -431,6 +440,7 @@ export function MessageManagement({
       entryMessageIds: visit.entryMessageIds,
       entryHistoryComplete: visit.entryHistoryComplete,
       entryReadRevision: visit.entryReadRevision,
+      entryPosition: visit.entryPosition,
       entryAttention: visit.entryAttention,
       active: !!visit.visitChannelId,
       ready: notice.visit === visit && notice.entryReady,

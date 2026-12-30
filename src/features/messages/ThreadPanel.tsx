@@ -66,6 +66,10 @@ import {
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
+import {
+  firstActivityUnread,
+  type ActivityPosition,
+} from "../relay/activity-position";
 import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
 import {
   threadFailure,
@@ -188,7 +192,9 @@ export type ThreadPanelProps = {
   latestRequest?: AbortSignal | undefined;
   /** An opening that reads the thread as it opens it names the thread's read
    * time from before that read; each new request decides the divider again. */
-  unreadRequest?: { readThrough: number } | undefined;
+  unreadRequest?:
+    | { readThrough: number; position?: ActivityPosition | undefined }
+    | undefined;
   headerActions?: ReactNode | undefined;
   /** Saved drafts may compose only against a verified matching root. */
   requireReadyRoot?: boolean | undefined;
@@ -1483,15 +1489,21 @@ function ThreadMessages({
     unreadRequest;
   const [boundary, setBoundary] = useState<{
     opening?: object | undefined;
+    position?: ActivityPosition | undefined;
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
-  }>(() => ({ opening, ...(localOnly && { id: null }) }));
+  }>(() => ({
+    opening,
+    position: threadUnread?.position,
+    ...(localOnly && { id: null }),
+  }));
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
   if (opening && opening !== boundary.opening)
     setBoundary({
       opening,
+      position: threadUnread?.position,
       shown: boundary.id === undefined ? boundary.shown : boundary.id,
     });
   const unreadBoundary = boundary.id;
@@ -2138,9 +2150,23 @@ function ThreadMessages({
     // A requested read time outlasts the read that opened the thread: unread
     // is judged as of that time.
     const since = unreadRequest?.readThrough;
+    const entry = unreadRequest
+      ? unreadRequest.position
+      : (boundary.position ?? threadUnread?.position);
+    // A read or muted row can still contain a locally marked reply.
+    const position = entry?.unread ? entry : undefined;
+    const firstId =
+      position &&
+      firstActivityUnread(
+        position,
+        snapshot.replies,
+        (row) => row.audience !== "agents" && row.authorId !== session.viewer,
+      );
     const unread = (row: ChannelMessage): boolean => {
-      const attention = session.unread.attention(channelId, row.id, since);
-      return attention.unread || (tree.children.get(row.id) ?? []).some(unread);
+      const here = position
+        ? row.id === firstId
+        : session.unread.attention(channelId, row.id, since).unread;
+      return here || (tree.children.get(row.id) ?? []).some(unread);
     };
     const first = (tree.children.get(undefined) ?? []).find(unread);
     // A requested read time follows a read of the whole thread, so a nested
@@ -2164,7 +2190,10 @@ function ThreadMessages({
       );
     };
     const known =
-      since !== undefined || !!first || (threadUnread?.observedCount ?? 0) > 0;
+      since !== undefined ||
+      !!position ||
+      !!first ||
+      (threadUnread?.observedCount ?? 0) > 0;
     // Resumed rows show at once; with unread known, the line waits for this
     // view's own rows.
     if (known && snapshot.resumed) return;
@@ -2174,23 +2203,37 @@ function ThreadMessages({
     const oldest = snapshot.replies[0];
     // A reply marked unread is unread whatever the frontier says; one the
     // store knows of outside the loaded rows is older than them.
-    const loadedUnread = [snapshot.root, ...snapshot.replies].filter(
-      (row) => row && session.unread.attention(channelId, row.id).unread,
-    ).length;
-    const unreadOlder = (threadUnread?.observedCount ?? 0) > loadedUnread;
-    const readThrough =
-      since ?? session.unread.threadReadThrough(channelId, messageId);
+    const needsOlder = (oldest: ChannelMessage) => {
+      if (position) {
+        const anchor = position.unreadFrom ?? position.readThrough;
+        return (
+          !snapshot.replies.some((row) => row.id === anchor) &&
+          position.readAt !== undefined &&
+          oldest.createdAt >= position.readAt
+        );
+      }
+      const loadedUnread = [snapshot.root, ...snapshot.replies].filter(
+        (row) => row && session.unread.attention(channelId, row.id).unread,
+      ).length;
+      return (
+        (threadUnread?.observedCount ?? 0) > loadedUnread ||
+        oldest.createdAt >
+          (since ?? session.unread.threadReadThrough(channelId, messageId))
+      );
+    };
     if (
       known &&
       (snapshot.canLoadMore || snapshot.limited) &&
       oldest &&
-      (unreadOlder || oldest.createdAt > readThrough)
+      needsOlder(oldest)
     ) {
       // Page to the frontier in one read, not one page per decision. Read
       // per page: a read synced mid-load can move it.
       if (snapshot.canLoadMore)
-        void view.loadMore(
-          () => since ?? session.unread.threadReadThrough(channelId, messageId),
+        void view.loadMore(() =>
+          position?.readAt !== undefined
+            ? position.readAt - 1
+            : (since ?? session.unread.threadReadThrough(channelId, messageId)),
         );
       // Past the page limit the first unread reply stays unknown; the one
       // the opener showed is still revealed.
@@ -2200,7 +2243,8 @@ function ThreadMessages({
       }
       return;
     }
-    const revealed = shown ?? (since !== undefined && first && nested(first));
+    const revealed =
+      shown ?? firstId ?? (since !== undefined && first && nested(first));
     if (revealed) reveal(revealed);
     setBoundary({ ...boundary, id: first?.id ?? null });
   }, [
@@ -2218,6 +2262,7 @@ function ThreadMessages({
     messageId,
     tree,
     session.unread,
+    session.viewer,
     channelId,
     view,
     threadUnread,

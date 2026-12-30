@@ -1792,8 +1792,16 @@ it("opens a read thread at its latest reply, and an explicit target at itself, w
 it("pages past a read frontier for a reply marked unread older than the loaded replies", () => {
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread, read } = unreadReplies(h);
-  // The store knows of one unread reply in the thread, which no loaded row is.
-  const known = { observedCount: 1 };
+  // The muted thread is read on the relay, but a device-local mark survives.
+  const known = {
+    observedCount: 1,
+    position: {
+      unread: false,
+      muted: true,
+      readThrough: "also read",
+      readAt: 4,
+    },
+  };
   Object.assign(h.session.unread, { snapshot: () => known });
   const marked = reply("marked unread", 1);
   unread.add(marked.id);
@@ -1814,6 +1822,30 @@ it("pages past a read frontier for a reply marked unread older than the loaded r
       h.element.querySelector(`[data-message-id="${marked.id}"]`) as Node,
     ) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
+});
+it("opens an Activity thread at its exact rewind after the opener has read the row", () => {
+  const h = messagesHarness();
+  const { reply } = unreadReplies(h);
+  const read = reply("before", 5);
+  const first = reply("rewound", 5);
+  h.snapshot.replies = [read, first];
+  Object.assign(h.props as ThreadPanelProps, {
+    unreadRequest: {
+      readThrough: 4,
+      position: { unread: true, unreadFrom: first.id, readAt: 5 },
+    },
+  });
+  h.render();
+  const line = screen.getByRole("separator", { name: "New messages" });
+  expect(
+    line.compareDocumentPosition(screen.getByText("before")) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  ).toBeTruthy();
+  expect(
+    line.compareDocumentPosition(screen.getByText("rewound")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(h.element.scrollTop).toBe(300);
 });
 it("places a requested read time's line above the first branch unread as of that time, after the opener's read, and again for each request", () => {
   // Page tabs open without navigation.

@@ -15,6 +15,7 @@ import {
   writeView,
 } from "../../shared/view-state";
 import type { PanelOpening } from "../../features/panels/service";
+import type { ActivityPosition } from "../../features/relay/activity-position";
 import type { ChannelDrawerOpening } from "./useChannelPanels";
 import {
   profileActivityViewKey,
@@ -52,7 +53,9 @@ export type ConversationTab =
       /** Transient visual cue when an opening reuses this tab. */
       attentionRequest?: number | undefined;
       /** Each opening that names a read time asks for its divider anew. */
-      unreadRequest?: { readThrough: number } | undefined;
+      unreadRequest?:
+        | { readThrough: number; position?: ActivityPosition | undefined }
+        | undefined;
       /** Threads live in the side pane unless moved or opened into main. */
       pane?: TabPane | undefined;
       /** The reader's verified root, which may differ from a link's hint. */
@@ -293,6 +296,7 @@ function withThread(
   attention = false,
   relocate = false,
   unreadSince?: number,
+  position?: ActivityPosition,
 ): State {
   const existing = threadTab(state.tabs, channelId, rootId);
   const baseId = `thread:${channelId}:${rootId}`;
@@ -342,7 +346,9 @@ function withThread(
     name: prior?.name,
     fromLayout: prior?.fromLayout,
     unreadRequest:
-      unreadSince === undefined ? undefined : { readThrough: unreadSince },
+      unreadSince === undefined
+        ? undefined
+        : { readThrough: unreadSince, position },
   };
   const tabs = existing
     ? state.tabs.map((tab) => (tab.id === id ? next : tab))
@@ -1270,9 +1276,15 @@ export function useChannelTabState(
           true,
           false,
           unreadSince,
+          // Activity marks the thread as it opens. Keep the exact anchor
+          // before that mark, even for replies within the same second.
+          unreadSince !== undefined && session.relayActivity?.mode === "on"
+            ? session.unread.snapshot({ kind: "thread", channelId, rootId })
+                .position
+            : undefined,
         ),
       ),
-    [update],
+    [session, update],
   );
   // An action that starts a new visit (opening a thread) captures the current
   // one first, before it changes any selection.

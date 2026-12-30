@@ -310,7 +310,15 @@ function optimistic(intent: ReadIntent, row: ActivityRow): ActivityRow {
     }
     case "mark_unread":
       // A muted row is never unread; the flag shows once it is unmuted.
-      return { ...row, unread: !row.muted };
+      return {
+        ...row,
+        unread: !row.muted,
+        // Rewind only a read scope. On an unread one, keep an earlier
+        // position until the relay tells us which message arrived first.
+        ...(!row.unread &&
+          !row.muted &&
+          intent.messageId && { unreadFrom: intent.messageId }),
+      };
     case "set_state":
       return intent.state === "muted"
         ? { ...row, muted: true, unread: false }

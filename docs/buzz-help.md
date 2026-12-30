@@ -207,7 +207,7 @@ if that desktop app is up and running.
     and **Communities**, plus **Staff**, **Backfills** and **Approvals** for
     operators. On a relay with one signer, a staff change or backfill start
     runs right away. With two signers it waits in **Approvals** until an
-    operator other than the proposer approves it. They show only
+    operator other than the proposer approves it. These pages show only
     when the relay says you're staff and its admin host answers. If
     they're missing, check that you can reach the admin host (it may need a
     VPN), then reopen Settings. Where the relay's admin sign-in is turned off,

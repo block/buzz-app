@@ -246,10 +246,11 @@ function othersDraft(
   const urls = (files: readonly { url: string }[]) =>
     files.map((file) => file.url).sort();
   const own = urls(imetaAttachments(held.attachments));
+  const attachedFiles = keptFiles(keeping, key).snapshot();
+  // A file still to upload was never the forward's: it sent only uploads.
+  if (attachedFiles.some((file) => !file.uploaded)) return true;
   const files = urls(
-    keptFiles(keeping, key)
-      .snapshot()
-      .flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
+    attachedFiles.flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
   );
   if (!hasDraftContent(kept) && JSON.stringify(files) === JSON.stringify(own))
     return false;

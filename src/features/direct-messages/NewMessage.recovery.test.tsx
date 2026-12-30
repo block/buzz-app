@@ -1510,6 +1510,31 @@ it("keeps a note whose link changed when its forward only needs confirming", asy
   expect(readView(scope, key, null)).toEqual(draft);
 });
 
+it("keeps a file that didn't upload when its forward only needs confirming", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown");
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  writeView(scope, key, JSON.parse(saved?.recovery?.value ?? "{}").draft);
+  const f = attachable(t);
+  f.uploadForNewChat.mockRejectedValue(new Error("No connection"));
+  await screen.findByRole("button", { name: "Retry send" });
+  // Added to the forward's kept draft before it was delivered elsewhere.
+  const files = attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  );
+  files.add([new File(["photo"], "photo.png", { type: "image/png" })]);
+  await waitFor(() => expect(files.snapshot()[0]?.status).toBe("error"));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(files.snapshot()).toHaveLength(1);
+});
+
 it("holds a failed forward whose added file can't be given back", async () => {
   const t = setup();
   await failedForward(t, "failed", true, [

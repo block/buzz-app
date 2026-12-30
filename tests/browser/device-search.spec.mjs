@@ -42,19 +42,20 @@ test("searching this device shows its rows on the key and the relay's below them
   ).toHaveLength(1);
 });
 
-test("search reopens on the message just opened, in the same list", async ({
+test("search reopens on the message just opened, and stays there as more arrive", async ({
   page,
   app,
 }) => {
   await page.goto(app.origin);
   await expect(page.locator("[data-message-id]").first()).toBeVisible();
   // Older than the open channel's newest, so only the relay finds them until
-  // their channel is opened.
-  for (let n = 0; n < 40; n++)
+  // their channel is opened. Rows of one and two lines, since a long list
+  // guesses the height of those it hasn't drawn.
+  for (let n = 0; n < 90; n++)
     app.append(
       "primary",
       n % 3 ? "alpha" : "beta",
-      `quartz note ${n}`,
+      `quartz note ${n}${n % 2 ? " and enough more text to wrap".repeat(4) : ""}`,
       false,
       false,
       undefined,
@@ -62,6 +63,12 @@ test("search reopens on the message just opened, in the same list", async ({
       [],
       1600000000 + n * 60,
     );
+  /** While set, the relay's answers to searches wait for it. */
+  let held;
+  await page.route("**/api/relay/primary/query", async (route) => {
+    if (route.request().postData()?.includes('"search"')) await held;
+    await route.continue();
+  });
   const search = page.getByRole("button", { name: "Search Buzz", exact: true });
   await search.click();
   const input = page.getByRole("combobox", { name: "Search Buzz" });
@@ -70,8 +77,14 @@ test("search reopens on the message just opened, in the same list", async ({
   await messages.click();
   const rows = page.locator("[data-search-result]");
   await expect(rows.filter({ hasText: "quartz note" })).toHaveCount(20);
+  const more = rows.filter({ hasText: "Show more messages" });
+  for (let n = 0; n < 3; n++) {
+    await more.click();
+    await expect(more).toBeVisible();
+  }
   const before = await rows.allInnerTexts();
-  const opened = rows.nth(13);
+  const [name] = before[13].match(/quartz note \d+/);
+  const opened = rows.filter({ hasText: new RegExp(`${name}(?!\\d)`) });
   await opened.scrollIntoViewIfNeeded();
   await opened.click();
   await expect(input).toBeHidden();
@@ -82,11 +95,24 @@ test("search reopens on the message just opened, in the same list", async ({
       .first(),
   ).toBeVisible();
 
+  let release;
+  held = new Promise((resolve) => {
+    release = resolve;
+  });
   await search.click();
   await expect(messages).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(async () => (await rows.allInnerTexts()).slice(0, before.length))
-    .toEqual(before);
   await expect(opened).toHaveAttribute("aria-selected", "true");
   await expect(opened).toBeInViewport();
+  expect((await rows.allInnerTexts()).slice(0, 20)).toEqual(
+    before.slice(0, 20),
+  );
+  const top = async () => (await opened.boundingBox())?.y;
+  const at = await top();
+
+  release();
+  // Every page read before is back, more than are drawn at once.
+  await expect(opened).toHaveAttribute("aria-setsize", /^[6-9]\d$/);
+  await expect(opened).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => Math.abs((await top()) - at)).toBeLessThan(3);
+  await expect(opened).toHaveAttribute("aria-selected", "true");
 });

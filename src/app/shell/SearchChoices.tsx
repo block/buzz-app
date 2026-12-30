@@ -11,7 +11,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { Virtualizer } from "virtua";
+import { Virtualizer, type VirtualizerHandle } from "virtua";
 import {
   ArrowRightIcon,
   type ChatCircleIcon,
@@ -541,6 +541,8 @@ export function SearchChoices({
     onChoose: (key) => {
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();
+      // A row clicked right after scrolling was never highlighted.
+      if (place) place.key = key;
       destinations.find((row) => row.key === key)?.run();
     },
     open,
@@ -666,22 +668,46 @@ export function SearchChoices({
   // A view returns to its kept position, waiting for late rows to make room
   // until the person scrolls or moves the highlight themselves.
   const restore = useRef(place?.top ?? 0);
-  const restoreScroll = () => {
-    const content = resultsContent.current;
-    if (!content || !restore.current) return;
+  const virtualizer = useRef<VirtualizerHandle>(null);
+  const virtualList = useRef<HTMLDivElement>(null);
+  /** Where to scroll for the kept row to sit where it was, once drawn. */
+  const anchorTop = (content: HTMLElement) => {
     const anchor = place?.anchor;
     const box = anchor && rowBox(anchor.key);
-    const target =
-      anchor && box
-        ? content.scrollTop +
+    return anchor && box
+      ? content.scrollTop +
           box.top -
           content.getBoundingClientRect().top +
           anchor.offset
-        : restore.current;
-    content.scrollTop = target;
+      : undefined;
+  };
+  const finishRestore = (content: HTMLElement, target: number) => {
     // Rows still to come may land above these.
     if (!peek?.busy && Math.abs(content.scrollTop - target) <= 1)
       restore.current = 0;
+  };
+  /** Rows not drawn yet have guessed heights, so virtua holds the kept row in
+   * place while those around it are measured. Scrolling then finishes this. */
+  const holdRow = (content: HTMLElement) => {
+    const anchor = place?.anchor;
+    const list = virtualList.current;
+    if (!anchor || !list) return false;
+    const row = destinations.findIndex(({ key }) => key === anchor.key);
+    if (row < 0) return false;
+    const above =
+      list.getBoundingClientRect().top -
+      content.getBoundingClientRect().top +
+      content.scrollTop;
+    virtualizer.current?.scrollToIndex(row, { offset: above + anchor.offset });
+    return true;
+  };
+  const restoreScroll = () => {
+    const content = resultsContent.current;
+    if (!content || !restore.current) return;
+    if (holdRow(content)) return;
+    const target = anchorTop(content) ?? restore.current;
+    content.scrollTop = target;
+    finishRestore(content, target);
   };
   /** Once the kept place is back, a highlight left out of view is dropped,
    * so Enter never chooses a row nobody can see. */
@@ -691,6 +717,12 @@ export function SearchChoices({
     settling.current = false;
     if (selected && !inView(selected)) highlight.clear();
   };
+  // Growing past the limit swaps in a list that has measured no rows, so the
+  // view is put back as if reopened.
+  useLayoutEffect(() => {
+    if (virtual && !restore.current)
+      restore.current = resultsContent.current?.scrollTop ?? 0;
+  }, [virtual]);
   // Before paint, and again after the highlight reveals its first row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useLayoutEffect(() => {
@@ -1275,7 +1307,13 @@ export function SearchChoices({
                 restore.current = 0;
               }}
               onScroll={(event) => {
-                if (restore.current) return;
+                if (restore.current) {
+                  const target = virtual && anchorTop(event.currentTarget);
+                  if (typeof target === "number")
+                    finishRestore(event.currentTarget, target);
+                  settle();
+                  return;
+                }
                 // Enter never chooses a row scrolled out of sight.
                 if (selected && !inView(selected)) highlight.clear();
                 if (!place) return;
@@ -1430,8 +1468,12 @@ export function SearchChoices({
                                 // highlighted one stays, for the field to point at.
                                 // The heading above is well inside virtua's buffer,
                                 // so no start margin is needed.
-                                <div className="search-palette-virtual">
+                                <div
+                                  ref={virtualList}
+                                  className="search-palette-virtual"
+                                >
                                   <Virtualizer
+                                    ref={virtualizer}
                                     data={destinations}
                                     scrollRef={resultsContent}
                                     keepMounted={keepMounted}

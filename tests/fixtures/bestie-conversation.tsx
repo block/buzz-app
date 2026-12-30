@@ -1,4 +1,5 @@
 // Controlled UI proof: real conversation/workspace owners, disposable signed data.
+import { BESTIE_WORDS } from "../../src/bundled/bestie/words";
 import { StrictMode, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { channelTabs } from "../../src/bundled/channels/useChannelTabState";
@@ -235,6 +236,7 @@ function Fixture() {
           session={owner.session}
           scope={scope}
           channel={verifiedChannel}
+          words={BESTIE_WORDS}
           agent={{ pubkey: agent.pubkey, name: "Bestie" }}
           icon={<RobotIcon size="1rem" />}
           host={{ relay, panels, navigation: navigator }}

@@ -24,6 +24,8 @@ async function fixture(reply: HostResponse) {
         canUseRemoteAgents: false,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,

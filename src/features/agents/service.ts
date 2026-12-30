@@ -238,6 +238,7 @@ import {
   RelayPolicyError,
   relayOrigin,
   resolveCommunity,
+  wssOrigin,
 } from "../communities/destination";
 import {
   prepareRemoteAgentAuthorization,
@@ -269,6 +270,8 @@ import {
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
+import { foldProfiles } from "../relay/profiles";
+import { attestedOwner } from "./owner-attestation";
 import { replyInvocationIntents } from "../relay/messages";
 import {
   addressesFallbackAgent,
@@ -315,6 +318,7 @@ import {
   withSavedRuns,
   recordText,
   readTeams,
+  readAcknowledgedProfiles,
   readUnfinished,
   setAttention,
   writeArchiveUnchecked,
@@ -323,6 +327,7 @@ import {
   splitLegacyRecords,
   writeRecord,
   writeTeams,
+  writeAcknowledgedProfiles,
   writeUnfinished,
   withProgress,
   type AgentRecord,
@@ -330,6 +335,7 @@ import {
   type AttentionHistory,
   type TimerProgress,
   type Team,
+  type AcknowledgedProfile,
   type Unfinished,
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
@@ -813,9 +819,6 @@ const proposedPicture = (value: string | undefined) => {
   if (!picture) throw new Error("Propose an HTTPS image URL as the picture");
   return picture;
 };
-/** The `wss://` URL of a community, as agents and their providers know it. */
-const wssOf = (origin: string) =>
-  relayOrigin(origin).replace(/^https:/, "wss:");
 
 /** Each agents service's runners. Not a field: cordis hands plugins a proxy
  * that reads any data property, and the runners make run handles that hold
@@ -1168,8 +1171,11 @@ export class AgentsService extends Service implements Agents {
    * read finishes): listings written or removed locally meanwhile, which that
    * read must not undo. */
   private edits = new Map<string, Map<string, Listing | null>>();
-  /** By origin, the binding whose read of its records is under way. */
-  private reading = new Map<string, Binding>();
+  /** By origin, the read of its records under way, and its binding. */
+  private reading = new Map<
+    string,
+    Readonly<{ binding: Binding; read: Promise<boolean> }>
+  >();
   /** By origin, a first read of its records under way, settled when done. */
   private firstReads = new Map<string, Promise<void>>();
   /** Hosted agents whose setup, save or delete is running, so one waits for
@@ -1291,6 +1297,8 @@ export class AgentsService extends Service implements Agents {
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
     this.unfinished = freezeArray(readUnfinished(storage));
+    this.acknowledged = freezeArray(readAcknowledgedProfiles(storage));
+    this.restoredAcknowledged = new Set(this.acknowledged);
     this.unarchiving = readArchiveUnchecked(storage);
     this.teamList = freezeArray(readTeams(storage));
     this.syncedTeams = new SyncedTeams(storage);
@@ -2183,6 +2191,8 @@ export class AgentsService extends Service implements Agents {
           this.hookContributions.validate(this.contributions.snapshot());
           this.update();
           this.notify();
+          // A hosted agent is known again once its type is.
+          this.reconcileRestored();
         }),
         // Every agent's Attention turns on or off with its controls.
         this.attentionControls.subscribe(() => {
@@ -4338,7 +4348,8 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config, community }: NewAgent) {
+  async create(input: NewAgent) {
+    const { type, name, picture, config, community, creation } = input;
     if (!name.trim()) throw new Error("Name the agent");
     // Checked against the store, not a rendered prop; every write below
     // reads the same selection in this same turn.
@@ -4357,8 +4368,9 @@ export class AgentsService extends Service implements Agents {
         (setup) =>
           setup.type === type &&
           setup.name === name.trim() &&
-          setup.relay === wssOf(binding.origin) &&
-          setup.owner === binding.viewer,
+          setup.relay === wssOrigin(binding.origin) &&
+          setup.owner === binding.viewer &&
+          setup.creation === creation,
       );
       if (pending) {
         if (config !== undefined || listed)
@@ -4373,9 +4385,10 @@ export class AgentsService extends Service implements Agents {
                 : setup,
             ),
           );
+        await input.provisioned?.(pending.pubkey);
         return this.finish(pending.pubkey);
       }
-      return this.provision(type, remote, name.trim(), listed, config);
+      return this.provision(type, remote, name.trim(), listed, input);
     }
     return this.add(
       type,
@@ -4818,15 +4831,16 @@ export class AgentsService extends Service implements Agents {
     remote: RemoteAgentType,
     name: string,
     picture: string | undefined,
-    config?: unknown,
+    { config, creation, provisioned }: NewAgent,
   ) {
     const binding = this.selectedBinding();
-    const community = wssOf(binding.origin);
+    const community = wssOrigin(binding.origin);
     const { pubkey, picture: made } = await remote.provision({
       name,
       ...(picture ? { picture } : {}),
       community,
       ...(config !== undefined ? { config } : {}),
+      ...(creation !== undefined ? { creation } : {}),
       signal: binding.controller.signal,
     });
     if (typeof pubkey !== "string" || !/^[0-9a-f]{64}$/.test(pubkey))
@@ -4852,8 +4866,10 @@ export class AgentsService extends Service implements Agents {
         owner: binding.viewer,
         ...(made ? { picture: made } : {}),
         ...(config !== undefined ? { config } : {}),
+        ...(creation !== undefined ? { creation } : {}),
       },
     ]);
+    await provisioned?.(pubkey);
     return this.finish(pubkey);
   }
 
@@ -5595,11 +5611,11 @@ export class AgentsService extends Service implements Agents {
       change.attentionEnabled !== undefined
     )
       throw new Error("A hosted agent's settings save through its provider");
-    const name = change.name === undefined ? agent.name : change.name.trim();
-    if (!name) throw new Error("Name the agent");
+    const name = change.name?.trim();
+    if (name === "") throw new Error("Name the agent");
     const picture =
       change.picture === undefined
-        ? agent.picture
+        ? undefined
         : recordPicture(change.picture ?? undefined);
     if (change.picture && !picture)
       throw new Error("A hosted agent's picture is an HTTPS image URL");
@@ -5609,21 +5625,265 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "A hosted agent's picture can't be removed yet; choose another picture",
       );
-    if (name === agent.name && picture === agent.picture) return;
+    const renamed = name !== undefined && name !== agent.name;
+    const repictured = picture !== undefined && picture !== agent.picture;
+    if (!renamed && !repictured) return;
+    // Only what changed is sent: the provider keeps the rest as it stored
+    // it, such as a name the agent gave itself that this listing predates.
+    const { signal } = binding.controller;
     await remote.profile({
       pubkey,
       community: agent.relay,
-      name,
-      ...(picture ? { picture } : {}),
-      signal: binding.controller.signal,
+      ...(renamed ? { name } : {}),
+      ...(repictured ? { picture } : {}),
+      signal,
     });
-    await this.writeListing(origin, binding, {
-      pubkey,
-      name,
-      ...(picture ? { picture } : {}),
-      runtime: agent.type,
-      prior: this.rowOf(origin, pubkey)?.prior,
+    // Acknowledged, it shows here at once. The save is done once its
+    // listing shows it or this device has kept it, so a relist after a
+    // restart lists it; never by saving it again. All of it is this
+    // binding's: another owner signed in meanwhile sees none of it.
+    const before = {
+      edit: this.acknowledgedFor(origin, binding.viewer, pubkey),
+      row:
+        this.bound.get(origin)?.binding === binding
+          ? this.rowOf(origin, pubkey)
+          : undefined,
+    };
+    const kept = this.acknowledge(origin, binding.viewer, pubkey, {
+      ...(renamed ? { name } : {}),
+      ...(repictured ? { picture } : {}),
+    }).then(
+      () => true,
+      (error: unknown) => {
+        console.warn("The agent's profile edit was not kept", error);
+        return false;
+      },
+    );
+    const listed = await this.relist(pubkey, signal, binding).catch(
+      (error: unknown) => {
+        if (!signal.aborted)
+          console.warn("The agent's listing was not updated yet", error);
+        return false;
+      },
+    );
+    if (!(await kept) && !listed) {
+      // Neither listed nor kept, it is shown no longer, so saving again
+      // sends it again.
+      this.restoreAcknowledged(origin, binding, pubkey, before);
+      throw new Error(
+        "Its provider saved the change, but Buzz couldn't list or keep it. Save again.",
+      );
+    }
+  }
+  adoptPublishedProfile(pubkey: string) {
+    return this.exclusive(pubkey, async () => {
+      await this.relist(pubkey, this.hosted(pubkey).binding.controller.signal);
     });
+  }
+  /** Profile edits the provider acknowledged that their owner's listing
+   * doesn't show yet, kept across restarts: they show over what is read for
+   * that owner until a relist confirms and lists them. */
+  private acknowledged: readonly AcknowledgedProfile[];
+  /** Edits saved before this launch, kept here until a relist under their
+   * owner's binding has listed them. */
+  private readonly restoredAcknowledged: Set<AcknowledgedProfile>;
+  private acknowledgedFor(origin: string, owner: string, pubkey: string) {
+    return this.acknowledged.find(
+      (edit) =>
+        edit.origin === origin &&
+        edit.owner === owner &&
+        edit.pubkey === pubkey,
+    );
+  }
+  /** Shows `edits` and saves them; the promise is settled once saved. */
+  private saveAcknowledged(edits: readonly AcknowledgedProfile[]) {
+    this.acknowledged = freezeArray(edits);
+    return writeAcknowledgedProfiles(this.storage, edits);
+  }
+  private acknowledge(
+    origin: string,
+    owner: string,
+    pubkey: string,
+    fields: Readonly<{ name?: string; picture?: string }>,
+  ) {
+    const kept = this.acknowledgedFor(origin, owner, pubkey);
+    const saving = this.saveAcknowledged([
+      ...this.acknowledged.filter((edit) => edit !== kept),
+      { ...kept, ...fields, origin, owner, pubkey },
+    ]);
+    this.showAcknowledged(origin);
+    this.update();
+    return saving;
+  }
+  /** Shows `pubkey` as it was before an edit that was neither listed nor
+   * kept, as this device still holds it. */
+  private restoreAcknowledged(
+    origin: string,
+    binding: Binding,
+    pubkey: string,
+    before: Readonly<{
+      edit: AcknowledgedProfile | undefined;
+      row: Listing | undefined;
+    }>,
+  ) {
+    const edit = this.acknowledgedFor(origin, binding.viewer, pubkey);
+    this.acknowledged = freezeArray([
+      ...this.acknowledged.filter((entry) => entry !== edit),
+      ...(before.edit ? [before.edit] : []),
+    ]);
+    if (before.row && this.bound.get(origin)?.binding === binding)
+      this.setRow(origin, pubkey, before.row);
+    this.update();
+  }
+  /** Shows each acknowledged edit over the listing read for `origin`'s
+   * signed-in owner. */
+  private showAcknowledged(origin: string) {
+    const owner = this.bound.get(origin)?.binding?.viewer;
+    for (const { pubkey, name, picture, ...edit } of this.acknowledged) {
+      if (edit.origin !== origin || edit.owner !== owner) continue;
+      const row = this.rowOf(origin, pubkey);
+      if (row)
+        this.setRow(
+          origin,
+          pubkey,
+          Object.freeze({
+            ...row,
+            ...(name !== undefined ? { name } : {}),
+            ...(picture !== undefined ? { picture } : {}),
+          }),
+        );
+    }
+  }
+  /** Relists each agent whose edit was acknowledged before this launch, once
+   * its owner's listing for that community is read and lists it; one
+   * acknowledged since is relisted by a fresh refresh. */
+  private reconcileRestored() {
+    if (this.restoredAcknowledged.size)
+      void this.reconcileAcknowledged((edit) =>
+        this.restoredAcknowledged.has(edit),
+      );
+  }
+  /** Relists each agent whose acknowledged edit, of those `select` picks,
+   * its owner's listing doesn't hold yet, while that owner is signed in to
+   * its community and the listing read there lists the agent. */
+  private async reconcileAcknowledged(
+    select: (edit: AcknowledgedProfile) => boolean = () => true,
+  ) {
+    await Promise.all(
+      this.acknowledged
+        .filter(
+          (edit) =>
+            select(edit) &&
+            this.bound.get(edit.origin)?.binding?.viewer === edit.owner &&
+            this.listings.has(edit.origin) &&
+            !!this.rowOf(edit.origin, edit.pubkey) &&
+            // A change under way relists it itself.
+            !this.busy.has(edit.pubkey),
+        )
+        .map((edit) =>
+          this.exclusive(edit.pubkey, async () => {
+            // Not yet a hosted agent here while its type isn't registered.
+            let target: ReturnType<typeof this.hosted>;
+            try {
+              target = this.hosted(edit.pubkey);
+            } catch {
+              return;
+            }
+            const { origin, binding } = target;
+            if (origin !== edit.origin || binding.viewer !== edit.owner) return;
+            if (
+              await this.relist(edit.pubkey, binding.controller.signal, binding)
+            )
+              this.restoredAcknowledged.delete(edit);
+          }).catch((error: unknown) =>
+            console.warn("The agent's listing was not updated yet", error),
+          ),
+        ),
+    );
+  }
+  /** Lists the hosted agent `pubkey` as its provider last published its
+   * profile, name and picture both, once that profile shows every edit the
+   * provider acknowledged for it. A profile that can't be read, doesn't carry
+   * this owner's attestation, or predates an acknowledged edit leaves the
+   * listing as it is: nothing it holds is republished as though the provider
+   * had confirmed it, and the acknowledged edit keeps showing here. Resolves
+   * with whether the listing shows the profile; with `expected`, only while
+   * that is still the agent's binding. */
+  private async relist(
+    pubkey: string,
+    signal: AbortSignal,
+    expected?: Binding,
+  ) {
+    const { agent, origin, binding } = this.hosted(pubkey);
+    if (expected && binding !== expected) return false;
+    const acknowledged = this.acknowledgedFor(origin, binding.viewer, pubkey);
+    const pending: Partial<AcknowledgedProfile> = acknowledged ?? {};
+    const published = await this.publishedProfile(binding, pubkey, signal);
+    if (
+      !published ||
+      (pending.name !== undefined && published.name !== pending.name) ||
+      (pending.picture !== undefined && published.picture !== pending.picture)
+    )
+      return false;
+    // An acknowledged edit shows over the listed record, which then has to be
+    // written even when the row already looks right.
+    const listed = this.rowOf(origin, pubkey);
+    if (
+      (acknowledged ||
+        listed?.name !== published.name ||
+        listed?.picture !== published.picture) &&
+      // A newer record that arrived as this one was sent keeps the edit for
+      // the next relist, which writes over it.
+      !(await this.writeListing(origin, binding, {
+        pubkey,
+        name: published.name,
+        ...(published.picture ? { picture: published.picture } : {}),
+        runtime: agent.type,
+        prior: listed?.prior,
+      }))
+    )
+      return false;
+    if (acknowledged)
+      // Kept if this fails: a later relist lists it again, harmlessly.
+      await this.saveAcknowledged(
+        this.acknowledged.filter((edit) => edit !== acknowledged),
+      ).catch((error: unknown) =>
+        console.warn("The agent's listed profile edit was not cleared", error),
+      );
+    return true;
+  }
+  /** The name and picture `pubkey`'s newest profile on the relay shows, as
+   * its provider published it under this owner's attestation; undefined when
+   * it can't be read or isn't one. */
+  private async publishedProfile(
+    binding: Binding,
+    pubkey: string,
+    signal: AbortSignal,
+  ) {
+    try {
+      const [event, ...extra] = await binding.session.read(
+        [{ kinds: [0], authors: [pubkey], limit: 1, consistency: "strong" }],
+        { signal, priority: "foreground", fresh: true },
+      );
+      if (
+        !event ||
+        extra.length ||
+        event.kind !== 0 ||
+        event.pubkey !== pubkey ||
+        (await attestedOwner(event)) !== binding.viewer
+      )
+        return undefined;
+      const profile = foldProfiles([event]).get(pubkey);
+      if (!profile || profile.nameIsFallback) return undefined;
+      const picture = recordPicture(
+        (JSON.parse(event.content) as { picture?: unknown }).picture,
+      );
+      return { name: profile.name, ...(picture ? { picture } : {}) };
+    } catch (error) {
+      if (!signal.aborted)
+        console.warn("The agent's published profile could not be read", error);
+      return undefined;
+    }
   }
   /** Whether the agent's threads in the channel have sessions of their own,
    * apart from its channel-level conversation: only where its type says it
@@ -8334,18 +8594,50 @@ export class AgentsService extends Service implements Agents {
    * a cut replay are reconciled without extra relay load on clean reconnects.
    * Without the desktop app there are no agents to show. Agents shows its
    * hosted agents from these records alone, so the read uses foreground
-   * capacity: a slow background read must not run out its deadline. */
-  private async readListings(origin: string, binding: Binding) {
-    if (!this.native || this.reading.get(origin) === binding) return false;
-    this.reading.set(origin, binding);
-    const { session, viewer, controller } = binding;
+   * capacity: a slow background read must not run out its deadline. A
+   * `fresh` read waits for one under way, which may predate a change, then
+   * reads the writer's copy, so a lagging replica can't drop a record just
+   * written. Resolves with whether a read landed. */
+  private readListings(
+    origin: string,
+    binding: Binding,
+    fresh = false,
+  ): Promise<boolean> {
+    const current = this.reading.get(origin);
+    if (current?.binding === binding)
+      return fresh
+        ? current.read.then(() => this.readListings(origin, binding, true))
+        : Promise.resolve(false);
+    if (!this.native || this.bound.get(origin)?.binding !== binding)
+      return Promise.resolve(false);
     // Track local writes/removals made while this read is in flight, keeping
     // any edits buffered before the initial read has landed.
     const pending = this.edits.get(origin) ?? new Map<string, Listing | null>();
     this.edits.set(origin, pending);
+    // Under way before it starts, so a change made meanwhile is kept for it.
+    const read = Promise.resolve().then(() =>
+      this.readListingsOnce(origin, binding, fresh, pending),
+    );
+    this.reading.set(origin, { binding, read });
+    return read;
+  }
+  private async readListingsOnce(
+    origin: string,
+    binding: Binding,
+    strong: boolean,
+    pending: Map<string, Listing | null>,
+  ) {
+    const { session, viewer, controller } = binding;
     try {
       const events = await session.read(
-        [{ kinds: [30177], authors: [viewer], limit: 500 }],
+        [
+          {
+            kinds: [30177],
+            authors: [viewer],
+            limit: 500,
+            ...(strong ? { consistency: "strong" as const } : {}),
+          },
+        ],
         { signal: controller.signal, priority: "foreground", fresh: true },
       );
       if (this.bound.get(origin)?.binding !== binding) return false;
@@ -8363,6 +8655,7 @@ export class AgentsService extends Service implements Agents {
           merged.set(pubkey, edit);
       }
       this.listings.set(origin, freezeArray([...merged.values()]));
+      this.showAcknowledged(origin);
       this.edits.delete(origin);
       // Listings read, config up and reconnect each start a run; `moving`
       // makes their overlap safe, on purpose.
@@ -8370,16 +8663,23 @@ export class AgentsService extends Service implements Agents {
     } catch (error) {
       // Before the first read, edits stay for the next attempt; after it, the
       // live list already has them, so drop the temporary in-flight map.
-      if (this.listings.has(origin) && this.edits.get(origin) === pending)
+      if (
+        this.bound.get(origin)?.binding === binding &&
+        this.listings.has(origin) &&
+        this.edits.get(origin) === pending
+      )
         this.edits.delete(origin);
       if (!controller.signal.aborted)
         console.warn("The agent list could not be read", error);
       return false;
     } finally {
-      if (this.reading.get(origin) === binding) this.reading.delete(origin);
+      if (this.reading.get(origin)?.binding === binding)
+        this.reading.delete(origin);
     }
     this.update();
     this.list(origin, binding);
+    // After the update, which shows the agents it lists as hosted here.
+    this.reconcileRestored();
     return true;
   }
   /** Merges live viewer-authored kind 30177 agent records into the community's
@@ -8407,6 +8707,8 @@ export class AgentsService extends Service implements Agents {
       changed = true;
     }
     if (!changed) return;
+    // An edit its provider acknowledged still shows over what is delivered.
+    this.showAcknowledged(origin);
     this.update();
     void this.moveTeams(origin);
   }
@@ -8472,21 +8774,24 @@ export class AgentsService extends Service implements Agents {
     origin: string,
     binding: Binding,
     entry: Omit<Listing, "head"> & { runtime: string },
-  ) {
-    if (this.isDeleting(origin, entry.pubkey)) return;
+  ): Promise<boolean> {
+    if (this.isDeleting(origin, entry.pubkey)) return false;
     const head = this.rowOf(origin, entry.pubkey)?.head;
     const written = await publishAgentRecord(
       binding.session,
       { ...entry, ...(head && { supersedes: head.created_at }) },
       binding.controller.signal,
     );
-    if (this.bound.get(origin)?.binding !== binding) return;
+    if (this.bound.get(origin)?.binding !== binding) return false;
     // A newer record from elsewhere may have arrived while this was sent.
     const row = Object.freeze({ ...entry, ...written });
     const listed = this.rowOf(origin, entry.pubkey);
-    if (!supersedesListing(listed, row)) return;
+    if (!supersedesListing(listed, row))
+      // Listed, unless that newer record is another than this one.
+      return !!listed?.head && listed.head.id === row.head?.id;
     this.setRow(origin, entry.pubkey, row);
     this.update();
+    return true;
   }
   /** Whether its Delete, or its leaving the community at `origin`, started
    * there; in its other communities it is still listed. */
@@ -8526,7 +8831,7 @@ export class AgentsService extends Service implements Agents {
     if (!origin || !binding) return [];
     const listings = this.rowsOf(origin);
     const types = new Map(this.types().map((type) => [type.key, type]));
-    const relay = wssOf(binding.origin);
+    const relay = wssOrigin(binding.origin);
     const shown: Agent[] = [];
     for (const row of listings)
       if (row.runtime && row.name && !here.has(row.pubkey))
@@ -9999,11 +10304,21 @@ export class AgentsService extends Service implements Agents {
   }
 
   /** Reads the agent list from native. Every change is made there first and
-   * then read back here, so the list has one source; Retry reads it again. */
-  async refresh() {
+   * then read back here, so the list has one source; Retry reads it again.
+   * `fresh` also reads each community's agent records again, for a hosted
+   * agent another device made since they were read. */
+  async refresh({ fresh = false } = {}) {
     if (!this.native) return;
     const turn = ++this.listed;
-    await this.readList(this.native, turn);
+    await Promise.all([
+      this.readList(this.native, turn),
+      ...(fresh
+        ? [...this.bound].map(([origin, { binding }]) =>
+            binding ? this.readListings(origin, binding, true) : undefined,
+          )
+        : []),
+    ]);
+    if (fresh) await this.reconcileAcknowledged();
     // A newer read replaced this one: wait until one at least as new lands.
     while (this.listSettled < turn)
       await new Promise<void>((resolve) => {
@@ -10085,10 +10400,11 @@ export class AgentsService extends Service implements Agents {
    * its community lacks, and finishes Delete where connected. Each step
    * is safe to repeat; what fails is tried again on the next refresh or connect. */
   private sync() {
+    this.reconcileRestored();
     for (const [origin, { binding }] of this.bound) {
       if (!binding) continue;
       if (this.listings.has(origin)) this.list(origin, binding);
-      else if (this.reading.get(origin) !== binding) {
+      else if (this.reading.get(origin)?.binding !== binding) {
         const first = this.readListings(origin, binding).then(() => {
           if (this.firstReads.get(origin) === first)
             this.firstReads.delete(origin);

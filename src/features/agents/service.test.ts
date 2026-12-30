@@ -239,6 +239,17 @@ vi.mock("../relay/events", async (original) => {
       proven.has(event) || actual.hasEventProof(event),
   };
 });
+/** Profiles a test treats as carrying the viewer's NIP-OA attestation. */
+const attested = vi.hoisted(() => new WeakSet<object>());
+vi.mock("./owner-attestation", async (original) => {
+  const actual = await original<typeof import("./owner-attestation")>();
+  const { viewer: owner } = await import("./service-testing");
+  return {
+    ...actual,
+    attestedOwner: async (event: Parameters<typeof actual.attestedOwner>[0]) =>
+      attested.has(event) ? owner : actual.attestedOwner(event),
+  };
+});
 const leaveChannels = vi.hoisted(() => vi.fn());
 // The viewer's kind 30177 records, as the community's outbox writes them.
 const records = vi.hoisted(() => ({
@@ -22612,6 +22623,7 @@ const record = (pubkey: string, patch: Partial<RelayEvent> = {}) =>
     ...patch,
   });
 const hostedKey = "e".repeat(64);
+const otherHostedKey = "f".repeat(64);
 /** A cloud agent's record. */
 const hosted = (
   id: string,
@@ -22637,7 +22649,12 @@ function cloud() {
         name: string;
         picture?: string;
         community: string;
-      }): Promise<{ pubkey: string; picture?: string }> => ({
+        signal?: AbortSignal;
+      }): Promise<{
+        pubkey: string;
+        picture?: string;
+        firstAgent?: true;
+      }> => ({
         pubkey: hostedKey,
         ...(picture ? { picture } : {}),
       }),
@@ -22645,7 +22662,16 @@ function cloud() {
     activate: vi.fn(
       async (_: { pubkey: string; auth: readonly string[] }) => {},
     ),
-    profile: vi.fn(async (_: { name: string; picture?: string }) => {}),
+    reregister: vi.fn(
+      async ({
+        pubkey,
+      }: {
+        pubkey: string;
+        name: string;
+        community: string;
+      }): Promise<{ pubkey: string; firstAgent?: true }> => ({ pubkey }),
+    ),
+    profile: vi.fn(async (_: { name?: string; picture?: string }) => {}),
     remove: vi.fn(
       async (_: { pubkey: string; signal?: AbortSignal }) =>
         void steps.push("provider"),
@@ -22817,6 +22843,63 @@ it("shows hosted agents while a slow background read holds the relay's backgroun
     release?.([]);
     await background;
   }
+});
+
+it("reads the owner's agent records again on a fresh refresh, so a hosted agent another device just made shows with its type", async () => {
+  const { service, plugin, session, listed } = await setup();
+  plugin.agents.register(cloud().type);
+  const records = () =>
+    vi
+      .mocked(session.read)
+      .mock.calls.filter(([filters]) => filters[0]?.kinds?.includes(30177));
+  await vi.waitFor(() => expect(records()).toHaveLength(1));
+  await service.refresh();
+  listed.push(
+    record(hostedKey, {
+      content: JSON.stringify({ name: "Sky" }),
+      tags: [
+        ["d", hostedKey],
+        ["runtime", "example/cloud"],
+      ],
+    }),
+  );
+  await service.refresh();
+  expect(service.find(hostedKey)).toBeUndefined();
+  await service.refresh({ fresh: true });
+  expect(service.find(hostedKey)).toMatchObject({
+    name: "Sky",
+    place: "hosted",
+    type: "example/cloud",
+  });
+});
+
+it("keeps a hosted agent it just set up when a lagging replica still lacks its record", async () => {
+  const { service, plugin, session, listed } = await setup();
+  plugin.agents.register(cloud().type);
+  const kept: RelayEvent[] = [];
+  vi.mocked(records.publish).mockImplementation(async (_, row) => {
+    const sent = written(row.supersedes);
+    kept.push(
+      record(row.pubkey, {
+        ...sent.head,
+        content: JSON.stringify({ name: row.name }),
+        tags: [
+          ["d", row.pubkey],
+          ["runtime", row.runtime ?? ""],
+        ],
+      }),
+    );
+    return sent;
+  });
+  vi.mocked(session.read).mockImplementation(async (filters) =>
+    filters[0]?.consistency === "strong" ? [...listed, ...kept] : [...listed],
+  );
+  vi.mocked(session.agentChoices.refresh).mockImplementation(() =>
+    service.refresh({ fresh: true }),
+  );
+  const agent = await service.create({ type: "example/cloud", name: "Sky" });
+  expect(agent).toMatchObject({ pubkey: hostedKey, place: "hosted" });
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sky" });
 });
 
 /** Holds each read of the agent list open; call one to settle it. */
@@ -23133,6 +23216,53 @@ it("retains hosted creation settings across restart and retries without provisio
   expect(storage.get("buzz.agents.unfinished.v1")).not.toContain("Revised.");
 });
 
+it("hands a creation its agent's key before setup, and finishes only that creation's unfinished agent on a retry", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session } = await setup({ storage });
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  const kept: string[] = [];
+  const keep = vi.fn(async (pubkey: string) => {
+    kept.push(pubkey);
+  });
+  keep.mockRejectedValueOnce(new Error("couldn't save"));
+  const creation = { type: "example/cloud", name: "Sky", creation: "signup-1" };
+  await expect(
+    service.create({ ...creation, provisioned: keep }),
+  ).rejects.toThrow("couldn't save");
+  expect(service.find(hostedKey)?.unfinished).toBe(true);
+
+  // Another creation of the same name is another agent, not this one.
+  remote.provision.mockResolvedValueOnce({ pubkey: otherHostedKey });
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow("provider down");
+  expect(remote.provision).toHaveBeenCalledTimes(2);
+  // The provider keys each creation's retries by its own identity.
+  expect(remote.provision.mock.calls[0]?.[0]).toMatchObject({
+    creation: "signup-1",
+  });
+  expect(remote.provision.mock.calls[1]?.[0]).not.toHaveProperty("creation");
+
+  // A listing refresh failing after setup still leaves the key with the caller.
+  vi.mocked(session.agentChoices.refresh).mockRejectedValueOnce(
+    new Error("offline"),
+  );
+  await expect(
+    service.create({ ...creation, provisioned: keep }),
+  ).rejects.toThrow("offline");
+  expect(kept).toEqual([hostedKey]);
+  expect(remote.provision).toHaveBeenCalledTimes(2);
+  expect(service.find(hostedKey)?.unfinished).toBeUndefined();
+  expect(service.find(otherHostedKey)?.unfinished).toBe(true);
+  expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+    session,
+    { pubkey: hostedKey, name: "Sky", runtime: "example/cloud" },
+    expect.any(AbortSignal),
+  );
+});
+
 it("makes a hosted agent with its picture and lists it with that picture", async () => {
   const { service, plugin, session } = await setup();
   const { type, remote } = cloud();
@@ -23224,11 +23354,15 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
   warn.mockRestore();
 });
 
-it("renames a hosted agent through its provider and relists it; its settings are the provider's", async () => {
+it("renames a hosted agent through its provider and relists it as its provider published it; its settings are the provider's", async () => {
   const { service, plugin, session, emit } = await setup();
   const { type, remote } = cloud();
   plugin.agents.register(type);
   await service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(session, {
+    name: "Sea",
+    picture: "https://example.test/sea.png",
+  });
   await service.save(hostedKey, {
     name: "Sea",
     picture: "https://example.test/sea.png",
@@ -23303,6 +23437,566 @@ it("refuses to remove a hosted agent's picture, but still renames one that has n
     signal: expect.any(AbortSignal),
   });
   expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+});
+
+/** Keeps each agent record the service publishes as the relay's listing,
+ * replacing the agent's earlier one, so a fresh read returns it. */
+function keepListings(listed: RelayEvent[]) {
+  vi.mocked(records.publish).mockImplementation(async (_, row) => {
+    const at = listed.findIndex((event) =>
+      event.tags.some(([tag, value]) => tag === "d" && value === row.pubkey),
+    );
+    if (at >= 0) listed.splice(at, 1);
+    const sent = written(row.supersedes);
+    listed.push(
+      record(row.pubkey, {
+        ...sent.head,
+        content: JSON.stringify({
+          name: row.name,
+          ...(row.picture ? { picture: row.picture } : {}),
+        }),
+        tags: [
+          ["d", row.pubkey],
+          ["runtime", row.runtime ?? ""],
+        ],
+      }),
+    );
+    return sent;
+  });
+}
+
+/** The relay's newest profile for the hosted agent, as its provider
+ * publishes it: attested by the viewer unless `attest` is false, and none
+ * at all, as a read that finds nothing, for undefined. */
+function publishProfile(
+  session: { read: unknown },
+  content: { name?: string; picture?: string } | undefined,
+  { attest = true } = {},
+) {
+  const read = vi.mocked(session.read as RelaySession["read"]);
+  const listed = read.getMockImplementation();
+  read.mockImplementation(async (filters, options) => {
+    if (!filters[0]?.kinds?.includes(0))
+      return (await listed?.(filters, options)) ?? [];
+    if (!content) return [];
+    const event = {
+      id: "0".repeat(64),
+      kind: 0,
+      pubkey: hostedKey,
+      created_at: 2,
+      content: JSON.stringify(content),
+      tags: [],
+      sig: "0".repeat(128),
+    };
+    if (attest) attested.add(event);
+    return [event];
+  });
+}
+
+it("lists a name a hosted agent gave itself through its provider before any save, then saves only a new picture", async () => {
+  const { service, plugin, session } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.profile.mockClear();
+  records.publish.mockClear();
+  // The agent renamed itself through its provider: its profile shows the new
+  // name, while this listing still has the one it was made with.
+  publishProfile(session, { name: "Juniper" });
+  await service.adoptPublishedProfile(hostedKey);
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    {
+      pubkey: hostedKey,
+      name: "Juniper",
+      runtime: "example/cloud",
+      supersedes: expect.any(Number),
+    },
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)).toMatchObject({ name: "Juniper" });
+  expect(remote.profile).not.toHaveBeenCalled();
+  // Already listed as published: nothing is written again.
+  records.publish.mockClear();
+  await service.adoptPublishedProfile(hostedKey);
+  expect(records.publish).not.toHaveBeenCalled();
+  // Its avatar then changes the picture alone.
+  const picture = "https://example.test/juniper.png";
+  publishProfile(session, { name: "Juniper", picture });
+  await service.save(hostedKey, { picture });
+  expect(remote.profile).toHaveBeenCalledExactlyOnceWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    picture,
+    signal: expect.any(AbortSignal),
+  });
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    {
+      pubkey: hostedKey,
+      name: "Juniper",
+      picture,
+      runtime: "example/cloud",
+      supersedes: expect.any(Number),
+    },
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)).toMatchObject({ name: "Juniper", picture });
+});
+
+it("saves only the picture while the listing still has the name the agent was made with, and lists the one it gave itself", async () => {
+  const { service, plugin, session } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.profile.mockClear();
+  const picture = "https://example.test/juniper.png";
+  publishProfile(session, { name: "Juniper", picture });
+  await service.save(hostedKey, { picture });
+  expect(remote.profile).toHaveBeenCalledExactlyOnceWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    picture,
+    signal: expect.any(AbortSignal),
+  });
+  expect(service.find(hostedKey)).toMatchObject({ name: "Juniper", picture });
+});
+
+it("republishes nothing from its listing when the provider's profile can't be confirmed, showing only what it just saved", async () => {
+  const { service, plugin, session } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const unconfirmed: [
+    { name?: string; picture?: string } | undefined,
+    { attest?: boolean }?,
+  ][] = [
+    // Nothing found, a profile without this owner's attestation, and one
+    // without a name.
+    [undefined],
+    [{ name: "Juniper" }, { attest: false }],
+    [{}],
+  ];
+  for (const [index, [content, options]] of unconfirmed.entries()) {
+    records.publish.mockClear();
+    remote.profile.mockClear();
+    publishProfile(session, content, options);
+    const picture = `https://example.test/${index}.png`;
+    await service.save(hostedKey, { picture });
+    expect(remote.profile).toHaveBeenCalledOnce();
+    expect(records.publish).not.toHaveBeenCalled();
+    expect(service.find(hostedKey)).toMatchObject({ name: "Sky", picture });
+    await service.adoptPublishedProfile(hostedKey);
+    expect(records.publish).not.toHaveBeenCalled();
+    expect(service.find(hostedKey)).toMatchObject({ name: "Sky", picture });
+  }
+  warn.mockRestore();
+});
+
+it("finishes a hosted profile save once its provider acknowledges it, and lists it on a later refresh when listing it fails", async () => {
+  const { service, plugin, session, listed } = await setup();
+  keepListings(listed);
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  remote.profile.mockClear();
+  records.publish.mockClear();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const picture = "https://example.test/juniper.png";
+  publishProfile(session, { name: "Juniper", picture });
+  records.publish.mockRejectedValueOnce(new Error("offline"));
+  // The save resolves, so the picker records it and never writes the
+  // picture again; the acknowledged picture shows meanwhile.
+  await expect(service.save(hostedKey, { picture })).resolves.toBeUndefined();
+  expect(remote.profile).toHaveBeenCalledOnce();
+  expect(records.publish).toHaveBeenCalledOnce();
+  expect(service.find(hostedKey)).toMatchObject({ picture });
+  await service.save(hostedKey, { picture });
+  expect(remote.profile).toHaveBeenCalledOnce();
+  // A fresh refresh reads the listing, which still lacks it, and lists the
+  // provider's profile, once.
+  await service.refresh({ fresh: true });
+  expect(service.find(hostedKey)).toMatchObject({ name: "Juniper", picture });
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    expect.objectContaining({
+      pubkey: hostedKey,
+      name: "Juniper",
+      picture,
+      runtime: "example/cloud",
+    }),
+    expect.any(AbortSignal),
+  );
+  const listings = records.publish.mock.calls.length;
+  await service.refresh({ fresh: true });
+  expect(records.publish).toHaveBeenCalledTimes(listings);
+  expect(remote.profile).toHaveBeenCalledOnce();
+  warn.mockRestore();
+});
+
+it("keeps an acknowledged hosted rename through a restart before it was listed, and lists it once its profile shows it", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  expect(first.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  records.publish.mockClear();
+
+  // Relaunched once the relay shows the rename, it lists it by itself.
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  publishProfile(again.session, { name: "Sea" });
+  again.plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(records.publish).toHaveBeenCalled());
+  expect(again.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+    again.session,
+    expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+    expect.any(AbortSignal),
+  );
+  expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+    hostedKey,
+  );
+});
+
+it("finishes a hosted rename only once it is listed or kept on this device, waiting for that write", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  const write = storage.set.bind(storage);
+  const kept = vi.spyOn(storage, "set");
+  const edits = "buzz.agents.acknowledged-profiles.v1";
+  kept.mockImplementationOnce(async (key, value) => {
+    if (key === edits) throw new Error("disk full");
+    return write(key, value);
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.save(hostedKey, { name: "Sea" })).rejects.toThrow(
+    "couldn't list or keep it",
+  );
+  // Shown as it was, so saving again sends it again.
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sky" });
+  let release = () => {};
+  kept.mockImplementationOnce(async (key, value) => {
+    if (key === edits)
+      await new Promise<void>((resolve) => (release = resolve));
+    return write(key, value);
+  });
+  let saved = false;
+  const saving = service.save(hostedKey, { name: "Sea" }).then(() => {
+    saved = true;
+  });
+  await settle();
+  expect(saved).toBe(false);
+  release();
+  await saving;
+  expect(storage.get(edits)).toContain("Sea");
+  warn.mockRestore();
+});
+
+it.each([
+  ["can't be kept", false],
+  ["is kept", true],
+])(
+  "keeps a rename saved before another owner signed in to its owner when it %s, showing the new owner none of it",
+  async (_, lands) => {
+    const storage = memoryStorage();
+    const { service, plugin, session, listed, signIn } = await setup({
+      storage,
+    });
+    keepListings(listed);
+    plugin.agents.register(cloud().type);
+    await service.create({ type: "example/cloud", name: "Sky" });
+    // A replica that hasn't seen the rename yet, so the listing waits.
+    publishProfile(session, { name: "Sky" });
+    const edits = "buzz.agents.acknowledged-profiles.v1";
+    const write = storage.set.bind(storage);
+    let finish = (_landed: boolean) => {};
+    let held = true;
+    vi.spyOn(storage, "set").mockImplementation(async (key, value) => {
+      if (key === edits && held) {
+        held = false;
+        const landed = await new Promise<boolean>(
+          (resolve) => (finish = resolve),
+        );
+        if (!landed) throw new Error("disk full");
+      }
+      return write(key, value);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const saving = service.save(hostedKey, { name: "Sea" });
+    const result = saving.then(
+      () => "saved",
+      () => "failed",
+    );
+    await vi.waitFor(() => expect(held).toBe(false));
+    const other = "c".repeat(64);
+    signIn(other);
+    await settle();
+    const shown = service.find(hostedKey);
+    finish(lands);
+    expect(await result).toBe(lands ? "saved" : "failed");
+    await settle();
+    expect(service.find(hostedKey)).toEqual(shown);
+    const kept = JSON.parse(storage.get(edits) ?? "null");
+    expect(kept?.edits ?? []).toEqual(
+      lands ? [expect.objectContaining({ owner: viewer, name: "Sea" })] : [],
+    );
+    warn.mockRestore();
+  },
+);
+
+it("relists a rename kept before a restart once its owner's listing is read and its profile shows it, after early tries", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  records.publish.mockClear();
+
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  // At launch the listing can't be read, then the profile lags the rename.
+  vi.mocked(again.session.read).mockRejectedValueOnce(new Error("offline"));
+  publishProfile(again.session, { name: "Sky" });
+  again.plugin.agents.register(cloud().type);
+  await again.service.refresh();
+  await settle();
+  expect(again.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  expect(records.publish).not.toHaveBeenCalled();
+  publishProfile(again.session, { name: "Sea" });
+  await again.service.refresh();
+  await vi.waitFor(() =>
+    expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+      again.session,
+      expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+      expect.any(AbortSignal),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+      hostedKey,
+    ),
+  );
+});
+
+it("relists a rename kept before a restart as soon as its owner's late listing arrives, with its type already installed", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  records.publish.mockClear();
+
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  // The community's records can't be read once it reconnects.
+  const read = vi.mocked(again.session.read);
+  const relay = read.getMockImplementation();
+  let reachable = false;
+  read.mockImplementation(async (filters, options) => {
+    if (!reachable && filters[0]?.kinds?.includes(30177))
+      throw new Error("offline");
+    return (await relay?.(filters, options)) ?? [];
+  });
+  publishProfile(again.session, { name: "Sea" });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  again.connect(false);
+  again.connect(true);
+  await settle();
+  again.plugin.agents.register(cloud().type);
+  await settle();
+  expect(records.publish).not.toHaveBeenCalled();
+  reachable = true;
+  await again.service.refresh();
+  await vi.waitFor(() =>
+    expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+      again.session,
+      expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+      expect.any(AbortSignal),
+    ),
+  );
+  warn.mockRestore();
+});
+
+it("keeps showing an acknowledged rename over live records and reconnect reads until its profile confirms it", async () => {
+  const { service, plugin, session, listed, emit, recover } = await setup();
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  const now = Math.floor(Date.now() / 1000);
+  // A newer record delivered live, and an older replay, both still lack it.
+  emit({ events: [hosted("live-newer", now + 30, "Sky")] });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  emit({ events: [hosted("replay-older", now - 60, "Old Sky")], replay: true });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // A reconnect's read of the records shows it over what it lists too.
+  recover(false);
+  await settle();
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // Once its profile shows the rename, a refresh lists it.
+  publishProfile(session, { name: "Sea" });
+  await service.refresh({ fresh: true });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+    expect.any(AbortSignal),
+  );
+});
+
+it("keeps an acknowledged rename for the next relist when a newer record arrives live while its listing is sent", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed, emit } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  const edits = "buzz.agents.acknowledged-profiles.v1";
+  expect(storage.get(edits)).toContain(hostedKey);
+  // The profile now shows it, but another device's newer record arrives
+  // while this one's listing is being sent.
+  publishProfile(session, { name: "Sea" });
+  const later = Math.floor(Date.now() / 1000) + 60;
+  vi.mocked(records.publish).mockImplementationOnce(async (_, row) => {
+    emit({ events: [hosted("elsewhere", later, "Coral")] });
+    return written(row.supersedes);
+  });
+  await service.refresh({ fresh: true });
+  expect(storage.get(edits)).toContain(hostedKey);
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // The next relist writes over that record, and the edit is done.
+  await service.refresh({ fresh: true });
+  await vi.waitFor(() => expect(storage.get(edits)).not.toContain(hostedKey));
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    expect.objectContaining({ name: "Sea", supersedes: later }),
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+});
+
+it("finishes an acknowledged rename whose own record arrived live before its send returned", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed, emit } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  publishProfile(session, { name: "Sea" });
+  vi.mocked(records.publish).mockImplementationOnce(async (_, row) => {
+    const sent = written(row.supersedes);
+    emit({ events: [hosted(sent.head.id, sent.head.created_at, "Sea")] });
+    return sent;
+  });
+  await service.refresh({ fresh: true });
+  await vi.waitFor(() =>
+    expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+      hostedKey,
+    ),
+  );
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+});
+
+it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
+  const { service, plugin, session, listed } = await setup();
+  keepListings(listed);
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  records.publish.mockClear();
+  // A replica that hasn't seen the rename yet.
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  expect(remote.profile).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "Sea" }),
+  );
+  expect(records.publish).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  await service.refresh({ fresh: true });
+  expect(records.publish).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  // Once the relay shows it, a refresh lists it.
+  publishProfile(session, { name: "Sea" });
+  await service.refresh({ fresh: true });
+  expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+    session,
+    expect.objectContaining({
+      pubkey: hostedKey,
+      name: "Sea",
+      runtime: "example/cloud",
+    }),
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+});
+
+it("saves only a hosted agent's new name, listing the picture its provider stored rather than an older one here", async () => {
+  const { service, plugin, session } = await setup();
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  const stale = "https://example.test/sky.png";
+  const stored = "https://example.test/later.png";
+  await service.create({ type: "example/cloud", name: "Sky", picture: stale });
+  remote.profile.mockClear();
+  // Another device changed the picture since this listing was read.
+  publishProfile(session, { name: "Sea", picture: stored });
+  await service.save(hostedKey, { name: "Sea" });
+  expect(remote.profile).toHaveBeenLastCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    name: "Sea",
+    signal: expect.any(AbortSignal),
+  });
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    {
+      pubkey: hostedKey,
+      name: "Sea",
+      picture: stored,
+      runtime: "example/cloud",
+      supersedes: expect.any(Number),
+    },
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)).toMatchObject({
+    name: "Sea",
+    picture: stored,
+  });
+  // A rename that repeats the picture it has sends the name alone.
+  remote.profile.mockClear();
+  publishProfile(session, { name: "Sky", picture: stored });
+  await service.save(hostedKey, { name: "Sky", picture: stored });
+  expect(remote.profile).toHaveBeenLastCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    name: "Sky",
+    signal: expect.any(AbortSignal),
+  });
+  // Nothing changed: nothing is sent.
+  remote.profile.mockClear();
+  await service.save(hostedKey, { name: " Sky ", picture: stored });
+  expect(remote.profile).not.toHaveBeenCalled();
 });
 
 it("says a hosted agent wasn't archived when its community advertises no archive authority and its provider fails", async () => {
@@ -25129,9 +25823,10 @@ it("keeps what it lists when the community's records cannot be read", async () =
     name: "Sea",
     place: "hosted",
   });
-  // The next read that succeeds keeps it too.
+  // The next read that succeeds keeps it too. (The rename read the agent's
+  // profile back once as well.)
   await service.save(bot, { name: "Echo Two" });
-  await vi.waitFor(() => expect(read.mock.calls.length).toBe(reads + 2));
+  await vi.waitFor(() => expect(read.mock.calls.length).toBe(reads + 3));
   await settle();
   expect(service.find(hostedKey)).toMatchObject({
     name: "Sea",
@@ -34828,7 +35523,7 @@ describe("full external agent access", () => {
     const readFile = vi.fn(
       async (_agent: Agent<Config>, _path: string, signal: AbortSignal) => {
         await held;
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         return new TextEncoder().encode("notes");
       },
     );

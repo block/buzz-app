@@ -136,6 +136,8 @@ async function fixture({
       canUseRemoteAgents: false,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   const dispose = startKnownCommunitiesSync({
@@ -310,6 +312,8 @@ it("halts on a 200 list the real client cannot read, forgetting no membership", 
         canUseRemoteAgents: false,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,

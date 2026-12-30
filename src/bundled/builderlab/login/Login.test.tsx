@@ -19,6 +19,8 @@ const credential: Credential = {
     canUseRemoteAgents: true,
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
+    canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 };
 it("shows a desktop requirement in the browser", () => {
@@ -70,6 +72,8 @@ it("shows a signed-in confirmation when email is unavailable", async () => {
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   render(<Login session={session} available active={() => true} />);

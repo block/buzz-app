@@ -26,6 +26,11 @@ already-verified exact DM stays usable; opening a missing one still requires a
 selectable agent. Known-archived agents and agents confirmed absent from a complete
 inventory do not keep a pinned conversation.
 
+While a hosted provider has the account in its first-agent onboarding rollout
+(`remote.welcome.rollout`), the page, the chooser, the sidebar and search call
+Bestie "Your agent"; otherwise it is Bestie as before. Either way a first agent
+made here opens its ordinary DM with the local welcome below.
+
 The page uses the ordinary conversation owners for history, drafts, sending,
 threads and unread state. `BestieConversation` owns the local welcome. Its
 workspace reuses Messages’ tab state and tab host, with a retained main

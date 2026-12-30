@@ -1187,6 +1187,11 @@ export type AgentType<Config = unknown> = {
   /** A brought-over agent's config: `config` from `defaults` with whatever of
    * `carry` the type has a place for. Without it, all of `carry` stays behind. */
   adopt?(carry: Carry, config: Config): Config;
+  /** The config a new agent can be created with as is, choosing what the
+   * creation form would suggest, such as a provider's recommended model, so
+   * one can be made without the form. Never starts sign-in: it rejects while
+   * signed out or when nothing can be suggested. */
+  startingConfig?(signal: AbortSignal): Promise<Config>;
   /** Recognize a published catalog runtime and seed this type's import draft.
    * Return undefined when its runtime/provider cannot be preserved by this type. */
   importShared?(source: {
@@ -1459,6 +1464,9 @@ export type RemoteAgentType = Readonly<{
       picture?: string;
       community: string;
       config?: unknown;
+      /** The caller's creation identity, from `NewAgent`: a retry of it makes
+       * the same agent, never one another creation of the same name made. */
+      creation?: string;
       signal: AbortSignal;
     }>,
   ): Promise<Readonly<{ pubkey: string; picture?: string }>>;
@@ -1475,12 +1483,13 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<void>;
-  /** Publishes its profile with this name and picture (an HTTPS image URL). */
+  /** Publishes its profile with this name, this picture (an HTTPS image URL),
+   * or both; the provider keeps whichever is left out. */
   profile(
     input: Readonly<{
       pubkey: string;
       community: string;
-      name: string;
+      name?: string;
       picture?: string;
       signal: AbortSignal;
     }>,
@@ -1517,6 +1526,36 @@ export type RemoteAgentType = Readonly<{
         signal: AbortSignal;
       }>,
     ): Promise<void>;
+  }>;
+  /** A new customer's first agent: whether the provider sets it up without
+   * asking, and the greeting it starts in their private chat. A provider
+   * without it, or that fails, only means no automatic setup or greeting. */
+  welcome?: Readonly<{
+    /** Whether the signed-in account is in the provider's rollout of this
+     * first-agent experience, whichever sign-in it is; false when unknown.
+     * Its provider's `subscribe` says when it may change. */
+    rollout?(): boolean;
+    /** The account signed in and its sign-in's session revision, when the
+     * provider verified this sign-in as that account's own signup and lets its
+     * first agent be set up without asking; undefined for any other sign-in,
+     * or when the provider declines. */
+    signup?(
+      input: Readonly<{ signal: AbortSignal }>,
+    ): Promise<Readonly<{ account: string; signIn: string }> | undefined>;
+    /** Has the owner's agent `pubkey` greet them in their private chat
+     * `solo`, once. Without `solo`, it only names the chat already recorded
+     * for that agent, if any. With `afterAvatar`, once the greeting has
+     * started there, the agent continues onboarding there after its owner
+     * saved its avatar, with the same turn on every retry. */
+    greet?(
+      input: Readonly<{
+        pubkey: string;
+        community: string;
+        solo?: string;
+        afterAvatar?: true;
+        signal: AbortSignal;
+      }>,
+    ): Promise<FirstGreeting>;
   }>;
   /** Shows its owner the agent's attention as its provider holds and runs it.
    * Without it, its agents show no attention. */
@@ -1571,6 +1610,15 @@ export type HostedToolCall = Readonly<{
   root?: string;
   name: string;
   args: Readonly<Record<string, unknown>>;
+}>;
+/** What a first greeting came to: `started` now or earlier, `not-ready`
+ * while the chat is not yet the private two-member chat, `ineligible` for a
+ * returning customer or when another agent or chat holds the greeting, and
+ * `denied` when the agent's turn was not admitted. */
+export type FirstGreeting = Readonly<{
+  status: "started" | "not-ready" | "ineligible" | "denied";
+  agent?: string;
+  solo?: string;
 }>;
 /** A hosted agent's attention as its provider shows it to the owner:
  * `shown` false when the provider shows none to this owner, as when it denies
@@ -1819,6 +1867,14 @@ export type NewAgent = Readonly<{
    * uploaded. `create` writes nothing, with `CommunityChanged`, if another
    * one is selected. */
   community?: string;
+  /** The caller's own identity for this creation, kept with a hosted agent's
+   * unfinished setup: `create` again with the same one finishes that agent,
+   * and one with another, or none, never does. */
+  creation?: string;
+  /** Called with a hosted agent's key once its unfinished setup is saved,
+   * before it is set up, so the caller can keep it: a later failure leaves
+   * that agent to finish. A rejection fails `create`; the setup stays. */
+  provisioned?: (pubkey: string) => unknown;
 }>;
 /** A plugin's recommended agent setup for this launch,
  * `{recommendedBy?, description?, candidates}`; see `Agents.recommend`. */
@@ -1837,6 +1893,12 @@ export type ModelSettings = Readonly<{
  * it, and leaving it out keeps it. */
 export type NoteChange = Readonly<{ note?: PluginNote | null }>;
 export type Agents = {
+  /** Reads the agent list again; `fresh` also reads each community's hosted
+   * listing, for an agent another device made since. */
+  refresh(options?: { fresh?: boolean }): Promise<void>;
+  /** Lists a hosted agent as its provider last published its profile, such
+   * as a name it gave itself, which leaves this listing as it was. */
+  adoptPublishedProfile(pubkey: string): Promise<void>;
   readonly invocationSubthreads?: true;
   readonly invocationIntentVersion?: 1;
   readonly invocationTurnContext?: true;

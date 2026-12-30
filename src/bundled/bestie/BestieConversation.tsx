@@ -91,6 +91,7 @@ import {
   bestieInlineTarget,
 } from "./routes";
 import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
+import type { BestieWords } from "./words";
 import styles from "./PinnedBestie.module.css";
 
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
@@ -102,6 +103,7 @@ export function BestieConversation({
   navigator,
   navigation,
   channel,
+  words,
   agent,
   community,
   icon,
@@ -113,6 +115,7 @@ export function BestieConversation({
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
   channel: ChannelSummary;
+  words: BestieWords;
   agent: { pubkey: string; name: string; picture?: string | undefined };
   community?: string | undefined;
   icon: ReactNode;
@@ -701,7 +704,7 @@ export function BestieConversation({
                 <Panel flat>
                   <PanelWorkspace
                     main
-                    label="Bestie conversation tabs"
+                    label={words.conversationTabs}
                     focusOnMount={false}
                     value={secondary.selectedMain}
                     select={(id) =>
@@ -792,6 +795,7 @@ export function BestieConversation({
                                         name={bestie}
                                         picture={agent.picture}
                                         community={community}
+                                        choosingAgain={words.choosingAgain}
                                       />
                                     ) : undefined
                                   }
@@ -802,7 +806,7 @@ export function BestieConversation({
                                   onOpenThread={openThread}
                                 />
                                 <ConversationComposer
-                                  label={`Message ${bestie}`}
+                                  label={words.message(bestie)}
                                   shown={
                                     secondary.selectedMain === "conversation"
                                   }
@@ -848,7 +852,7 @@ export function BestieConversation({
                 {sideItems.length > 0 && (
                   <Panel flat joined>
                     <PanelWorkspace
-                      label="Bestie panel tabs"
+                      label={words.panelTabs}
                       items={sideItems}
                       value={secondary.selectedTab}
                       select={secondary.selectPanelTab}

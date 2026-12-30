@@ -361,6 +361,7 @@ function setup(
       return () => listeners.delete(listener);
     },
     find: (pubkey: string) => snapshot.agents.find((a) => a.pubkey === pubkey),
+    refresh: async () => {},
     relay: () => undefined,
     handle: () => undefined,
     canConnectExternal: () => false,
@@ -570,6 +571,7 @@ function setup(
     restoreSettings: async () => {},
     readNote: () => undefined,
     setNote: async () => {},
+    adoptPublishedProfile: async () => {},
   } satisfies Agents;
   const disconnected = { status: "disconnected", generation: 0, scope };
   const relay = {

@@ -1,3 +1,11 @@
+import {
+  DEFAULT_HOLD_MS,
+  freshJoinsHeld,
+  holdDefaultChannel,
+} from "../channels/default-hold";
+import { recordCoveredJoin } from "./covered-join";
+import { relayPartition } from "../relay/partition";
+import { communityDestination } from "./destination";
 import { keptHandle } from "../profiles/share-time-zone";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import {
@@ -127,6 +135,7 @@ export async function completeJoin({
   publish,
   communities,
   current,
+  covered = () => undefined,
 }: {
   community: string;
   membership: Membership;
@@ -136,13 +145,46 @@ export async function completeJoin({
   publish?: PersonalProfile | undefined;
   communities: Pick<Communities, "joined" | "snapshot">;
   current: Current;
+  /** The signed-in hosted session that covers this community now, by its
+   * revision, so its provider may set up the member's first conversation;
+   * asked as the membership is saved. */
+  covered?: () => string | undefined;
 }): Promise<boolean> {
   let transaction = entry;
+  // A first join counts for the sign-in that covered it from start to finish:
+  // one that changes meanwhile mustn't get credit for another's join.
+  const coveredAtStart = covered();
+  // So is the viewer: a join counts only for the one it began under.
+  const viewer = communities.snapshot().viewer;
   let next: PersonalProfile;
+  // A profile this join published before a lost confirmation or a restart is
+  // still its first, for the same viewer under the same covering sign-in; any
+  // other profile there predates the join.
+  const ownFirst = (record?: PendingJoin) =>
+    !!record?.fresh &&
+    record.fresh.viewer === viewer &&
+    record.fresh.signIn === coveredAtStart;
+  // Whether the member had no profile in this community before this join.
+  let fresh = !found.exists || ownFirst(transaction);
   if (publish) {
     transaction = journal?.begin(community, publish);
     const read = await inspectProfile(community);
     if (!current(transaction)) return false;
+    const earlier = transaction?.fresh;
+    fresh = !read.exists || ownFirst(transaction);
+    // Kept before anything is published, so a retry or restart knows.
+    if (
+      !read.exists &&
+      transaction &&
+      journal &&
+      viewer &&
+      coveredAtStart &&
+      (earlier?.viewer !== viewer || earlier.signIn !== coveredAtStart)
+    )
+      transaction = journal.markFresh(transaction, {
+        signIn: coveredAtStart,
+        viewer,
+      });
     next =
       read.exists && profilesEqual(publish, read.profile)
         ? publish
@@ -183,6 +225,17 @@ export async function completeJoin({
     next = found.exists ? found.profile : communities.snapshot().profile;
   }
   if (!current(transaction)) return false;
+  // Set before the membership, and so Messages, exists.
+  const signIn =
+    fresh && viewer && communities.snapshot().viewer === viewer
+      ? covered()
+      : undefined;
+  if (viewer && signIn) {
+    // A configured ID resolves to its relay, as the session's scope does.
+    const scope = relayPartition(communityDestination(community).url, viewer);
+    if (signIn === coveredAtStart) recordCoveredJoin(scope, signIn);
+    if (freshJoinsHeld()) holdDefaultChannel(scope, DEFAULT_HOLD_MS);
+  }
   communities.joined(
     membership,
     profileDefault(next, communities.snapshot().profile, community),

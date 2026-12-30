@@ -44,6 +44,8 @@ async function fixture(first = EXPIRED) {
         canUseRemoteAgents: false,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,

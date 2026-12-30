@@ -5,10 +5,15 @@ import {
 } from "./destination";
 import type { PersonalProfile } from "./service";
 
+/** The join's verified first profile in its community: none was there
+ * before it, under `viewer`, while the hosted sign-in `signIn` covered it. */
+export type FreshJoin = { signIn: string; viewer: string };
+
 export type PendingJoin = {
   id: string;
   community: string;
   profile?: PersonalProfile;
+  fresh?: FreshJoin;
 };
 
 /** The journal's own storage failures: this client's copy, safe to show as is. */
@@ -31,7 +36,11 @@ export function createJoinJournal(viewer: string) {
               typeof entry.profile.name !== "string" ||
               typeof entry.profile.picture !== "string" ||
               (entry.profile.about !== undefined &&
-                typeof entry.profile.about !== "string")))
+                typeof entry.profile.about !== "string"))) ||
+          (entry.fresh !== undefined &&
+            (!entry.fresh ||
+              typeof entry.fresh.signIn !== "string" ||
+              typeof entry.fresh.viewer !== "string"))
         )
           throw new Error();
         try {
@@ -83,19 +92,28 @@ export function createJoinJournal(viewer: string) {
     begin(community: string, profile?: PersonalProfile): PendingJoin {
       const entries = read();
       community = communityDestination(community).url;
-      const draft =
-        profile ??
-        entries.filter((item) => item.community === community).at(-1)?.profile;
+      const earlier = entries
+        .filter((item) => item.community === community)
+        .at(-1);
+      const draft = profile ?? earlier?.profile;
+      // A first profile this join already verified stays its own on retry.
       const entry = {
         id: crypto.randomUUID(),
         community,
         ...(draft ? { profile: draft } : {}),
+        ...(earlier?.fresh ? { fresh: earlier.fresh } : {}),
       };
       save([
         ...entries.filter((item) => item.community !== entry.community),
         entry,
       ]);
       return entry;
+    },
+    /** Keeps `fresh` with `entry`, as the same record. */
+    markFresh(entry: PendingJoin, fresh: FreshJoin): PendingJoin {
+      const marked = { ...entry, fresh };
+      save(read().map((item) => (item.id === entry.id ? marked : item)));
+      return marked;
     },
     current: (entry: PendingJoin) =>
       read().some(

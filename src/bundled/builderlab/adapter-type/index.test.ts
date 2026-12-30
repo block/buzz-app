@@ -18,23 +18,29 @@ const config = {
   reasoningEffort: "high",
   subject: "account-a",
 };
-const response = (value: unknown): HostResponse => ({
-  status: 200,
+const response = (value: unknown, status = 200): HostResponse => ({
+  status,
   headers: {},
   body: JSON.stringify(value),
 });
+let storage = new Map<string, string>();
 beforeEach(() => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
-  const storage = new Map<string, string>();
+  storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
+    get length() {
+      return storage.size;
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
   });
 });
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function fixture(subject = "account-a") {
@@ -44,6 +50,8 @@ async function fixture(subject = "account-a") {
     canUseRemoteAgents: true,
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
+    canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   };
   const session = createTestSession(
     async () => ({ revision: "credential", account }),
@@ -369,6 +377,8 @@ it("rejects a stop at once when signed out, without signing in or reaching Build
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   const session = createTestSession(acquire, undefined, {
@@ -424,6 +434,7 @@ it("sends the picture when provisioning and publishes profile changes through Be
     picture,
   });
   expect(h.bodies()[0]).toMatchObject({ agent_picture_url: picture });
+  // A rename alone leaves the picture out, so Beekeeper keeps it.
   await h.remote.profile({
     pubkey,
     community: provision.community,
@@ -437,7 +448,6 @@ it("sends the picture when provisioning and publishes profile changes through Be
         agent_pubkey: pubkey,
         community_url: provision.community,
         agent_name: "Sea",
-        agent_picture_url: "",
       }),
     }),
   );
@@ -519,9 +529,62 @@ it("refuses instructions the provider cannot take, and an agent it does not list
   );
 });
 
+it("names only a signup's account for automatic setup, and asks Beekeeper for the greeting, never starting sign-in", async () => {
+  const h = await fixture();
+  const solo = "55555555-5555-4555-8555-555555555555";
+  const signal = new AbortController().signal;
+  expect(await h.remote.welcome?.signup?.({ signal })).toBeUndefined();
+  h.account.canStartFirstAgentOnboarding = true;
+  expect(await h.remote.welcome?.signup?.({ signal })).toEqual({
+    account: "account-a",
+    signIn: "credential",
+  });
+  h.request.mockResolvedValueOnce(
+    response({ status: 1, agent_pubkey: pubkey, solo_id: solo }),
+  );
+  expect(
+    await h.remote.welcome?.greet?.({
+      pubkey,
+      community: provision.community,
+      solo,
+      signal,
+    }),
+  ).toEqual({ status: "started", agent: pubkey, solo });
+  expect(h.bodies()).toEqual([
+    { agent_pubkey: pubkey, community_url: provision.community, solo_id: solo },
+  ]);
+  h.request.mockClear();
+  h.session.signOut();
+  const acquire = vi.spyOn(h.session, "ensureSignedIn");
+  await expect(
+    h.remote.welcome?.greet?.({
+      pubkey,
+      community: provision.community,
+      signal,
+    }),
+  ).rejects.toThrow("Sign in to Builderlab first.");
+  await expect(h.remote.welcome?.signup?.({ signal })).rejects.toThrow();
+  expect(acquire).not.toHaveBeenCalled();
+  expect(h.request).not.toHaveBeenCalled();
+});
+
 it("offers no attention session once the account loses remote agents in the same sign-in", async () => {
   const h = await fixture();
   expect(h.remote.attention?.session?.()).toBeDefined();
   h.account.canUseRemoteAgents = false;
   expect(h.remote.attention?.session?.()).toBeUndefined();
+});
+
+it("starts a new agent only on a model the catalog suggests, never starting sign-in", async () => {
+  const h = await fixture();
+  const signal = new AbortController().signal;
+  await expect(h.type.startingConfig?.(signal)).rejects.toThrow(
+    "Builderlab didn’t suggest a model for a new agent.",
+  );
+  h.session.signOut();
+  const acquire = vi.spyOn(h.session, "ensureSignedIn");
+  await expect(h.type.startingConfig?.(signal)).rejects.toThrow(
+    "Sign in to Builderlab first.",
+  );
+  expect(acquire).not.toHaveBeenCalled();
 });

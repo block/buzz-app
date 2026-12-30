@@ -24,6 +24,10 @@ export function relayOrigin(input: string): string {
   return url.origin;
 }
 
+/** The `wss://` URL of a community, as agents and their providers know it. */
+export const wssOrigin = (origin: string) =>
+  relayOrigin(origin).replace(/^https:/, "wss:");
+
 /**
  * A community address as a person types it: a bare host is assumed to be a
  * secure relay. Saved IDs never take this path, so an alias stays a non-URL.

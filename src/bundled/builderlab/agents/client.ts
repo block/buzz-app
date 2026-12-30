@@ -1,8 +1,10 @@
 import { transientStatus } from "../../../features/relay/errors";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
+import { abortable } from "../../../shared/abortable";
 import { invoke } from "@tauri-apps/api/core";
 import { nativeIdentityEnabled } from "../../../features/identity/service";
+import type { FirstGreeting } from "../../../features/agents/service";
 import type {
   HostResponse,
   NipOaAuthorization,
@@ -98,6 +100,9 @@ function modelSelectionStatus(
   }
 }
 
+const named = (value: unknown) =>
+  typeof value === "string" && value ? value : undefined;
+
 export const MAX_INSTRUCTIONS_LENGTH = 20_000;
 const AGENT_NAME = /^[\w .-]{1,64}$/;
 const INVALID_NAME =
@@ -118,6 +123,17 @@ function resultStatus(value: unknown) {
       ? value
       : "";
 }
+
+/** Whether a protobuf status is `number` or a name ending in `suffix`. */
+const statusIs = (value: unknown, number: number, suffix: string) =>
+  value === number || (typeof value === "string" && value.endsWith(suffix));
+
+const GREETING_STATUSES = [
+  [1, "STARTED", "started"],
+  [2, "NOT_ELIGIBLE", "ineligible"],
+  [4, "SOLO_NOT_READY", "not-ready"],
+  [5, "DENIED", "denied"],
+] as const;
 
 function agentStatus(value: unknown): RemoteAgent["status"] {
   const status = String(value ?? "")
@@ -193,10 +209,14 @@ export function createAgentClient(
     if (response.status !== 401) return;
     throw Object.assign(new Error(UNAUTHORIZED), { status: 401 });
   }
+  /** Posts to Beekeeper. Only a request safe to repeat may `abandon` its
+   * answer when `signal` aborts; any other keeps its caller until the native
+   * write settles, so writes stay in order. */
   async function request(
     path: string,
     body: unknown,
     signal: AbortSignal,
+    abandon = false,
   ): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     const credential = await remoteCredential(
@@ -205,7 +225,7 @@ export function createAgentClient(
     );
     let response: HostResponse;
     try {
-      response = await session.request(credential, {
+      const sent = session.request(credential, {
         path: `/v3/beekeeper/${path}`,
         method: "POST",
         headers: {
@@ -214,6 +234,7 @@ export function createAgentClient(
         },
         body: JSON.stringify(body),
       });
+      response = await (abandon ? abortable(sent, signal) : sent);
     } catch {
       check(credential, signal);
       throw new BuilderlabUnavailable("Could not reach Builderlab. Try again.");
@@ -255,7 +276,7 @@ export function createAgentClient(
     return retryRead(
       (signal) => {
         check(credential, signal);
-        return request(path, body, signal);
+        return request(path, body, signal, true);
       },
       signal,
       isRetryableAgentRead,
@@ -628,28 +649,64 @@ export function createAgentClient(
         signal,
       );
     },
-    /** Republishes the agent's profile; Beekeeper keeps the stored picture when none is sent. */
+    /** Republishes the agent's profile with the name, the picture or both;
+     * Beekeeper keeps the stored value of whichever is not sent. */
     async updateProfile(
       profile: Readonly<{
         pubkey: string;
         community: string;
-        name: string;
+        name?: string;
         picture?: string;
       }>,
       signal: AbortSignal,
     ): Promise<void> {
-      const agentName = profile.name.trim();
-      if (!AGENT_NAME.test(agentName)) throw new Error(INVALID_NAME);
+      const agentName = profile.name?.trim();
+      if (agentName !== undefined && !AGENT_NAME.test(agentName))
+        throw new Error(INVALID_NAME);
+      if (agentName === undefined && profile.picture === undefined)
+        throw new Error("Change the agent's name or picture.");
       await request(
         "update-agent-profile",
         {
           agent_pubkey: profile.pubkey,
           community_url: profile.community,
-          agent_name: agentName,
-          agent_picture_url: profile.picture ?? "",
+          ...(agentName === undefined ? {} : { agent_name: agentName }),
+          ...(profile.picture === undefined
+            ? {}
+            : { agent_picture_url: profile.picture }),
         },
         signal,
       );
+    },
+    /** Starts the owner's agent's greeting in their private chat, once. */
+    async startFirstGreeting(
+      greeting: Readonly<{
+        pubkey: string;
+        community: string;
+        solo?: string;
+        afterAvatar?: true;
+      }>,
+      signal: AbortSignal,
+    ): Promise<FirstGreeting> {
+      const result = await request(
+        "start-first-greeting",
+        {
+          agent_pubkey: greeting.pubkey,
+          community_url: greeting.community,
+          ...(greeting.solo ? { solo_id: greeting.solo } : {}),
+          ...(greeting.afterAvatar ? { after_avatar: true } : {}),
+        },
+        signal,
+        true,
+      );
+      const status = GREETING_STATUSES.find(([number, suffix]) =>
+        statusIs(result.status, number, suffix),
+      )?.[2];
+      const agent = named(result.agent_pubkey);
+      const solo = named(result.solo_id);
+      if (!status || (agent !== undefined && !/^[0-9a-f]{64}$/.test(agent)))
+        throw new Error("Builderlab returned an invalid greeting.");
+      return { status, ...(agent ? { agent } : {}), ...(solo ? { solo } : {}) };
     },
     async delete(
       agent: Pick<RemoteAgent, "id">,
@@ -738,6 +795,8 @@ export function createAgentClient(
         intent: RegistrationIntent,
       ) => void,
       picture?: string,
+      /** The caller's creation identity: its retries replay its own UUID. */
+      creation?: string,
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
@@ -751,6 +810,7 @@ export function createAgentClient(
         account.subject,
         agentName,
         picture,
+        creation,
       );
       let result: Record<string, unknown>;
       try {

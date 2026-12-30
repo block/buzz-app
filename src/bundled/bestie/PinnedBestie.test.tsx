@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, type Mock } from "vitest";
 import {
   act,
   cleanup,
@@ -138,6 +138,19 @@ async function fixture({
   archived = false,
   withReply = false,
   hasOlder = false,
+  provider,
+}: {
+  failed?: boolean;
+  localFailed?: boolean;
+  hold?: boolean;
+  existing?: boolean;
+  badRoster?: boolean;
+  archived?: boolean;
+  withReply?: boolean;
+  hasOlder?: boolean;
+  /** A hosted provider of every agent here that greets first agents and has
+   * the account in its first-agent rollout. */
+  provider?: { greet: Mock } | undefined;
 } = {}) {
   // jsdom has no native scrolling; thread reveals still use this DOM boundary.
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -376,11 +389,29 @@ async function fixture({
     },
     navigation: { open: vi.fn() },
   } as unknown as ConversationHostServices;
+  const hosted = provider && {
+    key: "test/hosted",
+    title: "Hosted",
+    provider: {
+      snapshot: () => ({ readiness: "ready" }),
+      subscribe: () => () => {},
+    },
+    remote: { welcome: { rollout: () => true, greet: provider.greet } },
+  };
+  const types = hosted ? [hosted] : empty;
   const agents = {
     subscribe: () => () => {},
     snapshot: () => undefined,
-    types: () => empty,
-    find: () => undefined,
+    types: () => types,
+    find: (pubkey: string) =>
+      hosted
+        ? {
+            key: pubkey,
+            pubkey,
+            type: hosted.key,
+            relay: "https://test.example",
+          }
+        : undefined,
   } as unknown as Agents;
   return {
     setChannelList(next: ReturnType<typeof owner.session.channels.list>) {
@@ -525,6 +556,30 @@ it("opens the actual verified DM and sends plain text without a seeded removable
   expect(
     screen.queryByRole("button", { name: /Remove mention/ }),
   ).not.toBeInTheDocument();
+});
+
+it("opens an ordinary DM with the local welcome for a first agent made here, in the rollout too, never asking its provider to greet", async () => {
+  const greet = vi.fn();
+  const f = await fixture({ provider: { greet } });
+  rememberFirstAgent(f.scope, pollen);
+  f.choose(pollen);
+  f.mount();
+  await screen.findByRole("textbox", { name: "Message Pollen" });
+  expect(f.open).toHaveBeenCalledWith(
+    [pollen],
+    expect.any(AbortSignal),
+    undefined,
+  );
+  const welcome = await screen.findByRole("article", {
+    name: "Welcome to Buzz",
+  });
+  expect(welcome).toHaveTextContent(
+    "As you create more agents, you can choose which one shows up there.",
+  );
+  expect(greet).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("tablist", { name: "Agent conversation tabs" }),
+  ).toBeVisible();
 });
 
 it("shows the local welcome only at known history start and keeps real history intact", async () => {

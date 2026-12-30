@@ -10,6 +10,10 @@ beforeEach(() => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
+    get length() {
+      return storage.size;
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
   });
 });
 afterEach(() => {
@@ -39,6 +43,8 @@ async function fixture(subject = "user", canUseRemoteAgents = true) {
         canUseRemoteAgents,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,
@@ -737,19 +743,18 @@ it("registers with a picture and replays it unchanged", async () => {
   // Beekeeper refuses a replay whose picture differs from the first request.
   expect(bodies[1]).toEqual(bodies[0]);
 });
+
 it.each([
-  ["https://a.example/1.png", "https://a.example/1.png"],
-  [undefined, ""],
-])("updates the profile with picture %s", async (picture, sent) => {
+  [{ name: " Helper ", picture: "https://a.example/1.png" }],
+  // Each field left out is left out of the request, so the provider keeps
+  // its stored value rather than clearing it or restoring a stale one.
+  [{ name: " Helper " }],
+  [{ picture: "https://a.example/1.png" }],
+])("updates the profile with only the fields given: %o", async (change) => {
   const h = await fixture();
   vi.mocked(h.host.request).mockResolvedValueOnce(response({}));
   await h.client.updateProfile(
-    {
-      pubkey: row.agent_pubkey,
-      community: "wss://agent.example",
-      name: " Helper ",
-      ...(picture ? { picture } : {}),
-    },
+    { pubkey: row.agent_pubkey, community: "wss://agent.example", ...change },
     h.signal,
   );
   expect(h.host.request).toHaveBeenCalledExactlyOnceWith(
@@ -758,11 +763,114 @@ it.each([
       body: JSON.stringify({
         agent_pubkey: row.agent_pubkey,
         community_url: "wss://agent.example",
-        agent_name: "Helper",
-        agent_picture_url: sent,
+        ...("name" in change ? { agent_name: "Helper" } : {}),
+        ...("picture" in change ? { agent_picture_url: change.picture } : {}),
       }),
     }),
   );
+});
+it("starts the first greeting in a Solo and reads the provider's answer", async () => {
+  const h = await fixture();
+  const solo = "55555555-5555-4555-8555-555555555555";
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({
+      status: "START_FIRST_GREETING_STATUS_STARTED",
+      agent_pubkey: row.agent_pubkey,
+      solo_id: solo,
+    }),
+  );
+  expect(
+    await h.client.startFirstGreeting(
+      { pubkey: row.agent_pubkey, community: "wss://agent.example", solo },
+      h.signal,
+    ),
+  ).toEqual({ status: "started", agent: row.agent_pubkey, solo });
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      url: "https://builderlab.example/api/goose/v3/beekeeper/start-first-greeting",
+      body: JSON.stringify({
+        agent_pubkey: row.agent_pubkey,
+        community_url: "wss://agent.example",
+        solo_id: solo,
+      }),
+    }),
+  );
+  vi.mocked(h.host.request).mockResolvedValueOnce(response({ status: 2 }));
+  expect(
+    await h.client.startFirstGreeting(
+      { pubkey: row.agent_pubkey, community: "wss://agent.example" },
+      h.signal,
+    ),
+  ).toEqual({ status: "ineligible" });
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      body: JSON.stringify({
+        agent_pubkey: row.agent_pubkey,
+        community_url: "wss://agent.example",
+      }),
+    }),
+  );
+});
+it("rejects an invalid greeting answer and a provider without the route", async () => {
+  const h = await fixture();
+  const greeting = {
+    pubkey: row.agent_pubkey,
+    community: "wss://agent.example",
+  };
+  vi.mocked(h.host.request).mockResolvedValueOnce(response({}));
+  await expect(h.client.startFirstGreeting(greeting, h.signal)).rejects.toThrow(
+    "invalid greeting",
+  );
+  vi.mocked(h.host.request).mockResolvedValueOnce(
+    response({
+      status: "START_FIRST_GREETING_STATUS_USE_EXISTING",
+      agent_pubkey: "B",
+    }),
+  );
+  await expect(h.client.startFirstGreeting(greeting, h.signal)).rejects.toThrow(
+    "invalid greeting",
+  );
+  vi.mocked(h.host.request).mockResolvedValue(response({}, 404));
+  await expect(h.client.startFirstGreeting(greeting, h.signal)).rejects.toThrow(
+    "HTTP 404",
+  );
+});
+it("gives up a greeting the provider never answers once its signal aborts", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockReturnValue(new Promise(() => {}));
+  const controller = new AbortController();
+  const greeting = h.client.startFirstGreeting(
+    { pubkey: row.agent_pubkey, community: "wss://agent.example" },
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(h.host.request).toHaveBeenCalledOnce());
+  controller.abort(new DOMException("Timed out", "TimeoutError"));
+  await expect(greeting).rejects.toMatchObject({ name: "TimeoutError" });
+});
+it("keeps an aborted profile save pending until its HTTP write settles", async () => {
+  const h = await fixture();
+  let answer!: (value: HostResponse) => void;
+  vi.mocked(h.host.request).mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const controller = new AbortController();
+  let settled = false;
+  const save = h.client
+    .updateProfile(
+      { pubkey: row.agent_pubkey, community: "wss://a", name: "Juniper" },
+      controller.signal,
+    )
+    .finally(() => {
+      settled = true;
+    });
+  await vi.waitFor(() => expect(h.host.request).toHaveBeenCalledOnce());
+  controller.abort();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(settled).toBe(false);
+  answer(response({}));
+  await expect(save).rejects.toThrow();
 });
 it("does not update the profile to an invalid name", async () => {
   const h = await fixture();
@@ -802,6 +910,40 @@ it.each(["network", "server", "malformed", "cancel"])(
     expect(bodies[1].idempotency_key).toBe(bodies[0].idempotency_key);
   },
 );
+it("replays a creation's own registration after a lost response, never a same-name one's", async () => {
+  const h = await fixture();
+  const keys = () =>
+    vi
+      .mocked(h.host.request)
+      .mock.calls.map(([input]) => JSON.parse(input.body ?? "{}"))
+      .map((body) => body.idempotency_key);
+  vi.mocked(h.host.request).mockRejectedValue(new Error("offline"));
+  await expect(h.client.register("Helper", h.signal, h.retain)).rejects.toThrow(
+    "Retry the same name",
+  );
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, "signup-1"),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await createAgentClient(h.session).register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    "signup-1",
+  );
+  await createAgentClient(h.session).register("Helper", h.signal, h.retain);
+  const [manual, created, createdAgain, manualAgain] = keys();
+  expect(created).not.toBe(manual);
+  expect(createdAgain).toBe(created);
+  expect(manualAgain).toBe(manual);
+});
 it("does not reuse a pending creation for another verified account with the same email", async () => {
   const first = await fixture("account-a");
   vi.mocked(first.host.request).mockRejectedValueOnce(new Error("offline"));

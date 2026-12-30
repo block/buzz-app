@@ -21,7 +21,14 @@ const characters = Array.from(
 
 /** An invitation, not an agent identity. Never plays videos or starts setup.
  * It holds one character while avatars stay still. */
-export function EmptyBestieAvatar({ compact = false }: { compact?: boolean }) {
+export function EmptyBestieAvatar({
+  compact = false,
+  label,
+}: {
+  compact?: boolean;
+  /** What the avatar stands for, while its picture loads. */
+  label?: string | undefined;
+}) {
   const [index, setIndex] = useState(0);
   const container = useRef<HTMLSpanElement>(null);
   const still = useAvatarsStill();
@@ -53,7 +60,7 @@ export function EmptyBestieAvatar({ compact = false }: { compact?: boolean }) {
         <Avatar
           src={characters[index]?.preview}
           alt=""
-          fallback="Bestie"
+          fallback={label ?? "Bestie"}
           fallbackContent={<RobotIcon />}
           shape="squircle"
           size="fill"

@@ -54,10 +54,13 @@ export function FirstAgentWelcome({
   name,
   picture,
   community,
+  choosingAgain,
 }: {
   name: string;
   picture?: string | undefined;
   community?: string | undefined;
+  /** How the owner puts another agent there. */
+  choosingAgain: string;
 }) {
   const { src } = useAgentPortraitSource({ name, picture }, community);
   const avatarSize = useMessageAvatarSize();
@@ -93,8 +96,7 @@ export function FirstAgentWelcome({
               <h3>Welcome to Buzz!</h3>
               <p>
                 Since I’m your first agent, you can find me at the top of the
-                left sidebar. As you create more agents, you can change who
-                shows up there by making a different one your Bestie.
+                left sidebar. {choosingAgain}
               </p>
               <p>
                 In addition to any instructions you’ve given me during setup, I

@@ -20,7 +20,10 @@ import {
 } from "../../bundled/builderlab/oauth/first-run";
 import type { Credential } from "../../bundled/builderlab/session";
 import { communityDestination } from "../communities/destination";
-import { accountConsents } from "../communities/account-consent";
+import {
+  accountConsents,
+  consentingSignIn,
+} from "../communities/account-consent";
 import { FindCommunity, type JoinConsent } from "../communities/FindCommunity";
 import type { FoundCommunity } from "../communities/find-community";
 import type {
@@ -1417,6 +1420,7 @@ export function Welcome({
   const complete = (step: ProfileStepState, publish?: PersonalProfile) =>
     completeJoin({
       community: step.found.url,
+      covered: () => consentingSignIn(federatedIdentity, step.found.url),
       membership: {
         id: step.found.url,
         name: step.found.host,

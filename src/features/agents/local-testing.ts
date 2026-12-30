@@ -8,7 +8,7 @@ export function localAgentsFixture(
   let state: LocalAgentsSnapshot = { status, agents };
   const listeners = new Set<() => void>();
   let reads = 0;
-  let read: () => void | Promise<void> = () => {};
+  let read: (options?: { fresh?: boolean }) => void | Promise<void> = () => {};
   return {
     snapshot: () => state,
     subscribe(listener: () => void) {
@@ -18,12 +18,12 @@ export function localAgentsFixture(
       };
     },
     /** Counts reload demand; `onRefresh` scripts what each read reports. */
-    async refresh() {
+    async refresh(options?: { fresh?: boolean }) {
       reads++;
-      await read();
+      await read(options);
     },
     reads: () => reads,
-    onRefresh(next: () => void | Promise<void>) {
+    onRefresh(next: (options?: { fresh?: boolean }) => void | Promise<void>) {
       read = next;
     },
     /** An error lasts only as long as the update that reports it. */

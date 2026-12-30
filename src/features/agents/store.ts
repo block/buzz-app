@@ -1165,8 +1165,64 @@ export type Unfinished = Readonly<{
   picture?: string;
   /** Provider-owned creation settings, retained only until setup succeeds. */
   config?: unknown;
+  /** The creation identity its caller made it under; see `NewAgent`. */
+  creation?: string;
 }>;
 export const UNFINISHED_KEY = "buzz.agents.unfinished.v1";
+
+/** A hosted agent's profile edit its provider acknowledged, which its owner's
+ * listing in `origin` doesn't show yet. */
+export type AcknowledgedProfile = Readonly<{
+  origin: string;
+  owner: string;
+  pubkey: string;
+  name?: string;
+  picture?: string;
+}>;
+export const ACKNOWLEDGED_PROFILES_KEY = "buzz.agents.acknowledged-profiles.v1";
+
+export function readAcknowledgedProfiles(
+  storage: AgentStore,
+): readonly AcknowledgedProfile[] {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(storage.get(ACKNOWLEDGED_PROFILES_KEY) ?? "null");
+  } catch {
+    return [];
+  }
+  const edits =
+    (stored as { version?: unknown } | null)?.version === 1
+      ? (stored as { edits: unknown }).edits
+      : undefined;
+  if (!Array.isArray(edits)) return [];
+  return edits.flatMap((edit: Partial<AcknowledgedProfile> | null) =>
+    PUBKEY.test(edit?.pubkey ?? "") &&
+    PUBKEY.test(edit?.owner ?? "") &&
+    typeof edit?.origin === "string"
+      ? [
+          {
+            origin: edit.origin,
+            owner: edit.owner as string,
+            pubkey: edit.pubkey as string,
+            ...(typeof edit.name === "string" ? { name: edit.name } : {}),
+            ...(typeof edit.picture === "string"
+              ? { picture: edit.picture }
+              : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+export function writeAcknowledgedProfiles(
+  storage: AgentStore,
+  edits: readonly AcknowledgedProfile[],
+) {
+  return storage.set(
+    ACKNOWLEDGED_PROFILES_KEY,
+    JSON.stringify({ version: 1, edits }),
+  );
+}
 
 /** Reads every unfinished setup, skipping any that is not one. */
 export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
@@ -1198,6 +1254,9 @@ export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
               ? { picture: agent.picture }
               : {}),
             ...(agent.config !== undefined ? { config: agent.config } : {}),
+            ...(typeof agent.creation === "string"
+              ? { creation: agent.creation }
+              : {}),
           },
         ]
       : [],

@@ -12,13 +12,16 @@ export function isBestiePage(target: OpenTarget | null | undefined) {
 }
 export type BestieMark = {
   label: string;
-  detail: "Bestie";
+  detail: "Bestie" | "Your agent";
   avatar?: { src: string | undefined; shape: "squircle" };
   placeholder?: true;
 };
 export const BestieNavigationContext = createContext<BestieMark | undefined>(
   undefined,
 );
+/** What Bestie's page is called in the shell before its choice is known: the
+ * first-agent rollout's "Your agent", or undefined for its own title. */
+export const BestieTitleContext = createContext<string | undefined>(undefined);
 export const BestieConversationContext = createContext<
   { session: RelaySession; channelId: string } | undefined
 >(undefined);

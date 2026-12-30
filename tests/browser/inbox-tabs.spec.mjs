@@ -777,24 +777,27 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   await expect(
     inbox.getByRole("textbox", { name: "Reply to thread" }),
   ).toBeVisible();
-  await inbox
+  const sideTab = inbox
     .getByRole("tablist", { name: "Panel tabs" })
-    .getByRole("tab")
-    .focus();
+    .getByRole("tab");
+  await expect(sideTab).toHaveAttribute("data-tab-value", /^thread:beta:/);
+  const threadKey = await sideTab.getAttribute("data-tab-value");
+  await sideTab.focus();
   await page.keyboard.press("Alt+Shift+ArrowLeft");
   const mainTabs = inbox.getByRole("tablist", { name: "Activity tabs" });
   const activityTab = mainTabs.getByRole("tab", {
     name: "Activity",
     exact: true,
   });
-  const threadTab = mainTabs.getByRole("tab", {
-    name: "Thread · Beta",
-    exact: true,
-  });
+  // The root can load before or after the move from the side pane.
+  const threadTab = mainTabs.locator(
+    `[role="tab"][data-tab-value="${threadKey}"]`,
+  );
   await activityTab.click();
   await scroller.evaluate((el) => {
     el.scrollTop = 1600;
   });
+  await settle(page, scroller);
   await expect.poll(topRowText).not.toBeNull();
   const topBeforeCover = await topRowText();
   await threadTab.click();
@@ -837,6 +840,9 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
+  // Virtua remeasures rows at the new width and disables pointer events while scrolling.
+  await settle(page, scroller);
+  await expect(list).toHaveCSS("pointer-events", "auto");
   const secondRowButton = rows.nth(1).getByRole("button", { name: /^Open / });
   await expect(secondRowButton).toBeVisible();
   await expect

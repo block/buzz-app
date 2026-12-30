@@ -146,6 +146,19 @@ export function builderlabType(
     icon: BuilderlabLogoIcon,
     description: "Sign in to Builderlab when creating an agent.",
     defaults: () => ({ config: { ...EMPTY_CREATION } }),
+    startingConfig: async (signal) => {
+      const login = session.snapshot();
+      if (login.status !== "signed-in" || !login.account)
+        throw new Error("Sign in to Builderlab first.");
+      const { recommended } = await client.modelCatalog(signal);
+      if (!recommended)
+        throw new Error("Builderlab didn’t suggest a model for a new agent.");
+      return {
+        ...EMPTY_CREATION,
+        ...recommended,
+        subject: login.account.subject,
+      };
+    },
     // Instructions brought to a new agent, as from an agent card.
     adopt: (carry, saved) => ({
       ...(saved as CreationConfig),
@@ -176,7 +189,7 @@ export function builderlabType(
       },
     ],
     remote: {
-      provision: ({ name, picture, config, signal }) =>
+      provision: ({ name, picture, config, creation, signal }) =>
         pinned(signal, async (signal) => {
           await validateCreation(config, signal);
           const agent = await client.register(
@@ -184,6 +197,7 @@ export function builderlabType(
             signal,
             ({ pubkey, id }, intent) => remember(pubkey, id, intent),
             picture,
+            creation,
           );
           return {
             pubkey: agent.pubkey,
@@ -234,6 +248,27 @@ export function builderlabType(
               signal,
             );
           }),
+      },
+      // Background reads and writes: neither starts browser sign-in.
+      welcome: {
+        rollout: () => {
+          try {
+            return session.credential().account.canUseFirstAgentOnboarding;
+          } catch {
+            return false;
+          }
+        },
+        signup: ({ signal }) =>
+          pinned(signal, async (signal) => {
+            const { account, revision } = await session.freshCredential(signal);
+            return account.canStartFirstAgentOnboarding
+              ? { account: account.subject, signIn: revision }
+              : undefined;
+          }),
+        greet: ({ signal, ...greeting }) =>
+          pinned(signal, (signal) =>
+            client.startFirstGreeting(greeting, signal),
+          ),
       },
       // Read when Attention asks; never starts sign-in, so a signed-out
       // owner sees no remote attention until they sign in.

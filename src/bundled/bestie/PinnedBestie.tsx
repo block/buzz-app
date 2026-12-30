@@ -27,6 +27,7 @@ import {
 import { bestieChat } from "./chat";
 import { BestieChooser } from "./BestieChooser";
 import { BestieConversation } from "./BestieConversation";
+import { type BestieWords, useBestieWords } from "./words";
 
 /** Account-saved Besties use their canonical verified DM. When no choice is
  * saved, the caller renders the Bestie chooser instead. */
@@ -54,6 +55,7 @@ export function PinnedBestie({
     !!viewer &&
     scope.endsWith(`:${viewer}`);
   const choices = useAgentChoices(session, active, active);
+  const words = useBestieWords(agents);
   const known = choices.identities.find((choice) => choice.pubkey === saved);
   const agent = active
     ? choices.selectable.find((choice) => choice.pubkey === saved)
@@ -68,7 +70,7 @@ export function PinnedBestie({
       ? bestieChat(channels.channels, viewer, saved)
       : undefined;
   const identity = agent ?? known;
-  const name = identity ? (identity.managedName ?? identity.name) : "Bestie";
+  const name = identity ? (identity.managedName ?? identity.name) : words.title;
   const icon = identity ? (
     <AgentPortrait
       agent={{ name, picture: identity.avatar }}
@@ -93,9 +95,8 @@ export function PinnedBestie({
         }
         description={
           connection.status === "connecting"
-            ? "Your bestie conversation opens once this community is connected."
-            : (connection.error ??
-              "Choose a community to chat with your bestie.")
+            ? words.chatOpensOnceConnected
+            : (connection.error ?? words.chooseCommunityToChat)
         }
         action={
           connection.status === "error" ? (
@@ -115,6 +116,7 @@ export function PinnedBestie({
         navigator={navigator}
         navigation={navigation}
         icon={icon}
+        words={words}
         agent={{ pubkey: saved, name, picture: identity?.avatar }}
         community={connection.origin}
         channel={channel}
@@ -127,9 +129,9 @@ export function PinnedBestie({
       choices.archives.status === "loading";
     content =
       pending && !choices.error ? (
-        <LoadingRegion pending label="Loading your Bestie…">
+        <LoadingRegion pending label={words.loading}>
           <Notice
-            title="Loading your Bestie…"
+            title={words.loading}
             description="Reading the agents available in this community."
           />
         </LoadingRegion>
@@ -159,7 +161,7 @@ export function PinnedBestie({
               community={connection.origin}
               agents={agents}
               title={`${name} is no longer here`}
-              description="Choose an eligible agent, or create one to make your new Bestie."
+              description={words.goneDescription}
             />
           </div>
         </div>
@@ -202,6 +204,7 @@ export function PinnedBestie({
           navigator={navigator}
           navigation={navigation}
           icon={icon}
+          words={words}
           agent={{ pubkey: agent.pubkey, name, picture: agent.avatar }}
           community={connection.origin}
           channel={undefined}
@@ -211,7 +214,7 @@ export function PinnedBestie({
   if (active && scope && channel && saved) return content;
   return (
     <div className="h-full min-h-0">
-      <FullPageSurface aria-label="Bestie">
+      <FullPageSurface aria-label={words.title}>
         <div className="flex h-full min-h-0 flex-col">
           {header}
           {content}
@@ -228,6 +231,7 @@ function DirectMessage({
   extensions,
   navigator,
   navigation,
+  words,
   agent,
   community,
   icon,
@@ -239,6 +243,7 @@ function DirectMessage({
   extensions: ConversationExtensions;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
+  words: BestieWords;
   agent: { pubkey: string; name: string; picture?: string | undefined };
   community?: string | undefined;
   icon: React.ReactNode;
@@ -284,6 +289,7 @@ function DirectMessage({
         navigator={navigator}
         navigation={navigation}
         channel={channel}
+        words={words}
         agent={agent}
         community={community}
         icon={icon}

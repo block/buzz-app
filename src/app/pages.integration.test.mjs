@@ -410,27 +410,25 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         .snapshot()
         .some((panel) => panel.pluginId === "buzz.agent-activity"),
     );
-    assert.equal(services.conversation.accessories.snapshot().length, 3);
-    assert.deepEqual(
+    // The private onboarding demo adds the Agents plugin's own accessory.
+    const activityAccessories = () =>
       services.conversation.accessories
         .snapshot()
-        .map(({ id, placement }) => [id, placement]),
+        .filter(({ pluginId }) => pluginId === "buzz.agent-activity");
+    assert.equal(activityAccessories().length, 3);
+    assert.deepEqual(
+      activityAccessories().map(({ id, placement }) => [id, placement]),
       [
         ["activity", "response"],
         ["model-unavailable", "message"],
         ["typing-presentation", undefined],
       ],
     );
-    assert.equal(
-      services.conversation.accessories.snapshot()[0].pluginId,
-      "buzz.agent-activity",
-    );
+    assert.equal(activityAccessories()[0].pluginId, "buzz.agent-activity");
     await services.plugins.change("disable", "buzz.agent-activity");
-    assert.equal(services.conversation.accessories.snapshot().length, 0);
+    assert.equal(activityAccessories().length, 0);
     await services.plugins.change("enable", "buzz.agent-activity");
-    await vi.waitFor(() =>
-      assert.equal(services.conversation.accessories.snapshot().length, 3),
-    );
+    await vi.waitFor(() => assert.equal(activityAccessories().length, 3));
 
     await services.plugins.change("enable", "buzz.bestie");
     await vi.waitFor(() =>

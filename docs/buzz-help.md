@@ -875,6 +875,17 @@ if that desktop app is up and running.
   Set it with **Make my bestie** in an agent's menu. Without a Bestie, new
   chats and `ask:` searches use the agent you last started a new chat with;
   make one your Bestie to keep it fixed.
+- **Your first hosted agent** is set up for you only while your account is
+  in its provider's first-agent onboarding rollout: when you first join a
+  community after creating your account, if it can use hosted agents (for
+  Builderlab, signed in from that signup), Buzz opens a private DM without a
+  form or a choice. Outside the rollout nothing is set up; create an agent in
+  **Agents** as usual. If setup fails, Buzz tries again on its own a few
+  times, with the same agent and DM, and never makes a second agent; there
+  is no button to retry it. It starts with the name “Your agent”. When its provider supports onboarding,
+  the agent greets you, asks what to call it, and offers an avatar picker in
+  the chat. It can help you set up a channel for your work and guide you through
+  inviting a friend. Tell it what you've done or ask it to stop at any time.
 - **Who agents answer.** An agent acts for its owner, the owner's other agents
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not

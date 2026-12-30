@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { defaultHeldUntil, holdFreshJoins } from "../channels/default-hold";
+import { coveredJoinSignIn } from "./covered-join";
+import { relayPartition } from "../relay/partition";
+import { relayOrigin } from "./destination";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import { admitCommunity, CLAIM_REFUSALS, completeJoin } from "./join";
@@ -360,4 +364,319 @@ it("saves the membership with the relay's profile and finishes the admission ent
     { name: "Ada", picture: "local.png" },
   );
   expect(entries()).toEqual([]);
+});
+
+it("holds nothing for a fresh profile's join while whoever sets first conversations up declines, and still credits the sign-in", async () => {
+  const stop = holdFreshJoins(() => false);
+  const scope = relayPartition(relayOrigin(community), viewer);
+  const next = { name: "Ada", picture: "", about: "" };
+  vi.mocked(inspectProfile)
+    .mockResolvedValueOnce(none)
+    .mockResolvedValueOnce(held(next));
+  try {
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: {
+        ...communities(none.profile),
+        snapshot: () =>
+          ({ profile: none.profile, viewer }) as ReturnType<
+            Communities["snapshot"]
+          >,
+      },
+      current: () => true,
+      covered: () => "signup-session",
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+    expect(coveredJoinSignIn(scope)).toBe("signup-session");
+  } finally {
+    stop();
+  }
+});
+
+it("holds Messages' default for a fresh profile's join while first conversations are set up, and not for a returning member", async () => {
+  const stop = holdFreshJoins();
+  const scope = relayPartition(relayOrigin(community), viewer);
+  const withViewer = (profile = none.profile) => ({
+    ...communities(profile),
+    snapshot: () =>
+      ({ profile, viewer }) as ReturnType<Communities["snapshot"]>,
+  });
+  try {
+    const next = { name: "Ada", picture: "", about: "" };
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+      covered: () => "signup-session",
+    });
+    expect(defaultHeldUntil(scope)).toBeDefined();
+    expect(sequence.indexOf("joined")).toBeGreaterThan(0);
+    expect(coveredJoinSignIn(scope)).toBe("signup-session");
+
+    localStorage.clear();
+    vi.mocked(inspectProfile).mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+      covered: () => "signup-session",
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+    // Rejoining with a profile already there is no first join.
+    expect(coveredJoinSignIn(scope)).toBeUndefined();
+    // Without a signed-in hosted account covering it, a fresh join opens
+    // Messages' default at once.
+    localStorage.clear();
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+  } finally {
+    stop();
+  }
+  // Without anyone setting first conversations up, no join holds.
+  localStorage.clear();
+  vi.mocked(inspectProfile)
+    .mockResolvedValueOnce(none)
+    .mockResolvedValueOnce(held({ name: "Ada", picture: "", about: "" }));
+  await completeJoin({
+    community,
+    membership: { id: community, name: "relay.example.com" },
+    found: none,
+    journal: createJoinJournal(viewer),
+    publish: { name: "Ada", picture: "", about: "" },
+    communities: withViewer(),
+    current: () => true,
+    covered: () => "signup-session",
+  });
+  expect(defaultHeldUntil(scope)).toBeUndefined();
+});
+
+it.each([
+  ["signs in", undefined, "signup-session"],
+  ["signs out", "signup-session", undefined],
+  ["signs in as another account", "earlier-session", "signup-session"],
+  ["stays signed in", "signup-session", "signup-session"],
+])(
+  "asks whether an account covers the community as the membership is saved, crediting the join only to a sign-in that covered all of it, when the member %s during publication",
+  async (_, before, after) => {
+    const stop = holdFreshJoins();
+    const scope = relayPartition(relayOrigin(community), viewer);
+    const next = { name: "Ada", picture: "", about: "" };
+    let signedIn = before;
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    vi.mocked(publishProfile).mockImplementationOnce(async () => {
+      signedIn = after;
+      return undefined as never;
+    });
+    try {
+      await completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: none,
+        journal: createJoinJournal(viewer),
+        publish: next,
+        communities: {
+          ...communities(none.profile),
+          snapshot: () =>
+            ({ profile: none.profile, viewer }) as ReturnType<
+              Communities["snapshot"]
+            >,
+        },
+        current: () => true,
+        covered: () => signedIn,
+      });
+      expect(defaultHeldUntil(scope) !== undefined).toBe(after !== undefined);
+      expect(coveredJoinSignIn(scope)).toBe(
+        before === after ? after : undefined,
+      );
+    } finally {
+      stop();
+    }
+  },
+);
+
+it.each([
+  ["by the same sign-in after a restart", none, "signup-session", true],
+  ["by another sign-in", none, "later-session", false],
+  [
+    "of a member whose profile predates the join",
+    held({ name: "Old", picture: "", about: "" }),
+    "signup-session",
+    false,
+  ],
+])(
+  "credits a first join whose profile was published but not confirmed only when retried %s",
+  async (_, before, retriedUnder, credited) => {
+    const scope = relayPartition(relayOrigin(community), viewer);
+    const next = { name: "Ada", picture: "", about: "" };
+    const service = {
+      ...communities(none.profile),
+      snapshot: () =>
+        ({ profile: none.profile, viewer }) as ReturnType<
+          Communities["snapshot"]
+        >,
+    };
+    // Published, then the confirming read is lost.
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(before)
+      .mockRejectedValueOnce(new Error("Relay read failed (503)"));
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: before,
+        journal: createJoinJournal(viewer),
+        publish: next,
+        communities: service,
+        current: () => true,
+        covered: () => "signup-session",
+      }),
+    ).rejects.toThrow();
+    expect(publishProfile).toHaveBeenCalledOnce();
+    expect(coveredJoinSignIn(scope)).toBeUndefined();
+    // Retried from the journal, as a reopened dialog or relaunch does: the
+    // relay now shows the profile this join published.
+    const journal = createJoinJournal(viewer);
+    vi.mocked(inspectProfile).mockResolvedValue(held(next));
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: held(next),
+        journal,
+        entry: journal.get(community),
+        publish: next,
+        communities: service,
+        current: () => true,
+        covered: () => retriedUnder,
+      }),
+    ).resolves.toBe(true);
+    expect(publishProfile).toHaveBeenCalledOnce();
+    expect(coveredJoinSignIn(scope)).toBe(
+      credited ? "signup-session" : undefined,
+    );
+    expect(entries()).toEqual([]);
+  },
+);
+
+it.each([
+  ["the same sign-in", none, "signup-session", true],
+  ["another sign-in", none, "later-session", false],
+  [
+    "a member whose profile predates the join",
+    held({ name: "Old", picture: "", about: "" }),
+    "signup-session",
+    false,
+  ],
+])(
+  "credits a first join finished without publishing after a restart, as Welcome finishes an admitted one, only for %s",
+  async (_, before, retriedUnder, credited) => {
+    const scope = relayPartition(relayOrigin(community), viewer);
+    const next = { name: "Ada", picture: "", about: "" };
+    const service = {
+      ...communities(none.profile),
+      snapshot: () =>
+        ({ profile: none.profile, viewer }) as ReturnType<
+          Communities["snapshot"]
+        >,
+    };
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(before)
+      .mockRejectedValueOnce(new Error("Relay read failed (503)"));
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: before,
+        journal: createJoinJournal(viewer),
+        publish: next,
+        communities: service,
+        current: () => true,
+        covered: () => "signup-session",
+      }),
+    ).rejects.toThrow();
+    // Relaunched, the admission finds the profile already there and finishes
+    // with its journal record and nothing to publish.
+    const journal = createJoinJournal(viewer);
+    const entry = journal.get(community);
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: held(next),
+        journal,
+        entry,
+        communities: service,
+        current: (record) => !record || journal.current(record),
+        covered: () => retriedUnder,
+      }),
+    ).resolves.toBe(true);
+    expect(publishProfile).toHaveBeenCalledOnce();
+    expect(coveredJoinSignIn(scope)).toBe(
+      credited ? "signup-session" : undefined,
+    );
+    expect(entries()).toEqual([]);
+  },
+);
+
+it("credits no first join to another viewer signed in on this device while its profile was confirmed", async () => {
+  const other = "b".repeat(64);
+  let shown = viewer;
+  const next = { name: "Ada", picture: "", about: "" };
+  vi.mocked(inspectProfile)
+    .mockResolvedValueOnce(none)
+    .mockImplementationOnce(async () => {
+      // The same hosted sign-in, another key on this device.
+      shown = other;
+      return held(next);
+    });
+  await expect(
+    completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: {
+        ...communities(none.profile),
+        snapshot: () =>
+          ({ profile: none.profile, viewer: shown }) as ReturnType<
+            Communities["snapshot"]
+          >,
+      },
+      current: () => true,
+      covered: () => "signup-session",
+    }),
+  ).resolves.toBe(true);
+  for (const key of [viewer, other])
+    expect(
+      coveredJoinSignIn(relayPartition(relayOrigin(community), key)),
+    ).toBeUndefined();
 });

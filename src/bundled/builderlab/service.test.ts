@@ -12,6 +12,8 @@ const signedIn = (revision: string): Credential => ({
     canUseRemoteAgents: true,
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
+    canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 });
 

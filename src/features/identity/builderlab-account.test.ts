@@ -32,6 +32,8 @@ const credential: Credential = {
     canUseRemoteAgents: false,
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
+    canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 };
 const pubkey = "ab".repeat(32);

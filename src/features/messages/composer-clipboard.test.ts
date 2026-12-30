@@ -40,6 +40,26 @@ it("copies aligned document tables with exact Markdown and pastes source in chat
   expect(chat?.textContent).toBe(source);
 });
 
+it("copies a quiet name's plain text with every at-sign dotted", () => {
+  const sam = {
+    pubkey: "e".repeat(64),
+    name: "Sam @Bob",
+    quiet: true as const,
+  };
+  const copied = composerClipboard(
+    doc.create(
+      null,
+      paragraph.create(null, [
+        composerSchema.text("hi "),
+        token.create({ source: "@Sam @Bob", reference: sam }),
+      ]),
+    ),
+    document,
+  );
+  // A plain-text reader never reads `@Bob` as a typed name to notify.
+  expect(copied.text).toBe("hi @.Sam @.Bob");
+});
+
 it("copies plain text and unlinked tokens as text and round-trips clipboard HTML", () => {
   const source = "<img src=x onerror=alert(1)> & text";
   const copied = composerClipboard(

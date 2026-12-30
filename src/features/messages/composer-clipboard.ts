@@ -161,9 +161,14 @@ function humanised(node: EditorNode): EditorNode {
   if (node.type.name === "token") {
     if (node.attrs.semantic)
       return composerSchema.text(node.attrs.source, node.marks);
-    // A quiet name pastes back as one, as a typed `@.Name` does.
+    // A quiet name pastes back as one, as a typed `@.Name` does. Every `@` in
+    // it is dotted, so a name such as `Sam @Bob` can't paste into a plain-text
+    // reader as a typed `@Bob` that notifies him.
     if (node.attrs.reference)
-      return composerSchema.text(`@.${node.attrs.reference.name}`, node.marks);
+      return composerSchema.text(
+        `@.${node.attrs.reference.name.replaceAll("@", "@.")}`,
+        node.marks,
+      );
     const link = node.attrs.recipient ? undefined : tokenLink(node);
     const buzz = link && parseBuzzLink(link.href);
     return link &&

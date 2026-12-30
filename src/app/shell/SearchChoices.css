@@ -128,6 +128,17 @@
     .search-palette {
       --search-palette-outset: var(--space-2);
     }
+    /* Two or more chosen filters take their own line above the typed text,
+       so their names stay readable. */
+    .search-palette .search-field:has(.search-palette-author-prefix > * + *) {
+      flex-wrap: wrap;
+    }
+    .search-palette-author-prefix:has(> * + *) {
+      flex: 1 0 100%;
+      flex-wrap: wrap;
+      row-gap: var(--space-2);
+      max-width: 100%;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

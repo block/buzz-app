@@ -7789,9 +7789,10 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
     );
     expect(change).toHaveBeenLastCalledWith("from:me ");
     // `in:@` finds only a one-to-one DM, the viewer's own included.
-    expect(labels(await rows("in:@"))).toEqual([
-      expect.stringContaining("Dana"),
-    ]);
+    for (const prompt of ["in:@", "in: @"])
+      expect(labels(await rows(prompt))).toEqual([
+        expect.stringContaining("Dana"),
+      ]);
     expect(agentRows()).toEqual([expect.stringContaining("Scout")]);
     expect(labels(await rows("in:@", [...dms, dm("dm-self", [])]))).toEqual([
       expect.stringContaining("Morgan Reyes (you)"),
@@ -12944,6 +12945,53 @@ it("explains a to: person with no direct messages, and does not search", async (
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS * 2));
     expect(screen.getByText("No direct messages with “nobody”.")).toBeVisible();
     expect(reads).toEqual([]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves an unfinished to: name to its picker", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    robin = keypair(),
+    sam = keypair();
+  const discovery = [
+    ...directMessage(relay, viewer, "dm-robin", [robin]),
+    ...directMessage(relay, viewer, "dm-sam", [sam]),
+    profile(robin, { name: "Robin" }),
+    profile(sam, { name: "Sam" }),
+  ];
+  const asked: string[] = [];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    verifiedProfiles: { pubkey: relay.pubkey, multipleIssuers: false },
+    async query(filters) {
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const direct = owner.session.directMessages;
+  const session = {
+    ...owner.session,
+    directMessages: {
+      ...direct,
+      verified: (...args: Parameters<NonNullable<typeof direct.verified>>) => {
+        // Rows waiting on a finished name ask in the foreground.
+        if (args[2] === "foreground") asked.push(...args[0]);
+        return direct.verified?.(...args);
+      },
+    },
+  } as typeof owner.session;
+  const show = (query: string) => (
+    <SearchResults session={session} query={query} {...operatorProps} />
+  );
+  try {
+    const view = render(show("deploy to:@R"));
+    view.rerender(show("deploy to:@Rob"));
+    await screen.findByRole("option", { name: /Robin/ });
+    expect(asked).toEqual([]);
   } finally {
     cleanup();
     owner.dispose();

@@ -362,6 +362,8 @@ export function useSearchMessages(
   const channelId = scopedChannelId ?? operatorChannelId;
   // The conversations the relay is asked to read: the one named, limited to
   // the direct messages allowed, or those messages themselves when they fit.
+  // Past SCOPE_MAX direct messages the relay reads everywhere and each page is
+  // narrowed here, so a page can come back short and Show more continues.
   const direct = limits.directMessages;
   const scope = useMemo(
     () =>

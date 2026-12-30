@@ -573,6 +573,59 @@ it("sends search_from: people across pages only when the relay advertises buzz-s
   }
 });
 
+it("narrows each page here when there are more direct messages than one read can name", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(wire.transport);
+  const ids = Array.from({ length: 2049 }, (_, index) => `dm-${index}`);
+  const scopes: unknown[] = [];
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      get: (id: string) => ({
+        id,
+        name: id,
+        channelType: id.startsWith("dm-") ? "dm" : "stream",
+      }),
+    },
+    readPage: async (
+      read: readonly { kinds?: readonly number[]; "#h"?: readonly string[] }[],
+    ) => {
+      if (read[0]?.kinds?.includes(40003)) return { events: [], relayCount: 0 };
+      scopes.push(read[0]?.["#h"]);
+      return {
+        events: [
+          eventDto(message(viewer, "crew", "deploy in a channel", 1700000002)),
+          eventDto(message(viewer, "dm-7", "deploy in a DM", 1700000001)),
+        ],
+        relayCount: 2,
+      };
+    },
+  } as unknown as typeof owner.session;
+  try {
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        session,
+        "deploy is:dm",
+        undefined,
+        undefined,
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, directMessages: ids },
+      ),
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    expect(result.current.messages[0]?.channelId).toBe("dm-7");
+    expect(scopes).toEqual([undefined]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("scopes a direct message search to every conversation, past any still only cached", async () => {
   const viewer = keypair();
   const relay = keypair();

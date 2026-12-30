@@ -725,8 +725,11 @@ export function SearchResults({
       !channel.metadataPending,
   );
   const toName = parsed.to ? normalizeFromHandle(parsed.to) : "";
+  // A name still being typed is the picker's, so nobody is looked up for it.
+  const toPicking =
+    pickerPrompt && /^to:/i.test(authorPrompt?.[0].trimStart() ?? "");
   const toPeople =
-    toName && !isViewerHandle(toName) && !isHexPubkey(toName)
+    toName && !toPicking && !isViewerHandle(toName) && !isHexPubkey(toName)
       ? [
           ...new Set(
             directChannels.flatMap(({ participants }) => participants ?? []),
@@ -768,8 +771,6 @@ export function SearchResults({
                 : [];
             });
   const toKey = toKeys.length === 1 ? toKeys[0] : undefined;
-  const toPicking =
-    pickerPrompt && /^to:/i.test(authorPrompt?.[0].trimStart() ?? "");
   const directIds =
     parsed.to === null && !parsed.is.includes("dm")
       ? null
@@ -1345,7 +1346,7 @@ export function SearchResults({
   // the order typed text lists People. `in:@` finds only a one-to-one DM, the
   // viewer's own included, and a search inside one conversation only finds
   // its members.
-  const conversationPicker = authorPrompt?.[1]?.toLowerCase() === "in:@";
+  const conversationPicker = /^in:\s*@$/i.test(authorPrompt?.[1] ?? "");
   const reachable = (pubkey: string) =>
     !effectiveChannelId || members.includes(pubkey);
   const selfDm = list.channels.some(

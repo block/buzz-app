@@ -67,10 +67,35 @@ test("selected author remains a removable chip through typing and date completio
   await expect(chip).toBeVisible();
   await expect(input).toHaveValue("deploy");
   await verifyLayout();
+  // On a phone-width window two filters take their own line above the text,
+  // whole, and the field stays inside search.
   await page.setViewportSize({ width: 380, height: 720 });
-  await verifyLayout();
+  const verifyNarrow = async () => {
+    const date = dialog.getByRole("button", { name: /^Remove date before:/ });
+    const [field, author, day, text, close] = await Promise.all(
+      [
+        dialog,
+        chip,
+        date,
+        input,
+        dialog.getByRole("button", { name: /^Clear / }),
+      ].map((item) => item.boundingBox()),
+    );
+    expect(Math.max(author.y + author.height, day.y + day.height)).toBeLessThan(
+      text.y + 2,
+    );
+    expect(text.width).toBeGreaterThan(60);
+    expect(close.x + close.width).toBeLessThan(field.x + field.width);
+    for (const item of [chip, date])
+      expect(
+        await item
+          .locator(".search-filter-chip-text")
+          .evaluate((name) => name.scrollWidth <= name.clientWidth),
+      ).toBe(true);
+  };
+  await verifyNarrow();
   await page.emulateMedia({ colorScheme: "dark" });
-  await verifyLayout();
+  await verifyNarrow();
   await chip.hover();
   await expect(page.getByRole("tooltip")).toHaveText(npubEncode(app.viewer));
   await chip.click();

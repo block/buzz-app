@@ -630,14 +630,13 @@ test("local previews stay interactive during eager upload and removal collapses 
           const toolbar = el
             .querySelector('[aria-label="Attach files"]')
             .getBoundingClientRect();
-          const style = getComputedStyle(el);
-          const expectedTop =
-            el.getBoundingClientRect().top +
-            parseFloat(style.borderTopWidth) +
-            parseFloat(style.paddingBottom);
+          const text = el
+            .querySelector('[role="textbox"]')
+            .getBoundingClientRect();
           return Math.max(
             Math.abs(tile.left - toolbar.left),
-            Math.abs(tile.top - expectedTop),
+            text.bottom - tile.top,
+            tile.bottom - toolbar.top,
           );
         }),
       )

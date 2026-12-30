@@ -175,12 +175,10 @@ test("old root and its newest reply open exactly; reclick and Back reveal again"
   await page
     .getByRole("button", { name: "Close Channel settings tab" })
     .click();
+  // Settings opened over the profile, so closing it returns there.
   await expect(
-    page.locator(
-      '[role="tab"][data-tab-value^="thread:"][aria-selected="true"]',
-    ),
+    page.getByRole("tab", { name: "Alice Fixture", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "Alice Fixture", exact: true }).click();
   await expect(profile).toBeVisible();
   expect(
     await profile.evaluate(

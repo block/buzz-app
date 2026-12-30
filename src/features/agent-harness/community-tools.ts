@@ -19,6 +19,7 @@ export class CommunityTools {
     return {
       relayAuthor: reads?.relayAuthor?.(),
       signingAuthority: relayKeyOf(reads),
+      archives: reads?.archives,
       searchFrom: reads?.searchFrom?.(),
       memories: (slug?: string, strong?: boolean) =>
         this.memories(agent, slug, { strong }),

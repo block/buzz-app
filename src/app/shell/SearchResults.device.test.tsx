@@ -12,6 +12,7 @@ import {
   metadata,
   roster,
   scriptedTransport,
+  signed,
 } from "../../features/relay/testing";
 import type {
   DecisionRequest,
@@ -99,6 +100,8 @@ async function deviceSearch(
     viewer,
     wire,
     known,
+    /** What reads other than relay searches find. */
+    stored: discovery,
     props: {
       session: owner.session,
       onQueryChange: () => {},
@@ -121,7 +124,7 @@ const rows = () =>
     .filter((text) => text.includes("rollback"));
 
 it("shows this device's matches while typing, then the relay's other hits below them", async () => {
-  const { viewer, wire, known, props, dispose } = await deviceSearch();
+  const { viewer, wire, known, stored, props, dispose } = await deviceSearch();
   try {
     const view = render(<SearchResults {...props} query="dplyrlbk" />);
     // Fuzzy letters find it on the key, before the relay is asked.
@@ -130,6 +133,18 @@ it("shows this device's matches while typing, then the relay's other hits below 
     view.rerender(<SearchResults {...props} query="rollback" />);
     expect(rows()).toEqual([expect.stringContaining("deploy rollback notes")]);
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    // An edit this device never received: the row takes the relay's text.
+    stored.push(
+      signed(viewer, {
+        kind: 40003,
+        content: "rollback notes, edited",
+        created_at: 1700000060,
+        tags: [
+          ["h", "crew"],
+          ["e", known.id],
+        ],
+      }),
+    );
     await act(async () =>
       wire
         .next()
@@ -139,7 +154,7 @@ it("shows this device's matches while typing, then the relay's other hits below 
         ]),
     );
     expect(rows()).toEqual([
-      expect.stringContaining("deploy rollback notes"),
+      expect.stringContaining("rollback notes, edited"),
       expect.stringContaining("rollback runbook"),
     ]);
   } finally {
@@ -283,6 +298,24 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
       ...device,
       expect.stringContaining("deploy rollback note"),
     ]);
+
+    // The first letters of a next word ask nothing new: the rows, their order
+    // and their highlights stay, and no rerank starts.
+    const reranked = rows();
+    const marks = () =>
+      [...document.querySelectorAll("mark")].map((mark) => mark.textContent);
+    const marked = marks();
+    for (const query of ["deploy ", "deploy r", "deploy ro"]) {
+      view.rerender(
+        <SearchResults {...props} decisions={decisions} query={query} />,
+      );
+      expect(rows()).toEqual(reranked);
+      await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(rows()).toEqual(reranked);
+      expect(marks()).toEqual(marked);
+      expect(answers).toEqual([]);
+    }
 
     // Returning to the timed-out query after another query reranked must not
     // leave the first query held: new relay hits wait for and apply a rerank.

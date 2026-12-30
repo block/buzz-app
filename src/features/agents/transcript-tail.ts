@@ -8,11 +8,21 @@ import type { HostFilePage } from "../host/service";
 const PAGE = 2 << 20;
 /** The most the host reads at once, for a line longer than a page. */
 const MAX_PAGE = 32 << 20;
+/** Most new bytes read through verified pages on a file past `coldLimit`
+ * before handing off to one linear `readLarge` pass: a handful of 2 MiB pages
+ * beats re-reading and JS-hashing the whole file, while huge bursts bail out
+ * on the first page. */
+const WARM_APPEND_LIMIT = 16 << 20;
+/** Cap verified page reads per warm catch-up past `coldLimit` so lines near
+ * the page boundary or continuous writes cannot loop indefinitely. */
+const MAX_WARM_PAGES = 9;
 /** The SHA-256 of nothing, which is what comes before a file's first page. */
 const EMPTY =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+/** The largest file the host's verified page reads cover (256 MiB). */
+export const VERIFIED_READ_LIMIT = 256 * 1024 * 1024;
 
-type Tail<S> = Readonly<{ end: number; hash: string; state: S }>;
+export type Tail<S> = Readonly<{ end: number; hash: string; state: S }>;
 
 export type TranscriptTails<S> = Map<string, { tail?: Tail<S> }>;
 
@@ -23,7 +33,17 @@ type GrowingFile<S> = Readonly<{
     hash: string,
   ) => Promise<HostFilePage>;
   readWhole: () => Promise<Uint8Array>;
+  /** Fallback when `readWhole` throws (e.g. over the 50 MiB whole-file cap):
+   * reads the file in one pass and may return a verified checkpoint. */
+  readLarge?: (
+    error: unknown,
+  ) => Promise<Readonly<{ result: S; tail?: Tail<S> }>>;
+  /** Largest file size for incremental verified reads from a saved tail. */
   limit: number;
+  /** Largest file size for cold verified paging from byte 0 (defaults to
+   * `limit`). Kept at the whole-file cap when `readLarge` handles large cold
+   * reads in one streaming pass instead of re-hashing the prefix per page. */
+  coldLimit?: number;
   unread: () => S;
   /** The reader owns the complete prefix state. A preview of the unfinished
    * line must leave that state intact. */
@@ -33,7 +53,7 @@ type GrowingFile<S> = Readonly<{
 }>;
 
 // Only a BOM at the very beginning of the file is ignored.
-const decode = (bytes: Uint8Array, at: number) =>
+export const decode = (bytes: Uint8Array, at: number) =>
   new TextDecoder("utf-8", { ignoreBOM: at > 0 }).decode(bytes);
 
 async function hashPrefix(bytes: Uint8Array, end: number) {
@@ -59,10 +79,17 @@ async function readWhole<S>(file: GrowingFile<S>) {
 }
 
 /** The file's state once read to its end, on from `tail` a page at a time;
- * undefined when it is no longer the file `tail` was read from, or a line is
- * too long for a page. */
-async function readPages<S>(file: GrowingFile<S>, tail: Tail<S>) {
+ * undefined when it is no longer the file `tail` was read from, a line is too
+ * long for a page, or an append past `coldLimit` exceeds the warm budget
+ * (where one linear `readLarge` pass avoids re-hashing the prefix per page). */
+async function readPages<S>(
+  file: GrowingFile<S>,
+  tail: Tail<S>,
+  limit = file.limit,
+) {
+  const coldLimit = file.coldLimit ?? file.limit;
   let { end, hash, state } = tail;
+  let pages = 0;
   for (let size = PAGE; size <= MAX_PAGE; ) {
     file.signal?.throwIfAborted();
     const read = () => file.readPage?.(end, end + size, hash);
@@ -77,7 +104,15 @@ async function readPages<S>(file: GrowingFile<S>, tail: Tail<S>) {
           : undefined,
       )
       .catch(() => undefined);
-    if (!page?.prefixSha256 || page.size > file.limit) return undefined;
+    if (!page?.prefixSha256 || page.size > limit) return undefined;
+    pages++;
+    const last = end + page.bytes.length >= page.size;
+    if (
+      !last &&
+      page.size > coldLimit &&
+      (page.size - tail.end > WARM_APPEND_LIMIT || pages >= MAX_WARM_PAGES)
+    )
+      return undefined;
     const lines = page.bytes.lastIndexOf(10) + 1;
     if (lines)
       state = file.readOn(
@@ -85,7 +120,6 @@ async function readPages<S>(file: GrowingFile<S>, tail: Tail<S>) {
         decode(page.bytes.subarray(0, lines), end),
         true,
       );
-    const last = end + page.bytes.length >= page.size;
     end += lines;
     hash = page.prefixSha256;
     if (last)
@@ -108,10 +142,19 @@ export async function readGrowing<S>(
   stops.set(key, entry);
   const start = () => ({ end: 0, hash: EMPTY, state: file.unread() });
   try {
-    const read =
-      (kept && (await readPages(file, kept))) ??
-      (await readPages(file, start())) ??
-      (await readWhole(file));
+    let read =
+      (kept && (await readPages(file, kept, file.limit))) ??
+      (await readPages(file, start(), file.coldLimit ?? file.limit));
+    if (!read) {
+      try {
+        read = await readWhole(file);
+      } catch (error) {
+        if (!file.readLarge) throw error;
+        const large = await file.readLarge(error);
+        if (large.tail && stops.get(key) === entry) entry.tail = large.tail;
+        return large.result;
+      }
+    }
     if (file.readPage && stops.get(key) === entry) entry.tail = read.tail;
     const { state } = read.tail;
     return read.rest.trim() ? file.readOn(state, read.rest, false) : state;

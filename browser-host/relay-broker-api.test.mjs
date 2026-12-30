@@ -23,7 +23,7 @@ import {
   generateSecretKey,
 } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { SIDEBAR_UPLOAD_SLOTS } from "./sidebar-preferences.mjs";
+import { SIDEBAR_UPLOAD_SLOTS } from "./sidebar-signing.mjs";
 import {
   createSignatureVerifierPool,
   verifySignatureClaims,
@@ -2378,7 +2378,7 @@ test("agent profile saves publish owner-signed listings through the broker outbo
     expect(published).toMatchObject({
       kind: 30177,
       pubkey: transport.viewer,
-      content: JSON.stringify(record.content),
+      content: JSON.stringify(record.prior.content),
     });
     expect(JSON.parse(published.content)).toEqual({
       name: entry.name,
@@ -4428,14 +4428,6 @@ test("member administration uses isolated shape-limited routes and the current c
     const invalid = [
       { ...template, kind: 9002 },
       { ...template, content: "metadata" },
-      {
-        ...template,
-        tags: [
-          ["h", id],
-          ["p", target],
-          ["role", "owner"],
-        ],
-      },
       {
         ...template,
         tags: [

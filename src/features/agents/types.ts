@@ -1413,8 +1413,8 @@ export type AgentType<Config = unknown> = {
   /** Per-run deadline in milliseconds, up to 30 minutes; defaults to 60 seconds. */
   timeoutMs?: number;
   /** Its turns run in this page, so closing or reloading the app stops them.
-   * With this, a mention turn still working then is kept, and given to `run`
-   * again marked `resumed` if the owner chooses to resume it, to carry on in
+   * With this, a mention turn still working or waiting then is kept, and given
+   * to `run` marked `resumed` if the owner chooses to resume it, to carry on in
    * the conversation's saved session, or in a new one shown the conversation. */
   resumes?: boolean;
   /** Calls `listener` when the harness can sign in again, such as after a
@@ -2291,6 +2291,14 @@ export type Agents = {
     connected: boolean;
     deleting?: true;
   }>[];
+  /** How many channels Delete makes the owner the owner of: those whose
+   * last owner the agent is, where the owner is a member or admin.
+   * `complete` is false when some community or channel couldn't be checked. */
+  promotions(pubkey: string): Promise<{ count: number; complete: boolean }>;
+  /** Deletes the agent and its keys from this device without leaving its
+   * communities, after a Delete that couldn't finish: it may stay in their
+   * channels. Throws while any of it remains here. */
+  removeFromDevice(pubkey: string): Promise<void>;
   /** Deletes the agent from a community Delete cannot reach without leaving
    * it there: it may stay in that community's channels. */
   forget(agent: AgentKey): Promise<void>;

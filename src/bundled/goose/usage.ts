@@ -497,7 +497,11 @@ async function listing(
           (found) => {
             for (const id of found) markers.add(id);
           },
-          () => {},
+          // The next read restores again.
+          () => {
+            if (current.restored.get(usage) === restored)
+              current.restored.delete(usage);
+          },
         ),
       };
       current.restored.set(usage, restored);
@@ -630,7 +634,8 @@ async function listing(
     current.reading = reading = started;
   }
   const shared = reading;
-  if (usage) {
+  // A cache not restored yet could hold a full session a marker would replace.
+  if (usage && restored) {
     const joined = !shared.targets.has(usage);
     shared.targets.add(usage);
     for (const [sessionId, read] of shared.saved)

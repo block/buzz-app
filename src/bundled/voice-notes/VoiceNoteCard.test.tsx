@@ -46,6 +46,7 @@ it("waits for the native media listener and uses its cancellable stream", async 
     screen.getByRole("button", { name: "Play voice note" }),
   ).toBeDisabled();
   expect(container.querySelector("audio")).not.toHaveAttribute("src");
+  expect(container.querySelector("audio")?.preload).toBe("none");
   resolve("http://127.0.0.1:4321/token/");
   await waitFor(() =>
     expect(container.querySelector("audio")).toHaveAttribute(
@@ -73,3 +74,46 @@ it("keeps an unavailable uploaded draft removable without falling back to buzz-m
   fireEvent.click(screen.getByRole("button", { name: "Remove voice note" }));
   expect(onRemove).toHaveBeenCalledOnce();
 });
+
+it("shows a missing duration from metadata before Play", async () => {
+  vi.mocked(invoke).mockResolvedValue(null);
+  const { VoiceNoteCard } = await import("./VoiceNoteCard");
+  const { container } = render(<VoiceNoteCard source={mediaUrl} />);
+  const audio = container.querySelector("audio");
+  if (!audio) throw new Error("Missing audio element");
+  expect(audio.preload).toBe("metadata");
+  expect(screen.getByText("–:––")).toBeInTheDocument();
+  Object.defineProperty(audio, "duration", { value: 17 });
+  fireEvent.loadedMetadata(audio);
+  expect(screen.getByText("0:17")).toBeInTheDocument();
+  expect(audio.paused).toBe(true);
+});
+
+it.each([2, 3])(
+  "keeps preload error %i quiet and plays on the first press",
+  async (code) => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    const { VoiceNoteCard } = await import("./VoiceNoteCard");
+    const { container } = render(<VoiceNoteCard source={mediaUrl} />);
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("Missing audio");
+    const play = vi.spyOn(audio, "play").mockResolvedValue();
+    Object.defineProperty(audio, "error", { value: { code } });
+    vi.useFakeTimers();
+    try {
+      fireEvent.error(audio);
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Play voice note" }));
+      expect(audio.load).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledOnce();
+      fireEvent.playing(audio);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(audio.load).toHaveBeenCalledOnce();
+      expect(
+        screen.getByRole("button", { name: "Pause voice note" }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

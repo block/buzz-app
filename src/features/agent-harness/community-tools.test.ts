@@ -4,7 +4,10 @@ import { callTool } from "../../buzz-mcp/tools";
 import { createAgentMemories, type MemoryReader } from "../agents/memory";
 import { ownerReads } from "../agents/reads";
 import type { AgentHandle } from "../agents/service";
+import type { ReadFilter } from "../relay/events";
 import type { RelayData } from "../relay/service";
+import { createRelaySession } from "../relay/session";
+import { keypair, scriptedTransport, signed } from "../relay/testing";
 import { CommunityTools } from "./community-tools";
 
 const self = "c".repeat(64);
@@ -95,4 +98,85 @@ it("reads a memory entry from the relay's writer before and after saving it", as
       ["mem/new", true],
     ],
   );
+});
+
+it("shares the session's conditional archive cache across harness tool calls", async () => {
+  const viewerKey = keypair();
+  const relayKey = keypair();
+  const alice = keypair();
+  const bob = keypair();
+  const archiveSnapshot = signed(relayKey, {
+    kind: 13535,
+    created_at: 42,
+    content: "",
+    tags: [["-"], ["p", bob.pubkey]],
+  });
+  const archiveFilters: (readonly ReadFilter[])[] = [];
+  const wire = scriptedTransport(viewerKey.pubkey, relayKey.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    archiveAuthority: relayKey.pubkey,
+    query: async (filters) => {
+      if (filters.some((f) => f.kinds?.includes(13535))) {
+        archiveFilters.push(filters);
+        const since = filters[0]?.since;
+        return since !== undefined && archiveSnapshot.created_at < since
+          ? []
+          : [archiveSnapshot];
+      }
+      return [];
+    },
+  });
+  try {
+    const relay = {
+      snapshot: () => ({ status: "ready", session: owner.session }),
+    } as unknown as RelayData;
+    const community = new CommunityTools(() => ownerReads(relay, self));
+    const query = vi.fn(async () => []);
+    const searchProfiles = vi.fn(async () => [
+      {
+        id: "1".repeat(64),
+        pubkey: alice.pubkey,
+        kind: 0,
+        created_at: 1,
+        tags: [],
+        content: JSON.stringify({ name: "Alice" }),
+        sig: "0".repeat(128),
+      },
+      {
+        id: "2".repeat(64),
+        pubkey: bob.pubkey,
+        kind: 0,
+        created_at: 1,
+        tags: [],
+        content: JSON.stringify({ name: "Alba" }),
+        sig: "0".repeat(128),
+      },
+    ]);
+    const agent = {
+      pubkey: self,
+      query,
+      searchProfiles,
+      verifiedProfileAuthority: () => Promise.resolve(null),
+    } as unknown as AgentHandle;
+
+    for (let i = 0; i < 3; i++) {
+      const client = appClient(agent, {
+        read: vi.fn(),
+        ...community.options(self),
+      });
+      expect(await callTool(client, {}, "users", { q: "al" })).toBe(
+        `${alice.pubkey} "Alice"`,
+      );
+    }
+
+    expect(archiveFilters).toEqual([
+      [{ kinds: [13535], authors: [relayKey.pubkey], limit: 1 }],
+      [{ kinds: [13535], authors: [relayKey.pubkey], since: 43, limit: 1 }],
+      [{ kinds: [13535], authors: [relayKey.pubkey], since: 43, limit: 1 }],
+    ]);
+    expect(query).not.toHaveBeenCalled();
+  } finally {
+    owner.dispose();
+  }
 });

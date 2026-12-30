@@ -647,19 +647,12 @@ function ProfileDetails({
   const npub = profileTarget(pubkey)?.slice(6) ?? pubkey;
   const keyRow = (
     <ProfileCopyField
-      agentKey={displayAgent}
+      publicKey
       label="Public key"
       value={npub}
       copyLabel="Copy npub"
     >
-      <code
-        className={
-          displayAgent
-            ? `text-body-sm ${styles.agentKeyValue}`
-            : styles.keyValue
-        }
-        title={npub}
-      >
+      <code className={`text-body-sm ${styles.keyValue}`} title={npub}>
         {abbreviatedPublicKey(pubkey) ?? npub}
       </code>
     </ProfileCopyField>
@@ -1026,7 +1019,7 @@ function ProfileDetails({
                           />
                         )
                       }
-                      publicKeyRow={displayAgent ? keyRow : null}
+                      publicKeyRow={keyRow}
                       username={
                         displayAgent ? undefined : profile?.verified?.username
                       }
@@ -1047,7 +1040,6 @@ function ProfileDetails({
                         />
                       </div>
                     )}
-                    {!displayAgent && !profile?.verified && keyRow}
                     <ProfilePublicMetadata nip05={profile?.nip05} />
                     {status === "loading"
                       ? (!profile || (profile.verified && retrying)) && (

@@ -7,6 +7,7 @@ import { PublishRejected } from "../relay/outbox";
 import { createRelaySession } from "../relay/session";
 import { archiveRelay, keypair, signed, type Key } from "../relay/testing";
 import {
+  archiveAgent,
   type OwnerConsent,
   publishAgentRecord,
   removeAgentFromChannels,
@@ -408,12 +409,15 @@ it("publishes the owner's record of an agent with its runtime", async () => {
 
 it("keeps the settings and tags of the record it replaces", async () => {
   const { fixture, instance } = setup();
+  // Written by a device whose clock is ahead of this one.
+  const ahead = Math.floor(Date.now() / 1000) + 30;
   const written = await publishAgentRecord(
     instance.session,
     {
       pubkey: agent.pubkey,
       name: "Renamed",
       runtime: "example/echo",
+      supersedes: ahead,
       prior: {
         content: {
           name: "Agent",
@@ -433,6 +437,7 @@ it("keeps the settings and tags of the record it replaces", async () => {
     new AbortController().signal,
   );
   const [listed] = fixture.published;
+  expect(listed?.created_at).toBe(ahead + 1);
   const content = {
     name: "Renamed",
     parallelism: 3,
@@ -447,12 +452,15 @@ it("keeps the settings and tags of the record it replaces", async () => {
     ["client-id", expect.any(String)],
   ]);
   expect(written).toEqual({
-    content,
-    tags: [
-      ["d", agent.pubkey],
-      ["runtime", "example/echo"],
-      ["a", "30175:owner:p1"],
-    ],
+    prior: {
+      content,
+      tags: [
+        ["d", agent.pubkey],
+        ["runtime", "example/echo"],
+        ["a", "30175:owner:p1"],
+      ],
+    },
+    head: { created_at: listed?.created_at, id: listed?.id },
   });
 });
 
@@ -694,18 +702,84 @@ it.each([
   },
 );
 
-it("names the channel and removes nothing when the handover is refused", async () => {
-  const { fixture, makeOwner, remove } = owned({
+it("falls back to the owner's removal when the handover is refused, which a relay without the promotion refuses", async () => {
+  const { fixture, channel, makeOwner, remove } = owned({
     solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
     plain: { [agent.pubkey]: "bot", [viewer.pubkey]: "member" },
   });
-  makeOwner.mockRejectedValueOnce(new Error("restricted: refused"));
-  await expect(remove()).rejects.toThrow(
-    "It couldn't make you the owner of #solelyxx: restricted: refused",
+  makeOwner.mockRejectedValue(
+    new PublishRejected("blocked: you are banned from this community"),
   );
-  expect(fixture.published).toEqual([]);
-  await remove();
-  expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
+  await expect(remove()).rejects.toThrow(
+    "It couldn't leave #solelyxx: couldn't make you owner (blocked: the agent is banned from this community) and couldn't remove it (restricted: actor not authorized)",
+  );
+  expect(fixture.channels[channel("solely")]).toContain(agent.pubkey);
+  expect(fixture.channels[channel("plain")]).toEqual([viewer.pubkey]);
+});
+
+/** A banned agent, which the relay refuses to let sign anything, solely
+ * owning a channel its owner is in and one they aren't, on a relay that makes
+ * the owner owner as it removes the agent. */
+function banned() {
+  const owner = owned({
+    solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
+    outside: { [agent.pubkey]: "owner" },
+  });
+  owner.fixture.removal.promotes = true;
+  owner.makeOwner.mockRejectedValue(
+    new PublishRejected("blocked: you are banned from this community"),
+  );
+  const remove = (
+    session: Parameters<typeof removeAgentFromChannels>[0] = owner.instance
+      .session,
+  ) =>
+    removeAgentFromChannels(
+      session,
+      agent.pubkey,
+      new AbortController().signal,
+      () =>
+        Promise.reject(
+          new PublishRejected("blocked: you are banned from this community"),
+        ),
+      { owner: viewer.pubkey, publish: owner.makeOwner },
+    );
+  return { ...owner, remove };
+}
+
+it("confirms a banned agent's removal where its owner becomes owner, and names the channel its owner isn't in", async () => {
+  const { fixture, instance, channel, remove } = banned();
+  await expect(remove()).rejects.toThrow(
+    "It couldn't leave #outsidex: blocked: the agent is banned from this community",
+  );
+  expect(fixture.channels[channel("solely")]).toEqual([viewer.pubkey]);
+  expect(fixture.channelRoles[channel("solely")]).toEqual({
+    [viewer.pubkey]: "owner",
+  });
+  expect(fixture.channels[channel("outside")]).toContain(agent.pubkey);
+  // The confirmed removal leaves nothing for a Retry to resend.
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});
+
+it("reports every channel together when a fallback's ownership can't be read back", async () => {
+  const { instance, remove } = banned();
+  const { session } = instance;
+  await expect(
+    remove({
+      outbox: session.outbox,
+      channels: session.channels,
+      channelWrites: {
+        ...session.channelWrites,
+        memberRole: () =>
+          Promise.reject(
+            new Error(
+              "Could not refresh channel membership. Retry to continue.",
+            ),
+          ),
+      },
+    }),
+  ).rejects.toThrow(
+    "It couldn't leave #outsidex: blocked: the agent is banned from this community; #solelyxx: Could not refresh channel membership. Retry to continue",
+  );
 });
 
 it("waits for every handover it started when cancelled, and removes nothing", async () => {
@@ -740,4 +814,43 @@ it.each(["dm", "system"])("changes no roles in a %s channel", async (type) => {
   fixture.channelTypes[channel("solely")] = type;
   await expect(remove()).rejects.toThrow("actor not authorized");
   expect(makeOwner).not.toHaveBeenCalled();
+});
+
+it("archiveAgent does not fail with unknown state when a tool read overlaps its refresh", async () => {
+  for (const toolFinishesFirst of [true, false]) {
+    const { fixture, instance } = setup();
+    const { session } = instance;
+    // Seed an already-archived agent so archiveAgent refreshes conditionally.
+    await session.archives.request("archive", agent.pubkey);
+    const baseQuery = fixture.transport.query.bind(fixture.transport);
+    const gates: (() => void)[] = [];
+    fixture.transport.query = async (filters, signal, id, priority) => {
+      if (filters.some((f) => f.kinds?.includes(13535))) {
+        await new Promise<void>((resolve) => {
+          gates.push(resolve);
+        });
+      }
+      return baseQuery(filters, signal, id, priority);
+    };
+    const archiving = archiveAgent(
+      session,
+      agent.pubkey,
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const toolRead = session.archives.read({ deadline: Date.now() + 5_000 });
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    if (toolFinishesFirst) {
+      gates[1]?.();
+      expect((await toolRead).status).toBe("ready");
+      gates[0]?.();
+    } else {
+      gates[0]?.();
+      await expect(archiving).resolves.toBe("archived");
+      gates[1]?.();
+      expect((await toolRead).status).toBe("ready");
+      continue;
+    }
+    await expect(archiving).resolves.toBe("archived");
+  }
 });

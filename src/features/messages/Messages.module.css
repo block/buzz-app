@@ -2872,13 +2872,10 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
       [data-message-activity] *,
       .messageBubble *,
       .audienceRow *,
-      .relayedRow *
+      .relayedRow *,
+      :has(> .messageBubble)
     )
-    > :is(
-      [data-link-previews],
-      [data-large-rail],
-      [data-message-attachments]
-    ):not(.messageBubble ~ *)
+    > :is([data-link-previews], [data-large-rail], [data-message-attachments])
     > :first-child,
   html:not([data-message-density="compact"])
     .replyItem
@@ -2888,9 +2885,10 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
       .messageBubble *,
       .audienceRow *,
       .relayedRow *,
-      [data-viewer-message] *
+      [data-viewer-message] *,
+      :has(> .messageBubble)
     )
-    > .messageAttachments:not(.messageBubble ~ *)
+    > .messageAttachments
     > :first-child
     .imageGrid
     > :first-child,
@@ -5144,8 +5142,7 @@ html[data-keyboard-navigation] .activityExpansion {
   );
   min-width: var(--inline-stop-room);
 }
-.activityBubbleControls:has(> .inlineStop)
-  > :is(.activityBubbleTrigger, .inlineStop) {
+.activityBubbleControls:has(> .inlineStop) > * {
   grid-area: 1 / 1;
 }
 /* The fade never reaches the dots, even while the bubble grows. */

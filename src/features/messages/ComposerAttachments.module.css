@@ -104,7 +104,7 @@ html[data-keyboard-navigation] .preview:focus-visible {
 .list:has(> li:not(.links, [hidden]))
   .links:not([hidden])
   > [role="group"]
-  > [data-rail-item] {
+  > * {
   max-width: calc(100% - var(--space-8));
 }
 /* The draft's attachments and its link cards sit in one row here, but go to

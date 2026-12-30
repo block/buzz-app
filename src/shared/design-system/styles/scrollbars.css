@@ -20,19 +20,18 @@
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  --buzz-scroll-row-peek: 0px;
 }
 .buzz-scroll-row::-webkit-scrollbar {
   display: none;
 }
 .buzz-scroll-row > * {
   flex: 0 0 auto;
-  max-width: calc(100% - var(--buzz-scroll-row-peek));
+  max-width: 100%;
   scroll-snap-align: start;
 }
 /* Beside another shown item, each stops short so the next one peeks in. */
-.buzz-scroll-row:has(> :not([hidden]) ~ :not([hidden])) {
-  --buzz-scroll-row-peek: var(--space-8);
+.buzz-scroll-row:has(> :not([hidden]) ~ :not([hidden])) > * {
+  max-width: calc(100% - var(--space-8));
 }
 /* Until someone moves the row it rests at its start: snapping would carry it
    off to keep its item in place when items draw in ahead of that one. */

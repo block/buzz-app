@@ -2057,6 +2057,60 @@ it("refuses a queued update when the installed revision changes after review ope
   );
 });
 
+it("checks again when the update changed between its check and the review", async () => {
+  const f = fixture();
+  f.freshCandidate.revision = "newer";
+  f.mount();
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Update Notes. Notes reloads after you confirm.",
+    }),
+  );
+  const stale = await screen.findByRole("dialog", { name: "Update Notes" });
+  expect(
+    await within(stale).findByText(
+      "The update candidate changed after it was checked. Check for updates again before reviewing it.",
+    ),
+  ).toBeVisible();
+  expect(within(stale).queryByRole("button", { name: "Update" })).toBeNull();
+
+  f.candidate.revision = "newer";
+  let release!: () => void;
+  f.imports.checkGit.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(f.discovered);
+      }),
+  );
+  const checksBefore = f.imports.checkGit.mock.calls.length;
+  fireEvent.click(within(stale).getByRole("button", { name: "Check again" }));
+  await waitFor(() =>
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(checksBefore + 1),
+  );
+  await act(async () => {
+    release();
+  });
+
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        "The update candidate changed after it was checked. Check for updates again before reviewing it.",
+      ),
+    ).toBeNull(),
+  );
+  const review = await screen.findByRole("dialog", { name: "Update Notes" });
+  fireEvent.click(
+    await within(review).findByRole("button", { name: "Update" }),
+  );
+  await waitFor(() =>
+    expect(f.installImport).toHaveBeenCalledExactlyOnceWith(
+      "immutable-preview",
+      ".",
+    ),
+  );
+  expect(f.imports.checkGit).toHaveBeenCalledTimes(checksBefore + 1);
+});
+
 it("keeps a stale queued review mounted to show its confirmation refusal", async () => {
   const f = fixture();
   f.mount();

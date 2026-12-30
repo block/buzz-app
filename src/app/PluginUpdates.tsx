@@ -98,6 +98,8 @@ type PendingNotificationAction = {
   update: PluginUpdate;
   queueId?: string;
   returnFocus?: (() => HTMLElement | null) | undefined;
+  /** A refresh is already running for this update; join it rather than force another. */
+  joinRefresh?: boolean;
 };
 
 export function PluginUpdates({
@@ -237,7 +239,7 @@ export function PluginUpdates({
     const store = intent.store;
     try {
       const checking = store.capability.getSnapshot().status === "checking";
-      await store.check(!checking);
+      await store.check(!checking && !intent.joinRefresh);
       await store.folderReads();
       if (pendingAction.current !== intent) return;
       const current = store
@@ -290,6 +292,18 @@ export function PluginUpdates({
       if (clearPendingAction(intent)) openPluginSettings(update.id);
       return;
     }
+    void continueNotificationAction(intent);
+  };
+  const reviewAgain = (update: PluginUpdate) => {
+    if (!store || pendingAction.current) return;
+    const intent: PendingNotificationAction = {
+      store,
+      update,
+      returnFocus: returnFocus.current,
+      joinRefresh: true,
+    };
+    pendingAction.current = intent;
+    setPendingUpdate(update);
     void continueNotificationAction(intent);
   };
   const dismiss = (dismissed: readonly PluginUpdate[]) => {
@@ -676,6 +690,7 @@ export function PluginUpdates({
             return target?.isConnected ? target : null;
           }}
           queuedUpdate={queuedUpdate}
+          onCheckAgain={() => reviewAgain(action)}
           onClosed={() => {
             setRecovering((ids) =>
               ids.includes(action.id) ? ids : [...ids, action.id],

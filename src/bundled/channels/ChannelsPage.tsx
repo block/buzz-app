@@ -3740,6 +3740,8 @@ function ChannelWorkspace({
     (current.archived ||
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
+  if (contentReadyChannel !== undefined && contentReadyChannel !== currentId)
+    setContentReadyChannel(undefined);
   const contentReady =
     contentReadyChannel === currentId || readyChannel.current === currentId;
   const needsContentReady =

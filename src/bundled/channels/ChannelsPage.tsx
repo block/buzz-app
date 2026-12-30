@@ -20,6 +20,7 @@ import { useChannelNavigation } from "../../features/channel-navigation/ChannelN
 import { soloSuccessor } from "../../features/channel-navigation/solo-successor";
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
+import type { ThreadHandover } from "../../features/messages/ThreadPanel";
 import { useComposerWrites } from "../../features/messages/composer-writes";
 import { focusDock, useCoveredByDock } from "./useCoveredByDock";
 import tabStyles from "./ChannelTabs.module.css";
@@ -2000,6 +2001,12 @@ function ChannelWorkspace({
         view: Readonly<{ channelId: string; rootId?: string | undefined }>,
       ) => boolean
     >(undefined);
+  // Move to side panel hands the open thread to its tab, which reads on from it.
+  const inlineHandover = useRef<(routed: boolean) => ThreadHandover>(undefined);
+  const [movedThread, setMovedThread] = useState<{
+    tabId: string;
+    thread: ThreadHandover;
+  }>();
   const secondary = useConversationTabs({
     openInView: (opening, view) => inView.current?.(opening, view) ?? false,
     closeInlinePanel: () => dismissLayer(),
@@ -2056,6 +2063,7 @@ function ChannelWorkspace({
             navigation: preservingFocus(routedThread.navigation),
           }
         : routedThread,
+    moved: movedThread,
     onVisitPanel: visitPanel,
     onCloseTabs: (tabs, entries, keep) => {
       const remaining = tabState.entries.filter(
@@ -2900,6 +2908,7 @@ function ChannelWorkspace({
     const target = entry?.target;
     const dismissal = inlineToTab(target, rootId);
     if (!entry || !dismissal || target?.kind !== "conversation") return;
+    const thread = inlineHandover.current?.(!target.inlineChannel);
     tabState.leaveVisit();
     tabState.openThreadTab(
       target.inlineChannel ?? target.channelId,
@@ -2912,6 +2921,7 @@ function ChannelWorkspace({
     // own takes the sheet's place; the new tab is kept over the selection
     // that visit restores.
     const opened = tabState.getSelected();
+    setMovedThread(opened && thread ? { tabId: opened, thread } : undefined);
     if (target.inlineChannel && opened)
       keepTabForReturn(entry.id, dismissal.fallback, opened, "side", true);
     dismissInline(dismissal);
@@ -4083,6 +4093,7 @@ function ChannelWorkspace({
           seen={seen}
           close={() => closeInline(inlineThread)}
           moveToTab={() => moveInlineToTab(inlineThread)}
+          handover={inlineHandover}
           onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
         />
       )}

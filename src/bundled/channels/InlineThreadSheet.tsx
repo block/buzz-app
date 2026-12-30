@@ -130,6 +130,7 @@ export function InlineThreadSheet({
   close,
   leavesFocus,
   moveToTab,
+  handover,
   onResolvedRoot,
 }: {
   session: RelaySession;
@@ -165,6 +166,7 @@ export function InlineThreadSheet({
   leavesFocus?: (() => boolean) | undefined;
   /** Moves the thread to a side-pane tab. */
   moveToTab(): void;
+  handover?: ThreadPanelProps["handover"];
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
@@ -297,6 +299,7 @@ export function InlineThreadSheet({
                     composerOpening={composerOpening}
                     opening={opening}
                     focusRequest={focusRequest}
+                    handover={handover}
                     onResolvedRoot={onResolvedRoot}
                     threadRootId={rootId}
                   />

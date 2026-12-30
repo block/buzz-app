@@ -555,6 +555,75 @@ test.describe("Inline", () => {
       ]);
   });
 
+  test("Move to side panel keeps the reader's place and the New messages line", async ({
+    page,
+    app,
+  }) => {
+    const [root] = roots(app);
+    const replies = Array.from({ length: 12 }, (_, i) =>
+      app.append(
+        "primary",
+        "alpha",
+        `Long reply ${i}. ${filler}`,
+        false,
+        false,
+        root.id,
+        undefined,
+        [],
+        root.created_at + i + 1,
+      ),
+    );
+    await open(page, app, { cold: true });
+    await clickRow(page, viewThread(page, root));
+    const line = (scope) => scope.locator("[data-new-messages-boundary]");
+    const top = (scope, row) =>
+      scope
+        .locator("[data-message-scroller]")
+        .evaluate(
+          (pane, id) =>
+            (pane
+              .querySelector(`[data-message-id="${id}"]`)
+              ?.getBoundingClientRect().top ?? Number.NaN) -
+            pane.getBoundingClientRect().top,
+          row.id,
+        );
+    await expect(line(sheet(page))).toBeInViewport();
+    // Read back up, away from the line and from the end.
+    const reading = sheet(page).locator(`[data-message-id="${replies[0].id}"]`);
+    await reading.evaluate((row) => {
+      const pane = row.closest("[data-message-scroller]");
+      pane.scrollTop += 700;
+    });
+    const place = await sheet(page)
+      .locator("[data-message-scroller]")
+      .evaluate((pane) => {
+        const edge = pane.getBoundingClientRect().top;
+        return [...pane.querySelectorAll("[data-message-id]")].find(
+          (row) => row.getBoundingClientRect().bottom > edge,
+        )?.dataset.messageId;
+      });
+    const row = replies.find(({ id }) => id === place);
+    expect(row).toBeDefined();
+    const before = await top(sheet(page), row);
+    const windows = () =>
+      app.report.queries.filter(({ filter }) => filter.thread_window).length;
+    const asked = windows();
+    await sheet(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(sheet(page)).toHaveCount(0);
+    await expect
+      .poll(async () => Math.abs((await top(side(page), row)) - before))
+      .toBeLessThan(2);
+    expect(windows()).toBe(asked);
+    await side(page)
+      .locator("[data-message-scroller]")
+      .evaluate((pane) => {
+        pane.scrollTop = 0;
+      });
+    await expect(line(side(page))).toBeInViewport();
+  });
+
   test("Move inline hands a thread tab and its draft back to the sheet", async ({
     page,
     app,

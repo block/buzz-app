@@ -703,6 +703,45 @@ describe("a newly selected channel", () => {
     expect(f.configs.binding(agent.pubkey)?.instructions?.mode).toBe("synced");
   });
 
+  it("attaches in full an agent whose attach failed while its schema's attach waited", async () => {
+    const f = setup();
+    await f.configs.attach([agent]);
+    let fail!: (error: Error) => void;
+    f.ensure.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A rediscovery's attach is running when the type gains its schema.
+    f.configs.discovered(
+      signed(relayKey, {
+        kind: 39000,
+        content: "",
+        tags: [
+          ["d", channel],
+          ["t", "agent-config"],
+          ["t", agent.pubkey],
+        ],
+      }),
+    );
+    await vi.waitFor(() => expect(f.ensure).toHaveBeenCalledTimes(2));
+    const gained = f.configs.attach([
+      {
+        ...agent,
+        schema: { model: "string" },
+        config: { instructions: "local text", model: "m1" },
+      },
+    ]);
+    fail(new Error("offline"));
+    await gained;
+    warn.mockRestore();
+    // The old binding kept from before the failure isn't enough.
+    expect(f.ensure).toHaveBeenCalledTimes(3);
+    expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("synced");
+  });
+
   it("runs exclusive work between an agent's attaches", async () => {
     const f = setup();
     let found!: (room: typeof f.room) => void;

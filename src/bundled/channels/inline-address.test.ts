@@ -11,7 +11,6 @@ import {
   layerDismissal,
   layerVisit,
   linkedInline,
-  replacedInline,
   routedInline,
 } from "./inline-address";
 
@@ -87,24 +86,6 @@ describe("inline address", () => {
       ...conversation,
       layer: { messageId: reply },
     });
-  });
-
-  it("finds the thread a link in the sheet replaced, unless a tab holds it", () => {
-    const first = { ...conversation, inline: "d".repeat(64) };
-    const layered = { ...inline, layer: { messageId: reply, rootId: root } };
-    // Newest first, as the visits beneath the one on screen.
-    const under = (visits: OpenTarget[], tabbed = false) =>
-      replacedInline(
-        layered,
-        (closes) =>
-          visits.map((target) => ({ target })).find((v) => !closes(v.target)),
-        (channelId, rootId) =>
-          tabbed && channelId === first.channelId && rootId === first.inline,
-      )?.target;
-    expect(under([inline, first, conversation])).toBe(first);
-    expect(under([inline, first, conversation], true)).toBeUndefined();
-    expect(under([inline, conversation, first])).toBeUndefined();
-    expect(under([{ ...elsewhere, inline: root }])).toBeUndefined();
   });
 
   it("keeps the visits of tabs opened beside the inline thread when it closes or moves", () => {

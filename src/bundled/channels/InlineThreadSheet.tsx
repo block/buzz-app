@@ -41,9 +41,7 @@ import type { PageNavigation } from "../../features/navigation/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Seen } from "../../features/seen/service";
-import { ArrowLeftIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
 
 /** The reply box's placeholder, guessed from the root's row in the
  * view so the view's composer can turn into it as the sheet opens. The reply
@@ -129,7 +127,6 @@ export function InlineThreadSheet({
   opening,
   tall,
   seen,
-  back,
   close,
   leavesFocus,
   moveToTab,
@@ -163,8 +160,6 @@ export function InlineThreadSheet({
   tall: boolean;
   /** Records that the viewer has been shown the intro. */
   seen?: Seen | undefined;
-  /** Set when this thread replaced another in the sheet: returns to it. */
-  back?: (() => void) | undefined;
   /** Explicit close: ✕, Escape or the scrim. */
   close(): void;
   /** True when the sheet's owner closes it and moves focus itself. */
@@ -243,19 +238,6 @@ export function InlineThreadSheet({
         host={host}
         leavesFocus={leavesFocus}
         title="Thread"
-        leading={
-          back && (
-            <IconButton
-              aria-label="Back to previous thread"
-              title="Back to previous thread"
-              variant="glass"
-              shape="round"
-              size="compact"
-              icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
-              onClick={back}
-            />
-          )
-        }
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.
         // A long name ends in an ellipsis inside its own button, which keeps

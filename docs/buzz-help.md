@@ -143,8 +143,8 @@ if that desktop app is up and running.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
   as a sheet over the conversation's message box; Back or **X** closes it (on a
   plugin page with its own conversation, only **X** does: Back leaves the page).
-  After a link in the sheet opens another thread there, Back or the arrow in the
-  sheet's header returns to the thread before it, and **X** closes the sheet. **Move to
+  After a link in the sheet opens another thread there, Back returns to the
+  thread before it, and **X** closes the sheet. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread,

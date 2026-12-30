@@ -2,14 +2,7 @@ import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { markAllRead } from "./reading.mjs";
-import {
-  anchor,
-  clickRow,
-  expectAnchor,
-  open,
-  settle,
-  wheel,
-} from "./timeline.mjs";
+import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
 // visit. Only real history events, layout around a composer and the composer's
@@ -481,7 +474,7 @@ test.describe("Inline", () => {
     ).toBeInViewport({ ratio: 1 });
   });
 
-  test("a thread a link replaced returns at its place, by the arrow and by Back after closing", async ({
+  test("Back returns to a thread a link replaced at its place, also after closing", async ({
     page,
     app,
   }) => {
@@ -503,10 +496,6 @@ test.describe("Inline", () => {
 
     await clickRow(page, viewThread(page, long));
     const panel = sheet(page);
-    const back = panel.getByRole("button", {
-      name: "Back to previous thread",
-      exact: true,
-    });
     const scroller = panel.locator("[data-message-scroller]");
     const row = panel.locator(`[data-message-id="${linked.id}"]`);
     const place = async () => {
@@ -525,7 +514,6 @@ test.describe("Inline", () => {
       await expect(
         panel.getByText("The answer", { exact: true }),
       ).toBeVisible();
-      await expect(back).toBeVisible();
       return held;
     };
     const returned = async (held) => {
@@ -534,19 +522,20 @@ test.describe("Inline", () => {
         .poll(async () => Math.abs((await place()) - held))
         .toBeLessThan(4);
       await expect(reply(panel)).toHaveText("half written");
-      await expect(back).toHaveCount(0);
     };
     await expect(reply(panel)).toBeFocused();
-    await expect(back).toHaveCount(0);
     await reply(panel).pressSequentially("half written");
     await settle(page, scroller);
-    for (let step = 0; step < 40 && !(await row.count()); step++)
-      await wheel(page, -400, scroller);
+    // WebKit on macOS can end the first wheel here without a scrollend.
+    for (let step = 0; step < 40 && !(await row.count()); step++) {
+      await page.mouse.wheel(0, -400);
+      await settle(page, scroller);
+    }
     await row.scrollIntoViewIfNeeded();
     await settle(page, scroller);
 
     let held = await follow();
-    await back.click();
+    await page.goBack();
     await returned(held);
 
     held = await follow();

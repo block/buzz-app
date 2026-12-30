@@ -105,34 +105,6 @@ export function inlineDismissal(
   };
 }
 
-/** The visit of the thread that the inline thread on screen replaced, when a
- * link in the sheet was followed: the one `beneath` this thread's visits, a
- * layer's or tab's over it included, if it reads another thread over the same
- * conversation. One that has since opened in a tab (`tabbed`) is read there. */
-export function replacedInline<Visit extends { target: OpenTarget }>(
-  current: OpenTarget | undefined,
-  beneath: (visits: Dismissal["visits"]) => Visit | undefined,
-  tabbed: (channelId: string, rootId: string) => boolean,
-) {
-  const target = conversation(current);
-  if (!target?.inline) return;
-  const visit = beneath(
-    (visit) =>
-      sameScope(visit, target) &&
-      visit.kind === "conversation" &&
-      visit.inline === target.inline,
-  );
-  return visit?.target.kind === "conversation" &&
-    sameScope(visit.target, target) &&
-    visit.target.inline &&
-    !tabbed(
-      visit.target.inlineChannel ?? visit.target.channelId,
-      visit.target.inline,
-    )
-    ? visit
-    : undefined;
-}
-
 /** A link's thread hint, or for a bare link its message, names the inline
  * thread until the reader verifies its `root` from the linked message; the
  * visits then name that root, opened at the message the link named, so the

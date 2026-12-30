@@ -101,13 +101,10 @@ export type Navigation = Readonly<{
   retry(): Promise<OpenResult>;
 }>;
 
-// What a dismissal leaves on screen, and the return to it, for host code only.
-const retained = new WeakMap<
+// What a dismissal leaves on screen, for host code only.
+const beneath = new WeakMap<
   Navigation,
-  {
-    beneath(visits: DismissedVisits): NavigationEntry | undefined;
-    returnTo(entryId: string): void;
-  }
+  (visits: DismissedVisits) => NavigationEntry | undefined
 >();
 /** Host-only: the retained visit a dismissal of `visits` would leave on top,
  * the first one beneath the visit on screen that it doesn't retire, when the
@@ -115,10 +112,7 @@ const retained = new WeakMap<
 export const visitBeneath = (
   navigation: Navigation | undefined,
   visits: DismissedVisits,
-) => (navigation ? retained.get(navigation)?.beneath(visits) : undefined);
-/** Host-only: traverse to a retained visit, past any above it, retiring none. */
-export const returnToVisit = (navigation: Navigation, entryId: string) =>
-  retained.get(navigation)?.returnTo(entryId);
+) => (navigation ? beneath.get(navigation)?.(visits) : undefined);
 
 /** The host alone receives completion/cancellation authority. Plugins get Navigation. */
 export function createNavigationController(
@@ -641,16 +635,11 @@ export function createNavigationController(
       );
     },
   });
-  retained.set(navigation, {
-    beneath: (visits) =>
-      disposed || history.snapshot().invalidAddress
-        ? undefined
-        : history.beneath(visits),
-    returnTo: (entryId) =>
-      transaction(() => {
-        if (!disposed) history.returnTo(entryId);
-      }),
-  });
+  beneath.set(navigation, (visits) =>
+    disposed || history.snapshot().invalidAddress
+      ? undefined
+      : history.beneath(visits),
+  );
   return {
     navigation,
     /** Shell-owned draft guard; native traversal bounces before presentation unmounts. */

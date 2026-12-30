@@ -33,6 +33,8 @@ import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import { channelIconClass } from "../../shared/inline-reference";
 import { PageIcon } from "./PageIcon";
+import { keepOrder, orderOf, type SearchOrder } from "./search-order";
+import type { SearchSort } from "./useSearchMessages";
 import "./SearchChoices.css";
 
 /** Narrow windows have no room for the preview; SearchChoices.css stacks the
@@ -248,6 +250,12 @@ export type SearchPlace = {
   top: number;
   key: string;
   anchor?: { key: string; offset: number } | undefined;
+  /** For typed text, the group shown whole and the order of the results. */
+  scope?: string | undefined;
+  order?: SearchOrder | undefined;
+  /** The message order chosen, and how many pages of messages were read. */
+  sort?: SearchSort | undefined;
+  pages?: number | undefined;
 };
 
 const rowKeysOf = (elements: readonly Element[]) =>
@@ -382,7 +390,7 @@ export function SearchChoices({
     );
   // Upstream order includes usage and remembered choices. Only insert the new
   // groups; never re-rank existing destinations from their display labels.
-  const merged = [...originalGroups];
+  let merged = [...originalGroups];
   for (const group of [...(inlineSettings ?? [])].sort(
     (a, b) => score(a) - score(b),
   )) {
@@ -391,27 +399,32 @@ export function SearchChoices({
     );
     merged.splice(index < 0 ? merged.length : index, 0, group);
   }
+  const place = views?.place;
   // Peek: Top results, or one group whole.
-  const [peekScope, setPeekScope] = useState<string>();
+  const [peekScope, setPeekScope] = useState(place?.scope);
   // Once the person moves, the groups shown keep their places for this text,
-  // and groups that arrive later go after them.
-  const frozen = useRef<{ query: string; labels: string[] }>(undefined);
-  if (frozen.current && frozen.current.query !== query)
+  // and groups that arrive later go after them. A search reopened where it
+  // was left keeps its rows' places too.
+  const frozen = useRef<{
+    query: string;
+    labels: string[];
+    rows?: string[];
+    scope?: string | undefined;
+  }>(place?.order && { query, scope: place.scope, ...place.order });
+  if (frozen.current && frozen.current.query !== query) {
+    // Text typed over the kept text is a new search, in Top results.
+    const { query: before, scope: kept } = frozen.current;
+    if (kept && kept === peekScope && !query.startsWith(before))
+      setPeekScope(undefined);
     frozen.current = undefined;
+  }
   const [sortedBy, setSortedBy] = useState(sort);
   if (sortedBy !== sort) {
     setSortedBy(sort);
     frozen.current = undefined;
     if (lead && peekScope !== lead) setPeekScope(undefined);
   }
-  const order = peek?.ranked ? frozen.current?.labels : undefined;
-  if (order) {
-    const place = (group: SearchGroup) => {
-      const index = order.indexOf(group.label);
-      return index < 0 ? order.length : index;
-    };
-    merged.sort((a, b) => place(a) - place(b));
-  }
+  merged = keepOrder(merged, frozen.current, !!peek?.ranked, lead);
   const resultRows = (group: SearchGroup) =>
     group.destinations.filter((row) => !isAction?.(row.key));
   const ranked = peek?.ranked
@@ -511,7 +524,6 @@ export function SearchChoices({
   const shortcutNumbers = new Map(
     destinations.slice(0, 9).map(({ key }, index) => [key, index + 1]),
   );
-  const place = views?.place;
   const keys = destinations.map(({ key }) => key);
   const suggested = groups.flatMap(({ completes, destinations }) =>
     completes ? destinations.map(({ key }) => key) : [],
@@ -538,7 +550,8 @@ export function SearchChoices({
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
-    ...(place?.key && keys.includes(place.key)
+    initialPending: !!peek?.busy,
+    ...(place?.key && (peek?.busy || keys.includes(place.key))
       ? { initial: place.key }
       : place?.top
         ? { initial: "" }
@@ -578,6 +591,13 @@ export function SearchChoices({
   useEffect(() => {
     if (place) place.key = selected;
   }, [place, selected]);
+  useEffect(() => {
+    if (!place) return;
+    place.scope = needle ? peekScope : undefined;
+    place.order = needle
+      ? orderOf(merged, frozen.current, isAction)
+      : undefined;
+  });
   const rowBox = (key: string) =>
     document.getElementById(highlight.rowId(key))?.getBoundingClientRect();
   const inView = (key: string) => {
@@ -659,7 +679,9 @@ export function SearchChoices({
           anchor.offset
         : restore.current;
     content.scrollTop = target;
-    if (Math.abs(content.scrollTop - target) <= 1) restore.current = 0;
+    // Rows still to come may land above these.
+    if (!peek?.busy && Math.abs(content.scrollTop - target) <= 1)
+      restore.current = 0;
   };
   /** Once the kept place is back, a highlight left out of view is dropped,
    * so Enter never chooses a row nobody can see. */
@@ -675,12 +697,12 @@ export function SearchChoices({
     const target = restore.current;
     restoreScroll();
     restore.current = target;
-  }, [destinations.length]);
+  }, [destinations.length, peek?.busy]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useEffect(() => {
     restoreScroll();
     settle();
-  }, [destinations.length]);
+  }, [destinations.length, peek?.busy]);
   const shown = useRef(onRowsShown);
   shown.current = onRowsShown;
   const watching = !!onRowsShown;

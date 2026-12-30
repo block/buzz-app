@@ -253,6 +253,9 @@ function appendPage(
     : merged;
 }
 
+const pagesRead = ({ next, messages }: Result) =>
+  next ? next.page - 1 : Math.ceil(messages.length / PAGE_SIZE);
+
 /** The part of typed `text` a message search asks the relay for. A prefix
  * search answers a short last word with no hits, so it is left out; quotes and
  * exclusions are asked for whole. Empty when no word is long enough. */
@@ -274,6 +277,9 @@ export function useSearchMessages(
   /** Pages the first relevance-ranked read asks for at once, so a reranker
    * sees more than one. Later pages are read one at a time. */
   rankedPages = 1,
+  /** Pages the first read asks for, in either order, when a search reopens
+   * after that many were read. */
+  keptPages = 1,
 ) {
   const ordinaryChannel = useCallback(
     (id: string, includePending = false) => {
@@ -346,7 +352,7 @@ export function useSearchMessages(
   const newest = sort === "newest" && session.searchSort;
   // Without text the relay reads its ordinary newest-first history.
   const newestFirst = newest || !typed.text;
-  const firstPages = newestFirst ? 1 : rankedPages;
+  const firstPages = Math.max(newestFirst ? 1 : rankedPages, keptPages);
   // Only evidence consulted by this resolution can invalidate its results.
   // Other views verify unrelated people without resetting these pages.
   const verification = useMemo(() => {
@@ -746,6 +752,8 @@ export function useSearchMessages(
     namedAuthor: current?.namedAuthor,
     newestFirst,
     hasMore: !!current?.next,
+    /** How many pages the messages came from, once read. */
+    pages: current && pagesRead(current),
     loadingMore: !!current?.loadingMore,
     moreError: current?.moreError,
     loadMore,

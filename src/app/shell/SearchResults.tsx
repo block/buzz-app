@@ -228,6 +228,9 @@ const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
 const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
 const noMembers: readonly string[] = [];
 
+/** A reopened search reads at most this many pages of messages at once. */
+const MAX_KEPT_PAGES = 5;
+
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
  * neither is a result. */
 const isSearchAction = (key: string) =>
@@ -736,7 +739,18 @@ export function SearchResults({
   // An order chosen here applies to both until search closes, so adding a
   // filter never undoes it.
   const [savedSort] = useState<SearchSort>(messageSortPreference);
-  const [chosenSort, setChosenSort] = useState<SearchSort>();
+  const place = views?.place;
+  const [chosenSort, setChosenSort] = useState(place?.sort);
+  // Reopened where it was left, the same text reads as many messages. Text
+  // typed over it is a new search, by relevance.
+  const [kept, setKept] = useState(
+    place && { query, sort: place.sort, pages: place.pages },
+  );
+  if (kept && kept.query !== query) {
+    setKept(undefined);
+    if (chosenSort === kept.sort && !query.startsWith(kept.query))
+      setChosenSort(undefined);
+  }
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
   const sort = chosenSort ?? (effectiveChannelId ? savedSort : "relevance");
@@ -771,7 +785,15 @@ export function SearchResults({
     ),
     sort,
     rerankable ? RERANK_PAGES : 1,
+    Math.min(kept?.pages ?? 1, MAX_KEPT_PAGES),
   );
+  useEffect(() => {
+    if (!place) return;
+    const typed = !!query.trim();
+    place.sort = typed ? chosenSort : undefined;
+    if (!typed) place.pages = undefined;
+    else if (search.pages !== undefined) place.pages = search.pages;
+  }, [place, query, chosenSort, search.pages]);
   // Offline, asking, or with an `in:` that names no single conversation,
   // nothing is searched, so there is no order to choose.
   const sortable =

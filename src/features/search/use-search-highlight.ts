@@ -35,6 +35,7 @@ export function useSearchHighlight({
   guardShifts = false,
   passOver,
   initial,
+  initialPending = false,
   followFirst = false,
   within,
 }: {
@@ -68,6 +69,9 @@ export function useSearchHighlight({
    * when it last closed; "" highlights none until the keyboard, pointer or
    * query does. Read once. */
   initial?: string;
+  /** The `initial` row may still arrive. Until it does, nothing is
+   * highlighted, so Enter can't choose another in its place. */
+  initialPending?: boolean;
   /** Until the keyboard or pointer moves it, the highlight stays on the
    * first row, whichever row that is as results arrive, rather than on the
    * row that was first. Enter chooses the row highlighted on screen. */
@@ -95,9 +99,15 @@ export function useSearchHighlight({
      * keeps on the first row. */
     untouched: initial === undefined,
   }));
+  const [initialKey] = useState(initial);
+  const awaited =
+    initialPending &&
+    !!initialKey &&
+    selection.key === initialKey &&
+    !keys.includes(initialKey);
   const valid =
     selection.query === query &&
-    (selection.cleared || keys.includes(selection.key));
+    (selection.cleared || awaited || keys.includes(selection.key));
   const first = keys.find((key) => !passOver?.(key)) ?? "";
   // Whether the first row is highlighted unasked, now or once it arrives.
   const highlightsFirst = highlightEmpty || !!query.trim();
@@ -113,7 +123,7 @@ export function useSearchHighlight({
       untouched: true,
     });
   const active = valid
-    ? selection.cleared
+    ? selection.cleared || awaited
       ? ""
       : followFirst && selection.untouched
         ? fallback

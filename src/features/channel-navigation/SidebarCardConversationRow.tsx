@@ -803,7 +803,7 @@ export function SidebarCardConversationRow({
   };
 
   const trailingActions = trailingActionCount > 0 && (
-    <div data-card-row-actions="">
+    <div data-card-row-actions="" data-row-end-action="">
       {actions.map((action) => (
         <CardRowActionButton
           key={action.id}
@@ -909,15 +909,9 @@ export function SidebarCardConversationRow({
         menuAction={trailingActions}
         rowActionKind={trailingActionCount > 0 ? "card" : undefined}
         trailingActionCount={trailingActionCount}
-        swapBadgesOnAction={actions.length > 0}
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
-        sharedAction={
-          solo ? (
-            <ChatSharedMark session={session} channel={channel} />
-          ) : undefined
-        }
-        working={agents.length > 0}
+        mark={solo && <ChatSharedMark session={session} channel={channel} />}
         ordinary={ordinary}
         muted={muted}
         dmVisualSpacing={icon === undefined && channel.channelType === "dm"}

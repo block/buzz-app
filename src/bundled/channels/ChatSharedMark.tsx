@@ -4,12 +4,13 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { ownSolo } from "../../features/solo/labels";
 import { avatarMedia } from "../../shared/avatar-source";
-import { UsersIcon } from "../../shared/design-system/icons";
+import { GlobeIcon, UsersIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { RowEndMark } from "./RowEnd";
 
 /** Unknown classification is not evidence of a private conversation. Only a
  * verified current roster plus a known non-agent profile supplies Shared. */
-export function useSharedWithPeople(
+function useSharedWithPeople(
   session: RelaySession,
   channel: ChannelSummary | undefined,
 ) {
@@ -38,6 +39,27 @@ export function useSharedWithPeople(
     });
   return !!human;
 }
+
+/** View only and Public chats are readable by the whole community. A pending
+ * classification is not evidence; a cached Public one still warns. */
+const visibleToCommunity = (channel: ChannelSummary | undefined) =>
+  channel?.visibility === "public" && !channel.metadataPending;
+
+/** How far a chat reaches beyond its owner: the whole community outranks the
+ * people added to it. */
+export function useChatSharing(
+  session: RelaySession,
+  channel: ChannelSummary | undefined,
+) {
+  const people = useSharedWithPeople(session, channel);
+  if (visibleToCommunity(channel)) return sharingMarks.community;
+  return people ? sharingMarks.people : undefined;
+}
+
+const sharingMarks = {
+  community: { Icon: GlobeIcon, label: "Anyone in the community can view" },
+  people: { Icon: UsersIcon, label: "Shared" },
+} as const;
 
 /** The person whose Solo chat another member is viewing. Absent in the
  * viewer's own chats and until the creator's profile is known. */
@@ -77,9 +99,10 @@ export function SoloOwnerAvatar({
   );
 }
 
-/** Marks a chat shared with people. It is not a control: sharing opens from
- * the row's menu or the chat's header. The row's select button is described by
- * it through `soloSharedMarkId`. */
+/** Marks a chat shared with people or open to the whole community, at the end
+ * of its row. It is not a control: sharing opens from the row's menu or the
+ * chat's header. The row's select button is described by it through
+ * `soloSharedMarkId`. */
 export const soloSharedMarkId = (channelId: string) =>
   `solo-shared-${channelId}`;
 
@@ -91,14 +114,51 @@ export function ChatSharedMark({
   channel: ChannelSummary | undefined;
 }) {
   // Ownership is shown inside the chat, not as a mark on its row.
-  const shared = useSharedWithPeople(session, channel);
-  if (!channel || !shared) return null;
+  const sharing = useChatSharing(session, channel);
+  if (!channel || !sharing) return null;
   return (
-    <span data-solo-shared="">
-      <UsersIcon size={16} aria-hidden="true" />
+    <RowEndMark data-solo-shared="">
+      <sharing.Icon size={16} aria-hidden="true" />
       <span id={soloSharedMarkId(channel.id)} hidden>
-        Shared
+        {sharing.label}
       </span>
-    </span>
+    </RowEndMark>
   );
+}
+
+/** A Solo tile's artwork. A tile has no row end, so its one icon says who can
+ * see the chat. */
+export function SoloTileIcon({
+  session,
+  channel,
+  fallback: Fallback,
+}: {
+  session: RelaySession;
+  channel: ChannelSummary;
+  fallback: typeof GlobeIcon;
+}) {
+  const sharing = useChatSharing(session, channel);
+  const Icon = sharing?.Icon ?? Fallback;
+  return (
+    <>
+      <Icon size={20} />
+      {sharing && (
+        <span id={soloSharedMarkId(channel.id)} hidden>
+          {sharing.label}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** The same words after a tile's name, in its hint. */
+export function SoloTileSharing({
+  session,
+  channel,
+}: {
+  session: RelaySession;
+  channel: ChannelSummary;
+}) {
+  const sharing = useChatSharing(session, channel);
+  return sharing ? ` · ${sharing.label}` : null;
 }

@@ -6,11 +6,12 @@ import { channelIcon } from "../../features/channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
+import { SoloTileIcon } from "./ChatSharedMark";
 
 /**
  * A conversation drawn as its identity, for a card shown as icons: a DM as its
  * person, a group DM as up to three of its people, a channel as its monogram,
- * a Solo chat as the chat bubble its row shows.
+ * a Solo chat as a chat bubble, or as who can see it once shared.
  */
 export function ChannelSidebarTile({
   channel,
@@ -40,12 +41,17 @@ export function ChannelSidebarTile({
       />
     );
   if (channel.channelType === "solo") {
-    const Icon = channelIcon(channel);
     return (
       <Avatar
         alt=""
         fallback={channel.name}
-        fallbackContent={<Icon size={20} />}
+        fallbackContent={
+          <SoloTileIcon
+            session={session}
+            channel={channel}
+            fallback={channelIcon(channel)}
+          />
+        }
         fallbackSurface="accent"
         size="fill"
       />

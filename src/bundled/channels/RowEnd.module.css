@@ -1,0 +1,128 @@
+/* The end of a sidebar row. Every row that ends in status or revealed controls
+   uses these rules, so they agree on who shows, who yields and where:
+
+   - Live status (working, clock, unread) never hides for one button.
+   - A mark keeps the last spot and gives it to the revealed button, so nothing
+     else moves. Without a mark, live status makes room for the button.
+   - Several buttons take the whole end, and everything there yields.
+
+   The row works out its state once and publishes it as properties. Its parts
+   only read them, so hover never needs a layout pass. */
+.host {
+  /* One 1rem glyph and the gap before it: a mark's room, or the menu's. */
+  --row-end-spot: calc(1rem + var(--space-2));
+  /* Room the revealed controls need beyond what already yields to them. */
+  --row-action-reserve: 0px;
+}
+.end,
+.live {
+  display: inline-flex;
+  align-items: center;
+}
+.live {
+  gap: var(--space-2);
+}
+.mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-subtle);
+}
+/* The last drawn live status keeps a gap from the mark; unread that is only
+   spoken takes none. */
+.end:has(> .mark) .live > [data-card-row-trailing]:last-child,
+.end:has(> .mark)
+  .live
+  > :last-child
+  :is([data-channel-working], [data-channel-temporary]) {
+  margin-inline-end: var(--space-2);
+}
+.host [data-row-end-action] {
+  flex-shrink: 0;
+}
+.host button[data-row-end-action] {
+  width: var(--sidebar-row-action-size);
+  height: var(--sidebar-row-action-size);
+  min-height: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .host[data-row-end-actions] {
+    --row-action-reserve: var(--row-end-spot);
+    --row-end-clip-to: inset(0 var(--row-action-reserve) 0 0);
+    --row-end-shift-to: translateX(calc(-1 * var(--row-action-reserve)));
+    --row-end-live-to: 1;
+    --row-end-hold: var(--sidebar-action-hover-duration, 0s);
+  }
+  .host[data-row-end-actions]:where(:dir(rtl)) {
+    --row-end-clip-to: inset(0 0 0 var(--row-action-reserve));
+    --row-end-shift-to: translateX(var(--row-action-reserve));
+  }
+  .host[data-row-end-actions="many"] {
+    --row-action-reserve: calc(
+      var(--card-action-count, 1) *
+      var(--size-control-sm)
+    );
+    --row-end-shift-to: translateX(0);
+    --row-end-live-to: 0;
+  }
+  .host[data-row-end-actions="one"]:has([data-row-end-mark]) {
+    --row-action-reserve: 0px;
+  }
+  .host[data-row-end-actions="many"]:has([data-row-end-mark]) {
+    --row-action-reserve: calc(
+      var(--card-action-count, 1) *
+      var(--size-control-sm) -
+      var(--row-end-spot)
+    );
+  }
+
+  /* Revealed. Two rules with the same declarations: the build wraps a list of
+     :has() selectors in :is(), and WebKit then restyles the whole document. */
+  .host[data-row-end-actions]:is(:hover, [data-action-menu-open]) {
+    --row-end-clip: var(--row-end-clip-to);
+    --row-end-shift: var(--row-end-shift-to);
+    --row-end-live: var(--row-end-live-to);
+    --row-end-mark: hidden;
+    --row-end-action: 1;
+    --row-end-action-events: auto;
+    --row-end-hold: 0s;
+  }
+  html[data-keyboard-navigation]
+    .host[data-row-end-actions]:has(:focus-visible) {
+    --row-end-clip: var(--row-end-clip-to);
+    --row-end-shift: var(--row-end-shift-to);
+    --row-end-live: var(--row-end-live-to);
+    --row-end-mark: hidden;
+    --row-end-action: 1;
+    --row-end-action-events: auto;
+    --row-end-hold: 0s;
+  }
+
+  .host [data-row-end-action] {
+    position: absolute;
+    inset-inline-end: var(--sidebar-row-action-end);
+    opacity: var(--row-end-action, 0);
+    pointer-events: var(--row-end-action-events, none);
+    /* Reveal at once; fade out, and let the rest return after the fade. */
+    transition: opacity var(--row-end-hold, 0s) var(--easing-state);
+  }
+  .host .live {
+    opacity: var(--row-end-live, 1);
+    transform: var(--row-end-shift, translateX(0));
+    transition:
+      transform var(--row-end-hold, 0s) step-end,
+      opacity 0s var(--row-end-hold, 0s);
+  }
+  .host .mark {
+    visibility: var(--row-end-mark, visible);
+    transition: visibility var(--row-end-hold, 0s) step-end;
+  }
+  /* Clip the title under the controls. */
+  .host
+  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */ :global(
+    .navigation-item-label
+  ) {
+    clip-path: var(--row-end-clip, none);
+    transition: clip-path var(--row-end-hold, 0s) step-end allow-discrete;
+  }
+}

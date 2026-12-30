@@ -36,7 +36,11 @@ import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { archiveDeadline } from "./archive-countdown";
 import { useArchiveCountdown } from "./useArchiveCountdown";
-import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
+import {
+  ChatSharedMark,
+  SoloTileSharing,
+  soloSharedMarkId,
+} from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
 import { ChannelSidebarTile } from "./ChannelSidebarTile";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
@@ -260,6 +264,7 @@ function ChannelSidebarItemCore({
               aria-label={menuLabel}
               data-channel-row-action={channelActions ? "" : undefined}
               data-solo-row-action={channelActions ? undefined : ""}
+              data-row-end-action=""
               data-row-action-channel={channel.id}
               data-row-action-section={sectionKey}
               icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
@@ -324,29 +329,24 @@ function ChannelSidebarItemCore({
       }
       tooltip={dmAgentsLabel}
       tileDetail={
-        tiled &&
-        channel.ttlSeconds !== undefined && (
-          <TemporaryCountdown
-            session={session}
-            channel={channel}
-            prefix=" · "
-          />
+        tiled && (
+          <>
+            {solo && <SoloTileSharing session={session} channel={channel} />}
+            {channel.ttlSeconds !== undefined && (
+              <TemporaryCountdown
+                session={session}
+                channel={channel}
+                prefix=" · "
+              />
+            )}
+          </>
         )
       }
       menuAction={menuAction}
       rowActionKind={rowActionKind}
       actionMenuOpen={actionsMenuOpen}
-      sharedDescription={
-        channel.channelType === "solo"
-          ? soloSharedMarkId(channel.id)
-          : undefined
-      }
-      sharedAction={
-        channel.channelType === "solo" && (
-          <ChatSharedMark session={session} channel={channel} />
-        )
-      }
-      working={agents.length > 0}
+      sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
+      mark={solo && <ChatSharedMark session={session} channel={channel} />}
       ordinary={ordinary}
       muted={muted}
       dmVisualSpacing={channel.channelType === "dm"}

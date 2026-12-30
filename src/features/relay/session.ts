@@ -429,8 +429,8 @@ export function createRelaySession(
     AbortController,
     readonly ReadFilter[] | undefined
   >();
-  /** Only the initial query uses session backoff. Target and overlay reads
-   * keep their finite retries even after a background start. */
+  /** A background read is one of session recovery's ticks, which own the
+   * backoff: retrying it here too would multiply its attempts. */
   const recovering = (settings: ReadOptions | undefined) =>
     settings?.priority === "background";
   function finiteRead<T>(
@@ -2755,16 +2755,22 @@ export function createRelaySession(
       relayMuteIds = ids;
     return relayMuteIds;
   };
+  const activityReader = (
+    recovers: (filters: readonly ReadFilter[]) => boolean,
+  ): RelayReader => ({
+    read: (filters, settings) =>
+      finiteRead(
+        filters,
+        settings,
+        (signal) => relayRead(filters, { ...settings, signal }),
+        recovering(settings) && recovers(filters),
+      ),
+  });
   const inboxFeed = createInboxFeed({
-    reader: {
-      read: (filters, settings) =>
-        finiteRead(
-          filters,
-          settings,
-          (signal) => relayRead(filters, { ...settings, signal }),
-          recovering(settings) && !!filters[0]?.["#p"],
-        ),
-    },
+    reader: activityReader(() => true),
+    // Only the first reaction read uses session backoff. Target and overlay
+    // reads keep their finite retries even after a background start.
+    reactionReader: activityReader((filters) => !!filters[0]?.["#p"]),
     relayAuthor: transport?.relayAuthor,
     signingAuthority: transport?.archiveAuthority,
     // A withheld auxiliary event is not proof of settled history.

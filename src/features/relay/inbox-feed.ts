@@ -52,8 +52,9 @@ function updatesOf(events: readonly RelayEvent[], targets: Set<string>) {
   });
 }
 /** Settled events as the batches to admit, oldest mentions first, so what unread
- * evidence evicts to make room is never newer. An update stays beside every
- * event it names: the session withholds one whose target it can't find. */
+ * evidence evicts to make room is never newer. Each batch is a list of linked
+ * sets, which keep an update beside every event it names: the session withholds
+ * one whose target it can't find. */
 function admissionBatches(settled: readonly RelayEvent[]) {
   const events = [
     ...new Map(settled.map((event) => [event.id, event])).values(),
@@ -92,23 +93,26 @@ function admissionBatches(settled: readonly RelayEvent[]) {
     set.mentions++;
     set.newest = Math.max(set.newest, event.created_at);
   }
-  const batches: RelayEvent[][] = [];
+  const batches: RelayEvent[][][] = [];
+  let count = 0;
   let mentions = 0;
   let bytes = 0;
   for (const set of [...linked.values()].sort((a, b) => a.newest - b.newest)) {
     let batch = batches.at(-1);
     if (
       !batch ||
-      batch.length + set.events.length > ADMIT_EVENTS ||
+      count + set.events.length > ADMIT_EVENTS ||
       mentions + set.mentions > UPDATE_IDS ||
       bytes + set.bytes > ADMIT_BYTES
     ) {
       batch = [];
       batches.push(batch);
+      count = 0;
       mentions = 0;
       bytes = 0;
     }
-    batch.push(...set.events);
+    batch.push(set.events);
+    count += set.events.length;
     mentions += set.mentions;
     bytes += set.bytes;
   }
@@ -131,6 +135,7 @@ export function createInboxFeed({
   signingAuthority,
   channels,
   reader,
+  reactionReader = reader,
   admit,
   retainedEditIds,
   recoverable = () => true,
@@ -142,8 +147,10 @@ export function createInboxFeed({
   channels: ChannelQueries;
   /** Verified relay answers that nothing in the session has admitted. */
   reader: RelayReader;
-  /** Admits one settled group in a single batch. Throws, admitting nothing,
-   * when an update is withheld or `signal` or access has moved on. */
+  /** The same for reactions, which retry their later reads on their own. */
+  reactionReader?: RelayReader;
+  /** Admits settled mentions and updates in a single batch. Throws, admitting
+   * nothing, when an update is withheld or `signal` or access has moved on. */
   admit: (events: readonly RelayEvent[], signal: AbortSignal) => void;
   /** Private lookup in the existing bounded unread evidence owner. */
   retainedEditIds: (ids: readonly string[]) => readonly string[];
@@ -153,7 +160,7 @@ export function createInboxFeed({
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
-    reader,
+    reader: reactionReader,
     viewer,
     channels,
     relayAuthor,
@@ -325,7 +332,6 @@ export function createInboxFeed({
     const generation = epoch;
     const owned = new AbortController();
     controller = owned;
-    let initial = true;
     work = (async () => {
       try {
         // Bounded addressed chat history; nonchat and approvals belong elsewhere.
@@ -350,7 +356,6 @@ export function createInboxFeed({
             mentionLimit = Math.floor(mentionLimit / 2);
           }
         if (closed || generation !== epoch) return;
-        initial = false;
         const mentions = page
           .filter(
             (event) => mentionKinds.includes(event.kind) && admitted(event),
@@ -367,17 +372,30 @@ export function createInboxFeed({
           owned.signal,
           priority,
         ).catch((error: unknown) => error);
-        if (closed || generation !== epoch || owned.signal.aborted) return;
+        const current = () =>
+          !closed && generation === epoch && !owned.signal.aborted;
+        /** Halves a refused batch, so an update that can't be verified holds
+         * back only the mentions linked to it. */
+        const admitSets = (sets: readonly RelayEvent[][]) => {
+          if (!current()) return;
+          try {
+            admit(sets.flat(), owned.signal);
+          } catch (error) {
+            if (sets.length === 1) {
+              failure ??= error;
+              return;
+            }
+            const middle = Math.ceil(sets.length / 2);
+            admitSets(sets.slice(0, middle));
+            admitSets(sets.slice(middle));
+          }
+        };
         // In one pass, so Activity changes once.
         const late = arrived(settled.map((event) => event.id));
         for (const batch of admissionBatches([...settled, ...late]))
-          try {
-            admit(batch, owned.signal);
-          } catch (error) {
-            failure ??= error;
-          }
+          admitSets(batch);
+        if (!current()) return;
         if (failure) throw failure;
-        if (closed || generation !== epoch) return;
         publish({ status: "ready", error: undefined, transient: undefined });
       } catch (error) {
         if (closed || generation !== epoch || owned.signal.aborted) return;
@@ -389,9 +407,7 @@ export function createInboxFeed({
               : "Inbox history unavailable",
           // Asked when it fails: a read that outlasts the first reconnect
           // refresh, which joined it, is recovery's to retry.
-          transient:
-            (initial && isTransientFailure(error) && recoverable()) ||
-            undefined,
+          transient: (isTransientFailure(error) && recoverable()) || undefined,
         });
       }
     })().finally(() => {

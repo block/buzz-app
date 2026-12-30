@@ -1112,8 +1112,6 @@ it("the card's Refresh reads activity without Retry's read-state sync", async ()
 const timeout = () => new ReadError("unavailable", "Relay read timed out");
 
 it.each([
-  ["feed", false],
-  ["feed", true],
   ["reactions", false],
   ["reactions", true],
   ["target", true],
@@ -1127,7 +1125,7 @@ it.each([
     const h = fixture({
       beforeQuery(filter) {
         if (!armed) return;
-        if (filter["#p"] && filter.kinds?.includes(path === "feed" ? 9 : 7)) {
+        if (filter["#p"] && filter.kinds?.includes(7)) {
           first++;
           if (background && first <= 4) throw timeout();
         }
@@ -1142,18 +1140,17 @@ it.each([
       },
     });
     if (!h.root) throw new Error("Missing fixture root");
-    if (path !== "feed")
-      h.addEvent(
-        signed(h.alice, {
-          kind: 7,
-          content: "❤️",
-          created_at: 23,
-          tags: [
-            ["e", h.root.id],
-            ["p", h.viewer.pubkey],
-          ],
-        }),
-      );
+    h.addEvent(
+      signed(h.alice, {
+        kind: 7,
+        content: "❤️",
+        created_at: 23,
+        tags: [
+          ["e", h.root.id],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
     render(previewAt(h));
     // Session recovery owns reads that start after the first reconnect refresh.
     act(() => h.live("connected"));
@@ -1164,16 +1161,69 @@ it.each([
     const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
     try {
       armed = true;
-      act(() => void (path === "feed" ? feed : feed.reactions).refresh());
+      act(() => void feed.reactions.refresh());
       await act(() => vi.advanceTimersByTimeAsync(120_000));
       expect([first, targets, overlays]).toEqual([
         background ? 5 : 1,
-        path === "target" ? 4 : path === "reactions" ? 1 : 0,
+        path === "target" ? 4 : 1,
         path === "target" ? 0 : 4,
       ]);
       expect(
         screen.getByRole("button", { name: "Retry activity" }),
       ).toBeInTheDocument();
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "recovers by itself from late feed timeouts (background start: %s)",
+  async (background) => {
+    let first = 0,
+      updates = 0;
+    let armed = false;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed) return;
+        if (filter["#p"] && filter.kinds?.includes(9)) {
+          first++;
+          if (background && first <= 4) throw timeout();
+        }
+        if (filter["#e"] && filter.kinds?.includes(40003)) {
+          updates++;
+          throw timeout();
+        }
+      },
+    });
+    render(previewAt(h));
+    // Session recovery owns reads that start after the first reconnect refresh.
+    act(() => h.live("connected"));
+    const feed = h.owner.session.inboxFeed;
+    await waitFor(() => expect(feed.snapshot().status).toBe("ready"));
+    await waitFor(() => expect(feed.reactions.snapshot().status).toBe("ready"));
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      armed = true;
+      act(() => void feed.refresh());
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      // Four quick attempts at the read that failed, then one per recovery tick.
+      expect([first, updates]).toEqual(background ? [11, 7] : [8, 11]);
+      expect(previewRows()).toHaveLength(2);
+      expect(
+        screen.getByRole("button", { name: "Refresh" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Retry activity" }),
+      ).not.toBeInTheDocument();
+      armed = false;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(feed.snapshot().status).toBe("ready");
+      expect(
+        screen.queryByRole("button", { name: "Refresh" }),
+      ).not.toBeInTheDocument();
     } finally {
       random.mockRestore();
       vi.useRealTimers();

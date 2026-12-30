@@ -890,6 +890,61 @@ it.each(["stored", "live"] as const)(
   },
 );
 
+it.each(["stored", "live"] as const)(
+  "a %s deletion that cannot be verified holds back only the mention it names",
+  async (source) => {
+    const h = setup();
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    const mentions = Array.from({ length: 200 }, (_, i) =>
+      unsigned(h.alice, {
+        kind: 9,
+        content: `mention ${i}`,
+        created_at: 1000 - i,
+        tags: [
+          ["h", "room"],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const named = mentions[70]?.id ?? "";
+    const deletion = unsigned(h.alice, {
+      kind: 5,
+      content: "",
+      created_at: 2000,
+      tags: [
+        ["h", "room"],
+        ["e", named],
+        ["e", message(h.alice, "room", "never loaded", 5).id],
+      ],
+    });
+    let stored = source === "stored";
+    h.query.mockImplementation(async ([filter]) => {
+      if (filter?.["#p"]) return mentions;
+      if (!filter?.["#e"]?.includes(named) || filter.until !== undefined)
+        return [];
+      if (stored) return [deletion];
+      // Published after this read; later ones return it.
+      stored = true;
+      h.live.receive([deletion]);
+      return [];
+    });
+    const others = mentions
+      .filter(({ id }) => id !== named)
+      .map(({ content }) => content);
+    const feed = h.session.inboxFeed;
+    for (const read of [feed.ensure, feed.refresh]) {
+      await read();
+      expect(feed.snapshot()).toMatchObject({
+        status: "error",
+        error:
+          "Inbox message updates could not be verified for current access. Retry inbox.",
+        transient: undefined,
+      });
+      expect(rows(h).map((row) => row.preview)).toEqual(others);
+    }
+  },
+);
+
 it("keeps the newest mentions when unread evidence has no room for them all", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);

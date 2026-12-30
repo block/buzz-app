@@ -7,6 +7,7 @@ import { ownSolo } from "../../features/solo/labels";
 import { avatarMedia } from "../../shared/avatar-source";
 import { GlobeIcon, UsersIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { RowEndMark } from "./RowEnd";
 
 /** View only and Public chats are readable by the whole community. A pending
@@ -149,9 +150,9 @@ export function SoloOwnerAvatar({
 }
 
 /** Marks a chat shared with people or open to the whole community, at the end
- * of its row. It is not a control: sharing opens from the row's menu or the
- * chat's header. The row's select button is described by it through
- * `soloSharedMarkId`. */
+ * of its row, with a hint that says which. It is not a control: sharing opens
+ * from the row's menu or the chat's header. The row's select button is
+ * described by it through `soloSharedMarkId`. */
 export const soloSharedMarkId = (channelId: string) =>
   `solo-shared-${channelId}`;
 
@@ -166,12 +167,14 @@ export function ChatSharedMark({
   const sharing = useChatSharing(session, channel);
   if (!channel || !sharing) return null;
   return (
-    <RowEndMark data-solo-shared="">
-      <sharing.Icon size={16} aria-hidden="true" />
-      <span id={soloSharedMarkId(channel.id)} hidden>
-        {sharing.label}
-      </span>
-    </RowEndMark>
+    <Tooltip content={sharing.label}>
+      <RowEndMark data-solo-shared="">
+        <sharing.Icon size={16} aria-hidden="true" />
+        <span id={soloSharedMarkId(channel.id)} hidden>
+          {sharing.label}
+        </span>
+      </RowEndMark>
+    </Tooltip>
   );
 }
 

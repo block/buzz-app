@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod script_frame;
 mod update_channel_config;
 mod update_channels;
 use archive::relay_archive;
@@ -136,7 +138,7 @@ use relay::{
     relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
     relay_sign_reminder, relay_sign_reminder_deletion, relay_sign_sidebar,
     relay_sign_thread_follows, relay_upload, relay_upload_begin, relay_upload_cancel,
-    relay_upload_chunk, relay_verify_signatures, relay_workflow_runs,
+    relay_upload_chunk, relay_verify_events, relay_verify_signatures, relay_workflow_runs,
 };
 use relay::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 mod terminal;
@@ -910,6 +912,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_publish_thread_follows,
         relay_http,
         relay_http_cancel,
+        relay_verify_events,
         relay_verify_signatures,
         relay_workflow_runs,
         relay_admin::relay_admin_discover,
@@ -1604,6 +1607,10 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
+    // Only macOS can refuse what the frame's content policy does not cover.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .register_asynchronous_uri_scheme_protocol(script_frame::SCHEME, script_frame::protocol);
     let app = builder
         .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())

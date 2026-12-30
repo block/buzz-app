@@ -24,6 +24,7 @@ import {
   parseDocUrl,
   type DocCard,
   type DocAddress,
+  type ParsedDocLink,
 } from "./model";
 import type { DocsWorkspace } from "./workspace";
 import {
@@ -56,6 +57,7 @@ import styles from "./WorkingDocs.module.css";
 import {
   workingRoute,
   workingTarget,
+  type DocumentView,
   type WorkingRoute,
 } from "./working-route";
 
@@ -377,12 +379,13 @@ export function WorkingDocsCommunity({
     },
     [navigator, request, requestedDestination],
   );
-  const open = (address: DocAddress, replace = false) => {
+  const open = (address: DocAddress & { edit?: false }, replace = false) => {
     reveal(address);
     visit(
       {
         view: "doc",
         ...docAddress(address),
+        ...(address.edit === false ? { edit: false } : {}),
         query,
         trash,
         shared,
@@ -618,16 +621,32 @@ function DocPanelContents({
   navigator,
   context,
 }: {
-  initial: DocAddress;
+  initial: ParsedDocLink;
   workspace: DocsWorkspace;
   navigator: Navigation;
   context: PanelProps["context"];
 }) {
   const [title, setTitle] = useState("Doc");
+  const requestedEdit = initial.edit !== false;
+  const [view, setView] = useState<DocumentView>(() => ({
+    edit: requestedEdit,
+  }));
+  const prevRequestedEdit = useRef(requestedEdit);
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    if (prevRequestedEdit.current === requestedEdit) return;
+    prevRequestedEdit.current = requestedEdit;
+    if (!dirtyRef.current)
+      setView((current) =>
+        current.edit === requestedEdit
+          ? current
+          : { ...current, edit: requestedEdit },
+      );
+  }, [requestedEdit]);
   const communityOrigin = workspace.session.scope.replace(/:[0-9a-f]{64}$/, "");
   const viewer = workspace.session.viewer ?? "";
   const openInDocs = useCallback(
-    (address: DocAddress) => {
+    (address: DocAddress & { edit?: false }) => {
       void navigator.open({
         version: 1,
         kind: "page",
@@ -636,15 +655,24 @@ function DocPanelContents({
         scope: { viewer, communityOrigin },
         route: {
           version: 1,
-          params: { view: "doc", ...docAddress(address) },
+          params: {
+            view: "doc",
+            ...docAddress(address),
+            ...(address.edit === false ? { edit: false } : {}),
+          },
         },
       });
     },
     [navigator, viewer, communityOrigin],
   );
+  const currentEdit = view.edit;
   const showInDocs = useCallback(
-    () => openInDocs(initial),
-    [openInDocs, initial],
+    () =>
+      openInDocs({
+        ...docAddress(initial),
+        ...(currentEdit === false ? { edit: false as const } : {}),
+      }),
+    [openInDocs, initial, currentEdit],
   );
   const tabActions = useMemo(
     () => [{ label: "Open in Docs", run: showInDocs }],
@@ -652,15 +680,23 @@ function DocPanelContents({
   );
   // The sheet keeps its Docs label above the editable document heading.
   usePanelTabTitle(title, undefined, tabActions);
-  const open = (address: DocAddress) => {
-    if (!context?.open(docUrl(address, communityOrigin))) openInDocs(address);
+  const open = (address: DocAddress & { edit?: false }) => {
+    const options = address.edit === false ? { edit: false } : undefined;
+    if (!context?.open(docUrl(address, communityOrigin, options)))
+      openInDocs(address);
   };
   return (
     <div className={styles.page}>
       <DocDocument
         address={initial}
         workspace={workspace}
+        view={view}
+        onViewChange={setView}
+        dialogVisits={false}
         autoFocus={false}
+        onDirty={(dirty) => {
+          dirtyRef.current = dirty;
+        }}
         onChange={(doc) => setTitle(docDisplayTitle(doc))}
         onUnavailable={() => setTitle("Doc")}
         onOpen={open}

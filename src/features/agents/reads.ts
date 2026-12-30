@@ -10,6 +10,7 @@ import type { Profile } from "../relay/contracts";
 import { validVerifiedName } from "../relay/verified-profile";
 import type { AuthorNames } from "../agent-harness/turn-records";
 import type { EventData, ReadFilter, RelayEvent } from "../relay/events";
+import type { IdentityArchives } from "../relay/identity-archives";
 import type { RelayData } from "../relay/service";
 import { type OwnerCanvas, ownerCanvas } from "../agent-harness/project";
 import type { ChannelLabel } from "../channels/channel-icon";
@@ -65,6 +66,8 @@ export type AgentReads = Readonly<{
   subscribeChannels(listener: () => void): () => void;
   /** The key the community signs workflow messages with, if known. */
   workflowAuthority(): string | undefined;
+  /** The community's shared NIP-IA archive store, when connected. */
+  readonly archives?: IdentityArchives;
   /** The connected relay signing its channel metadata. */
   relayAuthor?(): string | undefined;
   /** Whether the relay advertises `buzz-search-from`. */
@@ -178,6 +181,7 @@ export function ownerReads(
     subscribeChannels: (listener: () => void) =>
       session.channels.subscribeList(listener),
     workflowAuthority: () => session.workflowAuthority,
+    archives: session.archives,
     relayAuthor: () => session.relayAuthor,
     searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>

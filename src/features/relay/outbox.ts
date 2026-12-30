@@ -84,8 +84,9 @@ export type OutgoingEvent = Readonly<{
   refused?: true | undefined;
 }>;
 type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
-  /** NIP-AP: created_at of the newest observed head this event replaces. On
-   * an edit (40003): the newest observed edit of its target it must follow. */
+  /** NIP-AP, and an agent's record (30177): created_at of the newest observed
+   * head this event replaces. On an edit (40003): the newest observed edit of
+   * its target it must follow. */
   supersedes?: number;
 };
 type Replacement = {
@@ -2085,7 +2086,7 @@ export function createOutbox(
           "Edits are arriving too quickly or your clock changed. Wait a moment and try again.",
         );
     }
-    if (catalog) {
+    if (catalog || input.kind === 30177) {
       // NIP-AP: max(now, head + 1) over the observed relay head and this
       // device's retained writes, so a replacement can never lose or tie.
       if (supersedes !== undefined)
@@ -2100,7 +2101,7 @@ export function createOutbox(
           createdAt = Math.max(createdAt, event.created_at + 1);
       if (createdAt > Math.floor(ms / 1000) + 60)
         throw new Error(
-          "Sharing is changing too quickly or your clock changed. Wait a moment and try again.",
+          `${catalog ? "Sharing" : "The agent list"} is changing too quickly or your clock changed. Wait a moment and try again.`,
         );
     }
     // NIP-AR allows only envelope and verified auth tags on a delete.

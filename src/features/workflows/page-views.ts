@@ -67,12 +67,16 @@ export type WorkflowPageViewProps = Readonly<{
  * The plugin owns the title, the page badge, and the rows: their order, grouping,
  * text and look. Buzz owns the rest of the page: the header, filters, notices,
  * empty states, details, editor, saving and permissions. It also owns the view
- * switcher, its order (Buzz's list first, then views by contribution key) and
- * which view is shown, and remembers the person's choice on this device.
+ * menu in the page header, its order (Buzz's list first, then views by
+ * contribution key) and which view is shown, and remembers the person's choice
+ * on this device. A saved choice, including Buzz's own list, always wins; until
+ * the person makes one, Buzz shows the first `preferred` view, else its list.
  *
  * Buzz mounts `component` in place of its rows only while the view is chosen
- * and a workflow matches the filters. If the view throws while rendering, or
- * its plugin stops, Buzz's rows show instead.
+ * and a workflow matches the filters. If the view throws while rendering,
+ * Buzz's rows show instead. If its plugin stops, Buzz picks again without it:
+ * its own rows, or for someone who hasn't chosen, another `preferred` view. A
+ * `preferred` view that starts later can also replace what they're seeing.
  */
 export type WorkflowPageView = Readonly<{
   /** Unique within the plugin. */
@@ -81,15 +85,20 @@ export type WorkflowPageView = Readonly<{
   title: string;
   /** Grows with its content; the page scrolls it below the filters. */
   component: ComponentType<WorkflowPageViewProps>;
-  /** Drawn beside the Workflows page in navigation, not on the view's tab, also
+  /** Drawn beside the Workflows page in navigation, not in the view menu, also
    * while the page is closed; return `null` for none. Badges of several views show in
    * contribution key order. One that throws draws nothing. */
   pageBadge?: ComponentType | undefined;
+  /** Asks Buzz to show this view to someone who hasn't chosen one. If several
+   * running views ask, the first by contribution key is shown. */
+  preferred?: boolean | undefined;
 }>;
 
 export type RegisteredWorkflowPageView = Contribution<WorkflowPageView>;
 
 export type WorkflowPageViews = Readonly<{
+  /** Set when Buzz honors `WorkflowPageView.preferred`. Older hosts ignore it. */
+  preferredViews?: true;
   /** Adds a view while the plugin runs. Throws on an invalid view or a
    * repeated `id`. Returns a function that removes it sooner. */
   register(view: WorkflowPageView): () => void;
@@ -105,7 +114,8 @@ const isWorkflowPageView = (view: WorkflowPageView) =>
   typeof view.title === "string" &&
   !!view.title.trim() &&
   typeof view.component === "function" &&
-  (view.pageBadge === undefined || typeof view.pageBadge === "function");
+  (view.pageBadge === undefined || typeof view.pageBadge === "function") &&
+  (view.preferred === undefined || typeof view.preferred === "boolean");
 
 /** Contribution key order, so enable order never decides. */
 export const workflowPageViewOrder = (
@@ -117,6 +127,7 @@ export class WorkflowPageViewsService
   extends Service
   implements WorkflowPageViews
 {
+  readonly preferredViews = true as const;
   private readonly views;
 
   constructor(ctx: Context) {

@@ -1117,6 +1117,9 @@ it("while the relay's mutes decide, the row menu follows the relay and Mute reac
     subscribe: () => () => {},
     messageScope: () => undefined,
     eventsRevision: () => 0,
+    rowSeen: () => false,
+    messageSeen: () => false,
+    seenRevision: () => 0,
     muted: () => relayMutes,
     subscribeMuted: () => () => {},
     mute,
@@ -1480,7 +1483,9 @@ it("opens an Activity mention at its message, with no thread root", async () => 
     activity: (id) => snapshots.get(id) ?? unread.activity(id),
     // The same snapshot each read, as the real store keeps it.
     inbox: () => inbox,
+    rowInbox: () => inbox,
     subscribeInbox: () => () => {},
+    subscribeRowInbox: () => () => {},
     subscribeActivity: () => () => {},
   };
   // The sidebar reads back the attempt it started to hand off focus return.

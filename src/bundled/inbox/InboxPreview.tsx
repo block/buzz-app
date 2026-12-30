@@ -33,7 +33,7 @@ import { activityConversation } from "./useActivityMutes";
 import { useActivityProfiles, useInboxActivity } from "./useInboxActivity";
 import { ActivityLoadStatus, useRetryFocus } from "./ActivityLoadStatus";
 import { inboxTarget } from "./route";
-import type { InboxItem } from "../../features/relay/inbox";
+import { rowPreviewMentions, type InboxItem } from "../../features/relay/inbox";
 import listRowStyles from "../../features/messages/MessageListRow.module.css";
 import styles from "./InboxPreview.module.css";
 
@@ -163,7 +163,9 @@ function InboxPreviewCard({
         ),
       ]),
       rows.map((row) =>
-        row.kind === "reaction" ? row.item.message : row.item.previewMentions,
+        row.kind === "reaction"
+          ? rowPreviewMentions(row.item.message)
+          : row.item.previewMentions,
       ),
     ),
   );

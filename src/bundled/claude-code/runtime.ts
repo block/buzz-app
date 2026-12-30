@@ -381,6 +381,12 @@ const BASE_LABEL = "base ";
 const baseOf = (systemPrompt: string) =>
   promptSections(systemPrompt).find(({ tag }) => tag === "base")?.body ?? "";
 
+/** Claude processes on this computer at which starting a conversation first
+ * stops the longest-idle one, leaving the host's other places for the rest. */
+export const SOFT_LIMIT = 72;
+/** At that limit, a conversation used more recently than this is kept. */
+export const SOFT_IDLE_MS = 5 * 60_000;
+
 /** A turn's run returns once Claude has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
 
@@ -469,6 +475,8 @@ export class ClaudeRuntime {
       reads,
     );
   }
+  /** Claude processes running or about to start. */
+  private claudes = 0;
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
@@ -483,6 +491,7 @@ export class ClaudeRuntime {
       if (!check) throw new Error("No headers check here");
       return check();
     },
+    () => this.claudes >= SOFT_LIMIT,
   );
 
   constructor(
@@ -755,7 +764,36 @@ export class ClaudeRuntime {
   private get spawn(): Spawn {
     const { spawn } = this.host;
     if (!spawn) throw new Error("Claude agents run only in the desktop app");
-    return spawn;
+    return async (id, options) => {
+      if (!id.startsWith("claude")) return spawn(id, options);
+      const release = this.count();
+      try {
+        const process = await spawn(id, options);
+        void process.exited.then(release, release);
+        return process;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
+  }
+  /** Counts one Claude process until the result is first called. */
+  private count() {
+    this.claudes++;
+    let counted = true;
+    return () => {
+      if (counted) this.claudes--;
+      counted = false;
+    };
+  }
+  /** Holds a place for a conversation's process. At the soft limit it also
+   * stops an idle one, without waiting: places are still free. */
+  private reserve() {
+    if (this.claudes >= SOFT_LIMIT)
+      void this.room(SOFT_IDLE_MS).catch((error) => {
+        console.warn("Claude could not stop an idle session", error);
+      });
+    return this.count();
   }
   /** The host's checks of what an agent's `claude` would start with, its
    * own environment variables included; a spare's, for no agent, has the
@@ -776,17 +814,24 @@ export class ClaudeRuntime {
     return native;
   }
 
+  /** Stops made ahead of the host's limit, whose places it may still hold. */
+  private readonly early = new Set<Promise<unknown>>();
   /** Makes a place when the host already runs all the processes it allows,
    * which every plugin's processes share: stops the spare, else the
    * conversation process of any agent that has been idle longest, and waits
    * for it to exit, or until the host has had time to kill it. False when
    * neither is there to stop. Idle processes
    * would stop on their own after `IDLE_MS`; until then they hold places a
-   * new conversation needs. */
-  async room() {
+   * new conversation needs. A conversation idle for less than `minIdle` is
+   * left running. */
+  async room(minIdle = 0) {
+    // A host that refuses a start may only be waiting for an early stop, so
+    // wait for that, once, before stopping another.
+    const [pending] = minIdle ? [] : this.early;
+    if (pending) this.early.delete(pending);
     // The spare, started ahead of need, goes before any conversation's. Both
     // are chosen now: a wait that runs out never stops another later.
-    let stopping = this.spare.free();
+    let stopping = pending ?? this.spare.free();
     if (!stopping) {
       let idlest: ReturnType<AgentSessions["idlest"]>;
       for (const entry of this.agents.values()) {
@@ -794,8 +839,15 @@ export class ClaudeRuntime {
         if (candidate && (!idlest || candidate.used < idlest.used))
           idlest = candidate;
       }
-      if (!idlest) return false;
+      if (!idlest || Date.now() - idlest.used < minIdle) return false;
       stopping = idlest.stop();
+    }
+    if (minIdle) {
+      const early: Promise<unknown> = stopping.then(
+        () => this.early.delete(early),
+        () => this.early.delete(early),
+      );
+      this.early.add(early);
     }
     // A descendant holding its output can keep it from ever reporting exit;
     // its place may still be held, so the caller then asks again.
@@ -2697,6 +2749,7 @@ export class ClaudeRuntime {
     entry.sessions = new AgentSessions({
       spawn: (id, options) => this.spawn(id, agentEnv(id, options, agent)),
       room: () => this.room(),
+      ...(!this.target && { reserve: () => this.reserve() }),
       // The spare has no agent's own variables: an agent with its own, or
       // whose list can't be read, starts fresh. Checked at each handover.
       ...(!this.target

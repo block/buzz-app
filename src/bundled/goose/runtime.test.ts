@@ -1798,6 +1798,28 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("reports a turn that stops on max_tokens instead of finishing silently", async () => {
+    const { deliver, goose, published } = setup({ hold: true });
+    let activity: Promise<unknown> = Promise.resolve();
+    await deliver(message("1", "@Gander hi"), {
+      workingUntil: (done: Promise<unknown>) => {
+        activity = done;
+      },
+    });
+    await flush(100);
+    goose()?.turns[0]?.finish("max_tokens");
+    await expect(activity).resolves.toEqual({
+      ok: false,
+      error: "goose stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() =>
+      expect(published.map((post) => post.content)).toEqual([
+        "⚠️ I couldn't finish that: goose stopped after reaching its output token limit",
+      ]),
+    );
+  });
+
   it("tells a subscriber when a new conversation's first turn starts working", async () => {
     const { deliver, goose, runtime } = setup({ hold: true });
     // As a view does: each notification reads the snapshot again.

@@ -612,7 +612,7 @@ function growingTranscript() {
   const wholeReads = () =>
     host.native.readVerifiedPage.mock.calls.filter(([, , start]) => !start)
       .length;
-  return { wholeReads, write, read };
+  return { host, wholeReads, write, read };
 }
 
 it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
@@ -677,6 +677,259 @@ it("reads a growing transcript on from where it stopped, and whole again once re
   });
   expect(inputs(await read())).toEqual([8, 7]);
   expect(wholeReads()).toBe(5);
+});
+
+it("anchors a checkpoint in one pass over the whole-file limit, tails incrementally, and recovers from edits", async () => {
+  const { host, write, read } = growingTranscript();
+  const baseReadFile = host.native.readFile.getMockImplementation();
+  const baseVerified = host.native.readVerifiedPage.getMockImplementation();
+  if (!baseReadFile || !baseVerified) throw new Error("missing mocks");
+  const wholeLimit = 12 << 20;
+  host.native.readFile.mockImplementation(async (path: string) => {
+    const file = await baseReadFile(path);
+    if (file.length > wholeLimit)
+      throw new Error(`${path} is larger than 50 MB`);
+    return file;
+  });
+
+  const verifiedStarts: number[] = [];
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+
+  // Build a >12 MiB transcript (over mocked READ_LIMIT) spanning multiple
+  // unverified pages with multi-byte UTF-8 and a half-written final line.
+  const pad = `${JSON.stringify({ type: "padding", text: "é".repeat(512 << 10) })}\n`;
+  const opening = `${threadPrompt()}\n${reply(1000, "m1", usage(1, 2))}\n`;
+  const middle = `${reply(2000, "m2", usage(3, 4))}\n`;
+  const half = reply(3000, "m3", usage(5, 6));
+  const initial = `${opening}${pad.repeat(7)}${middle}${pad.repeat(7)}${half.slice(0, 40)}`;
+  write((path) => writeFileSync(path, initial));
+
+  // Cold read over coldLimit stops verified paging at page 0 and runs one
+  // unverified pass that saves a checkpoint without re-hashing later pages.
+  expect(inputs(await read())).toEqual([1, 3]);
+  expect(host.native.readPage).toHaveBeenCalled();
+  expect(verifiedStarts).toEqual([0]);
+  const checkpoint = Buffer.byteLength(initial) - 40;
+
+  // Finishing the partial line and appending reads only from the checkpoint.
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(
+      path,
+      `${half.slice(40)}\n${reply(4000, "m4", usage(7, 8))}\n`,
+    ),
+  );
+  expect(inputs(await read())).toEqual([1, 3, 5, 7]);
+  expect(verifiedStarts).toEqual([checkpoint]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // An append landing during the verified read retries the same page once
+  // and keeps the checkpoint without falling back to a full pass.
+  verifiedStarts.length = 0;
+  let injected = false;
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      if (!injected) {
+        injected = true;
+        return Promise.reject(new Error("Transcript changed during its read"));
+      }
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+  const beforeMidRead = Buffer.byteLength(
+    `${initial}${half.slice(40)}\n${reply(4000, "m4", usage(7, 8))}\n`,
+  );
+  write((path) => appendFileSync(path, `${reply(4500, "m4b", usage(8, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 3, 5, 7, 8]);
+  expect(verifiedStarts).toEqual([beforeMidRead, beforeMidRead]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // Restore spy before checking middle edits and crossing the whole-file limit.
+  host.native.readVerifiedPage.mockImplementation(
+    (path, cwd, start, end, hash) => {
+      verifiedStarts.push(start);
+      return baseVerified(path, cwd, start, end, hash);
+    },
+  );
+
+  // Middle edit preserving size fails prefix verification, stops cold paging
+  // at page 0, re-reads in one pass, and re-anchors for incremental appends.
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const edited = `${opening}${pad.repeat(7)}${reply(2000, "m2", usage(9, 4))}\n${pad.repeat(7)}${half}\n${reply(4000, "m4", usage(7, 8))}\n${reply(4500, "m4b", usage(8, 1))}\n`;
+  write((path) => writeFileSync(path, edited));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(edited), 0]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(5000, "m5", usage(11, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A multi-page append (>2 MiB) within the 16 MiB warm budget stays on
+  // verified tailing instead of triggering a full-file re-read.
+  const beforeMedium = Buffer.byteLength(
+    `${edited}${reply(5000, "m5", usage(11, 1))}\n`,
+  );
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const medium = `${pad.repeat(4)}${reply(6000, "m6", usage(13, 1))}\n`;
+  write((path) => appendFileSync(path, medium));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13]);
+  expect(verifiedStarts[0]).toBe(beforeMedium);
+  expect(verifiedStarts.length).toBeGreaterThan(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A single line over one 2 MiB page within the warm budget doubles the
+  // verified page size and finishes without falling back to a full pass.
+  const beforeLongLine = beforeMedium + Buffer.byteLength(medium);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const longAppend = `${padded(6500, "m6b", usage(14, 1), 3 << 20)}\n`;
+  write((path) => appendFileSync(path, longAppend));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14]);
+  expect(verifiedStarts).toEqual([beforeLongLine, beforeLongLine]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A burst exceeding the 16 MiB warm budget on a file over the whole-file
+  // limit stops verified tailing after one page and re-anchors in one pass.
+  const beforeBurst = beforeLongLine + Buffer.byteLength(longAppend);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const burst = `${pad.repeat(17)}${reply(6800, "m6c", usage(16, 1))}\n`;
+  write((path) => appendFileSync(path, burst));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16]);
+  expect(verifiedStarts).toEqual([beforeBurst, 0]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(7000, "m7", usage(15, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16, 15]);
+  expect(verifiedStarts).toEqual([beforeBurst + Buffer.byteLength(burst)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // Shrinking below the whole-file limit anchors via cold verified pages, and
+  // crossing back over with an ordinary append continues incrementally.
+  const nearLimit = `${opening}${pad.repeat(11)}${reply(8000, "m8", usage(19, 2))}\n`;
+  write((path) => writeFileSync(path, nearLimit));
+  expect(inputs(await read())).toEqual([1, 19]);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(path, `${pad}${reply(9000, "m9", usage(21, 2))}\n`),
+  );
+  expect(inputs(await read())).toEqual([1, 19, 21]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(nearLimit)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+});
+
+it("checkpoints past long lines (between page and read limits, and unreadable ones) and skips checkpointing past 256 MiB", async () => {
+  const { host, write, read } = growingTranscript();
+  const baseReadFile = host.native.readFile.getMockImplementation();
+  const baseVerified = host.native.readVerifiedPage.getMockImplementation();
+  const baseSize = host.native.size.getMockImplementation();
+  if (!baseReadFile || !baseVerified || !baseSize)
+    throw new Error("missing mocks");
+  const wholeLimit = 12 << 20;
+  host.native.readFile.mockImplementation(async (path: string) => {
+    const file = await baseReadFile(path);
+    if (file.length > wholeLimit)
+      throw new Error(`${path} is larger than 50 MB`);
+    return file;
+  });
+
+  // 1. A valid 10 MiB line (between 2 MiB page size and mocked 12 MiB
+  // READ_LIMIT) in a >12 MiB file is parsed in one pass and checkpointed so
+  // later appends stay incremental instead of repeating full scans.
+  const pad = `${JSON.stringify({ type: "padding", text: "x".repeat(1 << 20) })}\n`;
+  const longLine = [
+    threadPrompt(),
+    reply(1000, "m1", usage(1, 2)),
+    `${pad.repeat(3).trimEnd()}`,
+    padded(1600, "m2", usage(5, 6), 10 << 20, "é"),
+    reply(1700, "m3", usage(7, 8)),
+  ].join("\n");
+  write((path) => writeFileSync(path, `${longLine}\n`));
+  expect(inputs(await read())).toEqual([1, 5, 7]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  host.native.readPage.mockClear();
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(1800, "m4", usage(9, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 5, 7, 9]);
+  expect(host.native.readVerifiedPage).toHaveBeenCalledTimes(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // 2. Appending a line over MAX_PAGE (32 MiB) and READ_LIMIT falls back to
+  // one pass, skips it as unreadable, and re-anchors so later appends stay fast.
+  host.native.readPage.mockClear();
+  write((path) =>
+    appendFileSync(
+      path,
+      `${padded(2000, "huge", usage(50, 50), 33 << 20)}\n${reply(3000, "m5", usage(6, 6))}\n`,
+    ),
+  );
+  const afterHuge = await readUsage(
+    host,
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+  );
+  expect(inputs(afterHuge[0])).toEqual([1, 5, 7, 9, 6]);
+  expect(afterHuge[0]?.gaps).toEqual(["1 transcript line unreadable"]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  host.native.readPage.mockClear();
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(3100, "m6", usage(4, 2))}\n`));
+  const afterHugeTail = await readUsage(
+    host,
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+  );
+  expect(inputs(afterHugeTail[0])).toEqual([1, 5, 7, 9, 6, 4]);
+  expect(afterHugeTail[0]?.gaps).toEqual(["1 transcript line unreadable"]);
+  expect(host.native.readVerifiedPage).toHaveBeenCalledTimes(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // 3. Over the 256 MiB verified limit: reads cleanly without saving a
+  // checkpoint, so the next refresh does not try to resume from a saved offset.
+  host.native.size.mockResolvedValue(256 * 1024 * 1024 + 1);
+  host.native.readFile.mockRejectedValue(
+    new Error("file is larger than 50 MB"),
+  );
+  host.native.readVerifiedPage.mockRejectedValue(
+    new Error("Transcript size changed"),
+  );
+  write((path) =>
+    writeFileSync(
+      path,
+      `${threadPrompt()}\n${pad.repeat(2)}${reply(1000, "m1", usage(3, 3))}\n`,
+    ),
+  );
+  expect(inputs(await read())).toEqual([3]);
+  host.native.readVerifiedPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(2000, "m2", usage(4, 4))}\n`));
+  expect(inputs(await read())).toEqual([3, 4]);
+  expect(
+    host.native.readVerifiedPage.mock.calls.map(([, , start]) => start),
+  ).toEqual([0]);
 });
 
 it("reads a growing transcript on from its first prompt's start, not a later prompt's", async () => {
@@ -867,6 +1120,100 @@ it("restores once for agents read together after a restart, reading and saving n
   expect(cache.save).not.toHaveBeenCalled();
   expect(mine.map((session) => session.id)).toEqual(["one"]);
   expect(theirs.map((session) => session.id)).toEqual(["gone"]);
+});
+
+it("reads the files when its cache cannot be loaded, saving over none of it, and restores on the next read", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const write = (id: string, who: string) =>
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt(who)}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  write("one", agent);
+  write("gone", agent);
+  // Another agent's, so this agent's reads never take its digest again.
+  write("theirs", other);
+  const cache = usageStore();
+  let module = await import("./usage");
+  let host = desktop(base);
+  const read = async (who = agent) =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        who,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  await read(other);
+  rmSync(join(project, "gone.jsonl"));
+  const saved = new Map(cache.entries);
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  vi.spyOn(cache, "load").mockRejectedValueOnce(new Error("aborted"));
+  expect(await read()).toEqual(["one"]);
+  expect(cache.entries).toEqual(saved);
+  expect(await read()).toEqual(["gone", "one"]);
+});
+
+it("reads a file again when its saved digest cannot be loaded, and fails for one that is gone", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  for (const id of ["one", "gone"])
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt()}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  const cache = usageStore();
+  let module = await import("./usage");
+  const reads: string[] = [];
+  let host = desktop(base);
+  const read = async () =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        agent,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base, reads);
+  // The restore loads; each file's own digest does not.
+  const { load } = cache;
+  const unreadable = vi
+    .spyOn(cache, "load")
+    .mockImplementation((harness, prefix, pick) =>
+      prefix.endsWith(".jsonl")
+        ? Promise.reject(new Error("aborted"))
+        : load(harness, prefix, pick),
+    );
+  expect(await read()).toEqual(["gone", "one"]);
+  expect(reads.sort()).toEqual(["gone.jsonl", "one.jsonl"]);
+  rmSync(join(project, "gone.jsonl"));
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  await expect(read()).rejects.toThrow("aborted");
+  unreadable.mockRestore();
+  expect(await read()).toEqual(["gone", "one"]);
 });
 
 it("holds little of its transcripts at a time, however many and large", async () => {

@@ -181,6 +181,9 @@ export type SessionsOptions = Readonly<{
   /** At the host's process limit, stops some idle conversation's process to
    * make a place for a conversation's; false when none is idle. */
   room?(): Promise<boolean>;
+  /** Before a conversation's process starts: makes room near the process
+   * limit and holds its place. Call the result once the process counts. */
+  reserve?(): () => void;
   strictResume?: boolean;
   /** Where a new conversation looks for a process already started. */
   spare?: Pick<Spare, "take">;
@@ -1025,19 +1028,25 @@ export class AgentSessions {
     const { claude: launch, promptContext } = splitLaunch(
       await this.options.launch(key),
     );
-    const spawn = this.roomy(wanted);
+    const release = this.options.reserve?.();
+    const roomy = this.roomy(wanted);
+    const spawn: Spawn = (id, options) => {
+      release?.();
+      return roomy(id, options);
+    };
     const stored = resume && key ? this.options.store.get(key) : undefined;
     const saved = stored?.id === resume ? stored : undefined;
     const snapshotOff =
       !!saved?.snapshotOff ||
       outdatedBase(promptContext, saved?.promptContextBase);
-    const process = resume
-      ? await ClaudeProcess.start(spawn, {
+    const process = await (resume
+      ? ClaudeProcess.start(spawn, {
           ...launch,
           resume,
           ...(snapshotOff ? { snapshotOff } : {}),
         })
-      : await this.fresh(launch, spawn, spawned);
+      : this.fresh(launch, spawn, spawned, release)
+    ).finally(release);
     if (
       (fingerprint === this.options.fingerprint(key) &&
         sections === this.options.sections?.(key)) ||
@@ -1097,11 +1106,14 @@ export class AgentSessions {
     launch: Omit<ClaudeLaunch, "resume" | "sessionId">,
     spawn: Spawn,
     spawned?: (process: ClaudeProcess) => void,
+    release?: () => void,
   ) {
     const spare =
       !launch.protection && (await this.options.spare?.take(launch));
     if (spare)
       try {
+        // It already counts as a process.
+        release?.();
         if (this.disposed) throw new Error("Claude was stopped");
         void this.track(Promise.resolve(spare));
         spawned?.(spare);
@@ -1305,6 +1317,8 @@ export class Spare {
     private readonly toolsKey: () => string = () => "",
     /** The headers check of the env a spare starts with: no agent's own. */
     private readonly inheritedHeaders?: () => Promise<boolean>,
+    /** Whether too many processes run to start one ahead of need. */
+    private readonly full: () => boolean = () => false,
   ) {}
 
   /** Wants a spare for one of `wheres`, or none when there are none. */
@@ -1368,7 +1382,7 @@ export class Spare {
     this.next = undefined;
     void current?.process.then((process) => process?.kill());
     const [first] = wheres;
-    if (this.stopped || !first) return;
+    if (this.stopped || !first || this.full()) return;
     const next = {
       place: this.place(first),
       process: ClaudeProcess.spawn(this.spawn, {

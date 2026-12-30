@@ -66,9 +66,9 @@ async function setup({
     );
     return revisions.filter((event) => !superseded.has(event.id));
   };
-  let snapshot = {
+  let snapshot: { status: string; events: Revision[]; error?: string } = {
     status: syncing ? "loading" : "live",
-    events: [] as Revision[],
+    events: [],
   };
   const publish = () => {
     snapshot = {
@@ -294,6 +294,11 @@ async function setup({
     deliveries,
     revisions,
     publish: () => act(() => publish()),
+    interrupt: (error: string) =>
+      act(() => {
+        snapshot = { ...snapshot, status: "stale", error };
+        for (const listener of listeners) listener();
+      }),
     subscribed,
     discover,
     forgetOwner: (agent: string) =>
@@ -373,7 +378,8 @@ it("labels owners from verified attestations, not a profile's auth tag", async (
 });
 
 it("subscribes an integration, edits its filter, unsubscribes and subscribes again", async () => {
-  const { send, readRemote, memberAdministration } = await setup();
+  const { send, readRemote, memberAdministration, interrupt, publish } =
+    await setup();
   expect(screen.queryByRole("dialog")).toBeNull();
   await openAdd();
   expect(rows()).toHaveLength(0);
@@ -440,6 +446,12 @@ it("subscribes an integration, edits its filter, unsubscribes and subscribes aga
   await unsubscribe();
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(rows()).toHaveLength(0);
+  interrupt("resync: channel access changed");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("No integrations yet")).toBeTruthy();
+  interrupt("error: the relay is unavailable");
+  expect(screen.getByRole("alert").textContent).toContain("unavailable");
+  publish();
   expect(sent(send, 2)).toEqual({
     ar: "1",
     d: sent(send, 0).d,

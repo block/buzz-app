@@ -219,6 +219,8 @@ it.each([false, true])(
         39,
         true,
         undefined,
+        undefined,
+        expect.anything(),
       );
     } else {
       expect(screen.getByTestId("video-seek")).toHaveTextContent("42");

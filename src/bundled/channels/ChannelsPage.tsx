@@ -595,6 +595,27 @@ function ChannelWorkspace({
   }, [queries, list.status]);
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [contentReadyChannel, setContentReadyChannel] = useState<string>();
+  const readyChannel = useRef<string>(undefined);
+  const listedChannel = useRef<string>(undefined);
+  const contentReadyDemand = useRef<{
+    channelId: string | undefined;
+    hasNavigation: boolean;
+    needsState: boolean;
+    contextHolding: boolean;
+  }>({
+    channelId: undefined,
+    hasNavigation: false,
+    needsState: false,
+    contextHolding: false,
+  });
+  const handleContentReady = useCallback((channelId: string) => {
+    const demand = contentReadyDemand.current;
+    if (channelId !== demand.channelId) return;
+    readyChannel.current = channelId;
+    if (demand.hasNavigation && !demand.contextHolding)
+      listedChannel.current = channelId;
+    if (demand.needsState) setContentReadyChannel(channelId);
+  }, []);
   const [composerFocus, setComposerFocus] = useState(0);
   // A request lapses at the next input, so a later composer mount cannot replay it.
   const pendingComposerFocus = usePendingRequest(composerFocus);
@@ -1724,15 +1745,10 @@ function ChannelWorkspace({
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members
   // closes, seeks with the list in place and reveals the root there.
-  const [listed, setListed] = useState<string>();
   const contextHolding =
-    !!contextRoot && contextInTimeline === undefined && listed !== current?.id;
-  const listing =
-    listed === current?.id ||
-    (!contextHolding && contentReadyChannel === current?.id)
-      ? current?.id
-      : undefined;
-  if (listing !== listed) setListed(listing);
+    !!contextRoot &&
+    contextInTimeline === undefined &&
+    listedChannel.current !== current?.id;
   const conversationIcon = (item: (typeof channels)[number]) => {
     const person = item.participants?.[0];
     return (
@@ -1967,6 +1983,7 @@ function ChannelWorkspace({
     attachment: Attachment;
     initialAttachments?: readonly Attachment[] | undefined;
     branch?: MediaReview["branch"];
+    replyBox?: MediaReview["replyBox"];
     initialTime: number;
     hasComments: boolean;
     entryId?: string | undefined;
@@ -3163,6 +3180,7 @@ function ChannelWorkspace({
       hasComments = false,
       initialAttachments?: readonly Attachment[],
       branch?: MediaReview["branch"],
+      replyBox?: MediaReview["replyBox"],
     ) => {
       const { current, navigation } = destination.current;
       if (!current) return;
@@ -3179,6 +3197,7 @@ function ChannelWorkspace({
         hasComments,
         initialAttachments,
         branch,
+        replyBox,
         ...(navigation ? { entryId: navigation.entryId } : {}),
       });
     },
@@ -3740,6 +3759,39 @@ function ChannelWorkspace({
     (current.archived ||
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
+  if (contentReadyChannel !== undefined && contentReadyChannel !== currentId)
+    setContentReadyChannel(undefined);
+  const contentReady =
+    contentReadyChannel === currentId || readyChannel.current === currentId;
+  const needsContentReady =
+    channelNotice ||
+    current?.viewerRole === "guest" ||
+    contextHolding ||
+    !!routedThread ||
+    secondary.items.length > 0 ||
+    secondary.mainItems.length > 0;
+  useLayoutEffect(() => {
+    if (readyChannel.current !== currentId) readyChannel.current = undefined;
+    if (listedChannel.current !== currentId) listedChannel.current = undefined;
+    if (
+      navigation &&
+      !contextHolding &&
+      (contentReadyChannel === currentId || readyChannel.current === currentId)
+    )
+      listedChannel.current = currentId;
+    contentReadyDemand.current = {
+      channelId: currentId,
+      hasNavigation: !!navigation,
+      needsState: needsContentReady,
+      contextHolding,
+    };
+  }, [
+    currentId,
+    navigation,
+    contextHolding,
+    contentReadyChannel,
+    needsContentReady,
+  ]);
   const archivedMessage =
     current?.readOnly && !current.cached && current.viewerRole !== "guest"
       ? "This channel is archived and read-only."
@@ -3751,7 +3803,7 @@ function ChannelWorkspace({
       !current.cached &&
       !membersOpen &&
       !fullscreenMedia,
-    contentReadyChannel === currentId,
+    contentReady,
   );
   // The channel menu's panels, from its items or the selected row's buttons.
   const openMenuPanel = (
@@ -3892,7 +3944,7 @@ function ChannelWorkspace({
       >
         {current ? (
           <ChannelBody
-            onContentReady={setContentReadyChannel}
+            onContentReady={handleContentReady}
             offerMessageLinks={
               solo || secondary.selectedMain === "conversation"
             }
@@ -3954,7 +4006,7 @@ function ChannelWorkspace({
         {current && channelNotice && (
           <ChannelJoinNotice
             key={`join:${current.id}`}
-            ready={contentReadyChannel === current.id}
+            ready={contentReady}
             showArchivedWhileLoading={!solo}
             channelId={current.id}
             archived={!!current.archived}

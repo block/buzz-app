@@ -556,6 +556,49 @@ it("qualifies verified namesakes and shared usernames, but not a unique verified
     await tick(); // Verified changes publish on the next macrotask.
     expect(name(alice)).toBe("Sam");
     expect(name(carol)).toBe("Carol");
+    // Re-forming and resolving a collision by rename (without retraction).
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 30,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Sam"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "30"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe(`Sam (${alice.pubkey.slice(0, 10)})`);
+    expect(name(bob)).toBe(`Sam (${bob.pubkey.slice(0, 10)})`);
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 40,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Bob"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "40"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe("Sam");
+    expect(name(bob)).toBe("Bob");
   } finally {
     directory.dispose();
   }
@@ -681,6 +724,10 @@ it("keeps a self-declared name suffixed beside an archived verified namesake", a
     expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(
       `Sam (${bob.pubkey.slice(0, 10)})`,
     );
+    // Retracting the verified namesake removes the imitator's suffix.
+    sink.event(retract(20, alice.pubkey));
+    await tick();
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe("Sam");
   } finally {
     directory.dispose();
   }
@@ -865,6 +912,78 @@ it("preserves the last successful discovery on failed or malformed refresh, with
     expect(h.directory.snapshot().get(alice.pubkey)?.status).toBe("cached");
   } finally {
     h.directory.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("updates published verified marks across discovery failure, recovery, and issuer metadata changes", async () => {
+  vi.useFakeTimers();
+  const { createProfileDirectory } = await import("./profile-directory");
+  const singleIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: false,
+  };
+  const multiIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: true,
+  };
+  const refresh = vi
+    .fn<(_signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(singleIssuer)
+    .mockResolvedValueOnce(multiIssuer);
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: singleIssuer,
+      refresh,
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+  );
+  try {
+    await directory.ensure([alice.pubkey]);
+    assert(sink);
+    sink.event(projection());
+    sink.eose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Discovery failure downgrades the published mark to cached.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "cached", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().size).toBe(0);
+
+    // Recovery restores checked status on the published snapshot.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Issuer metadata change republishes the updated mark.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: true });
+  } finally {
+    directory.dispose();
     vi.useRealTimers();
   }
 });

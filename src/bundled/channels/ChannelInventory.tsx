@@ -385,11 +385,13 @@ function StubRowShell({
         <button
           type="button"
           data-channel-id={channelId}
+          data-channel-indicators=""
           tabIndex={-1}
           onClick={() => onSelect(channelId)}
         >
           {/* The full row's unread marker, so a collapsed heading still
-              counts rows past the card's window. */}
+              counts rows past the card's window. The button holds nothing
+              else, so its changes never re-measure the scroll position. */}
           {unread && (
             <span
               data-channel-unread=""

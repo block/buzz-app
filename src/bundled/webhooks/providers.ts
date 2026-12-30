@@ -3,7 +3,6 @@ import type { Expressions, UpdateBehaviour } from "./gateway";
 export type WebhookProvider = Readonly<{
   id: string;
   name: string;
-  secret: "required" | "optional" | "after" | "none";
   preset?: Expressions & { behaviour: UpdateBehaviour };
   sample: Record<string, unknown>;
 }>;
@@ -128,7 +127,6 @@ const providers: readonly WebhookProvider[] = [
   {
     id: "pagerduty",
     name: "PagerDuty",
-    secret: "optional",
     preset: {
       channel: DEFAULT_CHANNEL_EXPRESSION,
       message:
@@ -157,7 +155,6 @@ const providers: readonly WebhookProvider[] = [
   {
     id: "github",
     name: "GitHub",
-    secret: "required",
     preset: {
       channel: "",
       message: `event.type
@@ -181,7 +178,6 @@ const providers: readonly WebhookProvider[] = [
   {
     id: "buildkite",
     name: "Buildkite",
-    secret: "after",
     preset: {
       channel: "",
       message: `'Build ' + ${pipelineName}
@@ -208,7 +204,6 @@ const providers: readonly WebhookProvider[] = [
   {
     id: "internal",
     name: "Custom",
-    secret: "optional",
     preset: {
       channel: "payload.channel_id",
       message: "payload.message",
@@ -228,13 +223,26 @@ export function samplePayload(id: string) {
   return providerFor(id)?.sample ?? customSample;
 }
 
-/** Discovery currently tells us the gateway origin only. Limit creation
- * to enabled relays while keeping existing webhooks editable everywhere. */
-export function providersForCreation(relay: string) {
-  const buildkiteEnabled = (import.meta.env.VITE_BUZZ_BUILDKITE_RELAYS ?? "")
-    .split(" ")
-    .includes(relay);
-  return providers.filter(({ id }) => id !== "buildkite" || buildkiteEnabled);
+export type CreationProvider = WebhookProvider &
+  Readonly<{ secretRequired: boolean }>;
+
+const legacyPolicies = new Map([
+  ["pagerduty", false],
+  ["github", true],
+  ["internal", false],
+]);
+
+/** Keep labels, presets and order local. Existing integrations always use
+ * the full catalog, even if the gateway no longer offers their provider. */
+export function providersForCreation(
+  policies: ReadonlyMap<string, boolean> = legacyPolicies,
+): readonly CreationProvider[] {
+  return providers.flatMap((provider) => {
+    const secretRequired = policies.get(provider.id);
+    return secretRequired === undefined
+      ? []
+      : [{ ...provider, secretRequired }];
+  });
 }
 
 /** A custom sender has no product of its own to name in setup steps. */

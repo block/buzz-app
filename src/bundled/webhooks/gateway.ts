@@ -108,6 +108,42 @@ export function useGateway(host: GatewayHost, community: string | undefined) {
   return relay && known?.relay === relay ? known.available : undefined;
 }
 
+/** A missing method or route identifies a legacy host or gateway. An empty
+ * list is authoritative. Keep a failed lookup distinct from both cases. */
+export async function listGatewayProviders(
+  list: WebhookGatewayHost["listProviders"],
+  relay: string,
+) {
+  if (!list) return;
+  let response: Record<string, unknown>;
+  try {
+    response = await list(relay);
+  } catch (reason) {
+    if (
+      reason &&
+      typeof reason === "object" &&
+      "status" in reason &&
+      reason.status === 404
+    )
+      return;
+    throw reason;
+  }
+  const invalid = "The gateway returned an invalid provider list.";
+  if (!Array.isArray(response.providers)) throw new Error(invalid);
+  const policies = new Map<string, boolean>();
+  for (const provider of response.providers) {
+    if (
+      typeof provider?.id !== "string" ||
+      !provider.id ||
+      typeof provider.secret_required_on_create !== "boolean" ||
+      policies.has(provider.id)
+    )
+      throw new Error(invalid);
+    policies.set(provider.id, provider.secret_required_on_create);
+  }
+  return policies;
+}
+
 export type GatewayIntegration = Readonly<{
   id: string;
   source_agent: string;

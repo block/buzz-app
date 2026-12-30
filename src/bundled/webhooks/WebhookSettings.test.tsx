@@ -110,10 +110,21 @@ const savedConfig = {
   group_key_expr: "payload.incident_id",
 };
 let hotkey = createTrigger();
+const supported = {
+  providers: [
+    { id: "buildkite", secret_required_on_create: false },
+    { id: "github", secret_required_on_create: true },
+    { id: "launchdarkly", secret_required_on_create: true },
+    { id: "pagerduty", secret_required_on_create: false },
+    { id: "rootly", secret_required_on_create: false },
+    { id: "internal", secret_required_on_create: false },
+  ],
+};
 async function setup({
   status = "confirmed",
   gateway = true,
   advertised = true,
+  listProviders = async () => supported,
   clipboard = false,
   profiles = [] as Profile[],
   registrations = [] as GatewayIntegration[],
@@ -127,6 +138,7 @@ async function setup({
   status?: string;
   gateway?: boolean;
   advertised?: boolean;
+  listProviders?: (relay: string) => Promise<Record<string, unknown>>;
   clipboard?: boolean;
   profiles?: Profile[];
   registrations?: GatewayIntegration[];
@@ -327,6 +339,7 @@ async function setup({
   };
   const webhookGateway = {
     discover: vi.fn(async () => (advertised ? RELAY : null)),
+    listProviders: vi.fn(listProviders),
     createIntegration: vi.fn(
       async (_relay: string, body: Record<string, unknown>) => {
         const created = registration(
@@ -378,9 +391,9 @@ async function setup({
   };
   hotkey = createTrigger();
   const relayListeners = new Set<() => void>();
-  const rerender = () =>
+  const rerender = (nextOrigin = snapshot.origin) =>
     act(async () => {
-      snapshot = { ...snapshot };
+      snapshot = { ...snapshot, origin: nextOrigin };
       for (const listener of relayListeners) listener();
     });
   const Settings = webhookSettings({
@@ -483,13 +496,17 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
 });
 
 it("lists the supported providers and delivery modes and asks for a channel expression only when the provider selects the channel", async () => {
   await setup();
   await ready();
-  expect(await options("Provider")).toEqual(["PagerDuty", "GitHub", "Custom"]);
+  expect(await options("Provider")).toEqual([
+    "PagerDuty",
+    "GitHub",
+    "Buildkite",
+    "Custom",
+  ]);
   expect(await options("Updates")).toEqual([
     "Post a new message",
     "Reply in thread",
@@ -689,18 +706,115 @@ it("sends a required secret with the first registration", async () => {
   expect(screen.queryByDisplayValue("chosen-secret")).toBeNull();
 });
 
-it("does not offer Buildkite or register a sender on another relay", async () => {
-  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org.other");
-  const { requests } = await setup();
+it("offers the legacy providers when an older gateway returns 404", async () => {
+  await setup({
+    listProviders: async () => {
+      throw Object.assign(new Error("Missing route"), { status: 404 });
+    },
+  });
   await ready();
-  expect(await options("Provider")).not.toContain("Buildkite");
-  expect(requests.filter((entry) => entry.path === REGISTER)).toHaveLength(0);
+  expect(await options("Provider")).toEqual(["PagerDuty", "GitHub", "Custom"]);
 });
+
+it("ignores a late answer from another community and uses the active gateway's secret policy", async () => {
+  let finish!: () => void;
+  const { rerender, restart, requests, webhookGateway } = await setup({
+    listProviders: async (relay) => {
+      if (relay === RELAY)
+        return new Promise((resolve) => {
+          finish = () => resolve(supported);
+        });
+      return {
+        providers: [{ id: "internal", secret_required_on_create: true }],
+      };
+    },
+  });
+  expect(
+    screen.queryByRole("button", { name: "Create integration" }),
+  ).toBeNull();
+  // Another community is another connection, so its page starts over.
+  restart();
+  await rerender("wss://next.example.org");
+  pressHotkey();
+  await ready();
+  await act(async () => finish());
+  expect(webhookGateway.listProviders).toHaveBeenLastCalledWith(
+    "https://next.example.org",
+  );
+  expect(await options("Provider")).toEqual(["Custom"]);
+  expect(requests).toHaveLength(0);
+  expect(
+    disabled(screen.getByRole("button", { name: "Create integration" })),
+  ).toBe(true);
+  fireEvent.change(secretField(), { target: { value: "custom-token" } });
+  create();
+  // The registration carried the secret, so Connect doesn't ask for it again.
+  await screen.findByRole("button", { name: "Continue to verification" });
+  expect(screen.queryByLabelText("Signing secret")).toBeNull();
+  expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
+    provider: "internal",
+    secret: "custom-token",
+  });
+});
+
+it.each([
+  [
+    "a service failure",
+    async () => {
+      throw Object.assign(new Error("Offline"), { status: 503 });
+    },
+  ],
+  [
+    "a malformed policy",
+    async () => ({
+      providers: [{ id: "github", secret_required_on_create: "false" }],
+    }),
+  ],
+  ["an empty list", async () => ({ providers: [] })],
+  [
+    "an unknown provider",
+    async () => ({
+      providers: [{ id: "unknown", secret_required_on_create: false }],
+    }),
+  ],
+] as const)(
+  "announces %s and keeps the focused retry in place without starting registration",
+  async (_, response) => {
+    let finish!: () => void;
+    const { requests, webhookGateway } = await setup({ creating: false });
+    webhookGateway.listProviders
+      .mockImplementationOnce(response)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(supported);
+          }),
+      );
+    pressHotkey();
+    const alert = await screen.findByRole("alert");
+    const retry = within(alert).getByRole("button", {
+      name: "Retry loading providers",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Create integration" }),
+    ).toBeNull();
+    expect(requests).toHaveLength(0);
+    retry.focus();
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(retry);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    await act(async () => finish());
+    await ready();
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Create integration" }),
+    );
+    expect(await options("Provider")).toContain("Buildkite");
+  },
+);
 
 it.each(["Provider", "Delivery"])(
   "reveals the required Buildkite channel when choosing %s first",
   async (first) => {
-    vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
     await setup();
     await ready();
     expect(advanced().open).toBe(false);
@@ -721,7 +835,6 @@ it.each(["Provider", "Delivery"])(
 
 it("registers Buildkite with a card and text fallback before saving its webhook token", async () => {
   stubPreviewWorker();
-  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
   const { webhookGateway } = await setup();
   await ready();
   await choose("Provider", "GitHub");
@@ -744,9 +857,7 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
     provider: "buildkite",
     delivery_mode: "channel_subscriptions",
   });
-  expect(body.secret).not.toBe("github-secret");
-  expect(typeof body.secret).toBe("string");
-  expect(String(body.secret).length).toBeGreaterThan(32);
+  expect(body).not.toHaveProperty("secret");
   expect(body).not.toHaveProperty("group_key_action");
   fireEvent.change(secretField(), { target: { value: "buildkite-token" } });
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
@@ -905,6 +1016,7 @@ it("starts a fresh form for another webhook after one is created", async () => {
   await waitFor(() => expect(delivery()).toContain("Integration created"));
   expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
   pressHotkey();
+  await ready();
   expect(screen.queryByText("Integration created")).toBeNull();
   expect(name().value).toBe("PagerDuty");
   expect(name().disabled).toBe(false);
@@ -1008,6 +1120,7 @@ it("registers, attests, creates the webhook, then saves the secret", async () =>
 
 it("refuses to overwrite a secret changed elsewhere after registration", async () => {
   const { webhookGateway } = await setup();
+  await ready();
   create();
   webhookGateway.putIntegrationSecret.mockRejectedValueOnce(stale(5));
   fireEvent.change(await screen.findByLabelText("Signing secret"), {
@@ -1124,6 +1237,7 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   expect(
     screen.getByRole("region", { name: "Create integration" }),
   ).toBeTruthy();
+  await ready();
   fireEvent.change(nameField(), { target: { value: "Typed" } });
   fireEvent.click(must(rows[0]));
   expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
@@ -1235,6 +1349,7 @@ it("keeps the expanded community list visible while refreshing after creation", 
   fireEvent.click(sidebar.getByRole("button", { name: /^Deploys/ }));
   fireEvent.click(sidebar.getByRole("button", { name: "New integration" }));
   profiles.push(profile(AGENT, "PagerDuty", VIEWER));
+  await ready();
   create();
   await screen.findByText("Integration created");
   expect(must(sidebar.getByText(/^Available/).closest("details")).open).toBe(
@@ -1594,7 +1709,8 @@ const detailPane = async () =>
   within(await screen.findByRole("region", { name: "Integration detail" }));
 
 it("forgets unfinished setup when the integration is deleted", async () => {
-  await setup();
+  const { webhookGateway } = await setup();
+  await ready();
   create();
   fireEvent.click(
     await screen.findByRole("button", { name: "Delete integration" }),
@@ -1602,10 +1718,36 @@ it("forgets unfinished setup when the integration is deleted", async () => {
   expect(Object.values(localStorage)).toEqual(["connect"]);
   fireEvent.click(screen.getByRole("button", { name: "Delete integration" }));
   await waitFor(() => expect(localStorage.length).toBe(0));
+  // The next draft loads its providers when it opens, not when this one goes.
+  expect(webhookGateway.listProviders).toHaveBeenCalledTimes(1);
+  pressHotkey();
+  await ready();
+  expect(webhookGateway.listProviders).toHaveBeenCalledTimes(2);
+});
+
+it("resumes setup without asking again for a secret sent at registration", async () => {
+  const registrations: GatewayIntegration[] = [];
+  const { unmount, reopen, webhookGateway } = await setup({ registrations });
+  await ready();
+  await choose("Provider", "GitHub");
+  fireEvent.change(secretField(), { target: { value: "chosen-secret" } });
+  create();
+  await screen.findByRole("button", { name: "Continue to verification" });
+  registrations[0] = {
+    ...must(registrations[0]),
+    settings: { revision: 1, config: savedConfig },
+  };
+  unmount();
+  reopen();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Continue to verification" }),
+  );
+  await screen.findByRole("heading", { name: "Check the first delivery" });
+  expect(webhookGateway.putIntegrationSecret).not.toHaveBeenCalled();
+  expect(webhookGateway.listProviders).toHaveBeenCalledTimes(1);
 });
 
 it("resumes Buildkite setup after reload and forgets it when finished", async () => {
-  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
   const registrations: GatewayIntegration[] = [];
   const { unmount, reopen, webhookGateway } = await setup({ registrations });
   await ready();
@@ -1640,6 +1782,7 @@ it("resumes Buildkite setup after reload and forgets it when finished", async ()
   await detailPane();
   expect(webhookGateway.createIntegration).toHaveBeenCalledTimes(1);
   expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(1);
+  expect(webhookGateway.listProviders).toHaveBeenCalledTimes(1);
   expect(localStorage.length).toBe(0);
 });
 
@@ -1675,6 +1818,7 @@ it("finishes Buildkite setup after reopening the webhook", async () => {
     revision: 2,
     secret: "buildkite-token",
   });
+  expect(webhookGateway.listProviders).not.toHaveBeenCalled();
 });
 
 it("resets an existing signing secret and retries an unconfirmed save with the same operation", async () => {
@@ -1982,6 +2126,7 @@ it("starts a new webhook from the New integration row after one was created", as
   fireEvent.click(
     within(integrations()).getByRole("button", { name: "New integration" }),
   );
+  await ready();
   expect(screen.queryByText("Integration created")).toBeNull();
   expect(disabled(nameField())).toBe(false);
 });
@@ -2068,6 +2213,7 @@ it("keeps the first verified post and automatically removes only its test subscr
       },
     ),
   });
+  await ready();
   create();
   fireEvent.change(await screen.findByLabelText("Signing secret"), {
     target: { value: "example" },

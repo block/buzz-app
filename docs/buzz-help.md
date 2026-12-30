@@ -1324,8 +1324,9 @@ an integration was deleted, its row says so and only offers **Remove**.
 
 Check **Integrations** for an existing connection. **New integration** or
 the **Create an integration** shortcut starts setup. You need access to the
-service’s webhook settings. You own the integration and manage its settings,
-secret and deletion.
+service’s webhook settings. The services offered depend on the community’s
+webhook gateway. You own the integration and manage its settings, secret and
+deletion.
 
 Channels subscribe and filter events by default. Limit sensitive events at
 the service because channel managers can choose all events. If each request

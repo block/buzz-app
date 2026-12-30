@@ -1,5 +1,6 @@
 import {
   type Ref,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -25,6 +26,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Header, InlineHeader } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Select } from "../../shared/design-system/ui/Select";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { AgentKeys } from "./agent-keys";
@@ -51,6 +53,7 @@ import {
   type IntegrationSettings,
   integrationSettings,
   listGatewayIntegrations,
+  listGatewayProviders,
   notApplied,
   secretBody,
   staleRevision,
@@ -69,6 +72,7 @@ import {
 import { IntegrationRow, ProviderMark } from "./IntegrationRow";
 import { describeDelivery } from "./filters";
 import {
+  type CreationProvider,
   DEFAULT_EXPRESSIONS,
   isVendor,
   providerFor,
@@ -483,7 +487,13 @@ function WebhookUrl({
   );
 }
 
-type SetupStep = "connect" | "verify";
+// `connect-signed` means the secret went with the registration, so resuming
+// doesn't ask for it again.
+type SetupStep = "connect" | "connect-signed" | "verify";
+
+function connectStep({ secretRequired }: CreationProvider): SetupStep {
+  return secretRequired ? "connect-signed" : "connect";
+}
 
 // Only the step lives on this device. Read the URL and settings from the gateway.
 function setupKey(relay: string, viewer: string, id: string) {
@@ -494,7 +504,8 @@ function readSetup(relay: string, viewer: string | undefined, id: string) {
   if (!viewer) return;
   try {
     const step = localStorage.getItem(setupKey(relay, viewer, id));
-    if (step === "connect" || step === "verify") return step;
+    if (step === "connect" || step === "connect-signed" || step === "verify")
+      return step;
   } catch {
     // Storage may be disabled.
   }
@@ -618,8 +629,6 @@ function Setup({
     saveSetup(relay, viewer, id, undefined);
     onDone();
   }
-  const needsSecret =
-    provider.secret === "optional" || provider.secret === "after";
   return (
     <>
       <SetupProgress step={verified ? 3 : verify ? 2 : 1} />
@@ -652,7 +661,7 @@ function Setup({
             <WebhookUrl url={registered.url} copyText={copyText} />
             <ProviderGuide provider={provider} />
           </section>
-          {needsSecret ? (
+          {initialStep === "connect" ? (
             <Secret
               gateway={gateway}
               relay={relay}
@@ -682,9 +691,7 @@ function Setup({
         </>
       ) : (
         <>
-          {needsSecret && (
-            <p className={styles.help}>Secret saved. It can't be read back.</p>
-          )}
+          <p className={styles.help}>Secret saved. It can't be read back.</p>
           {mode === "channel_subscriptions" ? (
             <>
               {channelTest && (
@@ -723,9 +730,93 @@ function Setup({
   );
 }
 
+type CreateProps = Shared & {
+  active: boolean;
+  community: string;
+  session: Session;
+  openDetail: (id: string) => void;
+  requestDelete: (target: DeleteTarget) => void;
+  onRegistered: (id: string) => void;
+  onSecretSaved: (id: string, settings: unknown) => void;
+};
+
+/** Load once per draft. Switching panes preserves the form and its provider
+ * policy, including an in-flight registration that might need a retry. */
+function CreateIntegration({
+  pane,
+  ...props
+}: CreateProps & { pane: RefObject<HTMLElement | null> }) {
+  const { gateway, community } = props;
+  const [pending, setPending] = useState(true);
+  const [result, setResult] = useState<
+    { providers: readonly CreationProvider[] } | { error: string }
+  >();
+  const problem = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pending) return;
+    let live = true;
+    listGatewayProviders(gateway.listProviders, httpsOrigin(community))
+      .then(
+        (policies) => ({ providers: providersForCreation(policies) }),
+        (reason) => ({ error: gatewayMessage(reason) }),
+      )
+      .then((next) => {
+        if (!live) return;
+        // The form replaces the focused retry button, so keep focus in the pane.
+        if (
+          "providers" in next &&
+          next.providers.length &&
+          problem.current?.contains(document.activeElement)
+        )
+          pane.current?.focus();
+        setResult(next);
+        setPending(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [gateway, community, pane, pending]);
+
+  if (!result)
+    return (
+      <LoadingRegion pending label="Loading providers…">
+        {null}
+      </LoadingRegion>
+    );
+  if ("providers" in result && result.providers.length)
+    return <Form {...props} providers={result.providers} />;
+  return (
+    <div role="alert" ref={problem}>
+      <EmptyState
+        icon={<WebhooksLogoIcon size={28} />}
+        title={
+          "error" in result
+            ? "Couldn’t load providers"
+            : "No compatible providers"
+        }
+        description={
+          "error" in result
+            ? result.error
+            : "This version of Buzz can’t set up any of the providers on this gateway."
+        }
+        action={
+          <Button
+            variant="subtle"
+            loading={pending}
+            onClick={() => setPending(true)}
+          >
+            Retry loading providers
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 function Form({
   active,
   gateway,
+  providers,
   host,
   keys,
   community,
@@ -734,17 +825,8 @@ function Form({
   session,
   openDetail,
   requestDelete,
-}: Shared & {
-  active: boolean;
-  community: string;
-  session: Session;
-  openDetail: (id: string) => void;
-  requestDelete: (target: DeleteTarget) => void;
-  onRegistered: (id: string) => void;
-  onSecretSaved: (id: string, settings: unknown) => void;
-}) {
+}: CreateProps & { providers: readonly CreationProvider[] }) {
   const relay = httpsOrigin(community);
-  const providers = providersForCreation(relay);
   const first = providers[0];
   const preset = first?.preset;
   const [name, setName] = useState(first?.name ?? "");
@@ -806,7 +888,7 @@ function Form({
     !!expressions.message.trim() &&
     (mode !== "caller_selects_channel" || !!expressions.channel.trim()) &&
     (!grouped || !!expressions.groupId.trim()) &&
-    (provider.secret !== "required" || !!secret.trim());
+    (!provider.secretRequired || !!secret.trim());
 
   async function add() {
     if (!authorize || !provider || !complete || busy || registered) return;
@@ -860,12 +942,7 @@ function Form({
         behaviour,
         expressions,
         revision: 1,
-        ...(provider.secret === "required" && { secret: secret.trim() }),
-        // The gateway needs a secret before it issues a URL. Buildkite
-        // issues its token only after the owner enters that URL there.
-        ...(provider.secret === "after" && {
-          secret: crypto.randomUUID() + crypto.randomUUID(),
-        }),
+        ...(provider.secretRequired && { secret: secret.trim() }),
       });
       const reply = await gateway.createIntegration(relay, pending.sent);
       const integrationId = reply.id;
@@ -877,7 +954,7 @@ function Form({
       setShareError(pending.shareError ?? "");
       progress.current = {};
       setSecret("");
-      saveSetup(relay, session.viewer, integrationId, "connect");
+      saveSetup(relay, session.viewer, integrationId, connectStep(provider));
       setRegistered({
         integrationId,
         agent,
@@ -915,7 +992,7 @@ function Form({
           copyText={host.writeClipboardText}
           mode={mode}
           expressions={expressions}
-          initialStep="connect"
+          initialStep={connectStep(provider)}
           onSaved={(saved) => onSecretSaved(registered.integrationId, saved)}
           onDone={() => openDetail(registered.integrationId)}
           requestDelete={requestDelete}
@@ -1039,12 +1116,12 @@ function Form({
           />
         </div>
       </details>
-      {provider && provider.secret !== "none" && (
+      {provider && (
         <fieldset className={styles.section}>
-          {provider.secret === "required" ? (
+          {provider.secretRequired ? (
             <Field
               label="Signing secret"
-              description={`Choose a secret now and keep it for ${provider.name}. Buzz can’t show it again.`}
+              description={`Choose a secret now and keep it for ${isVendor(provider) ? provider.name : "your sender"}. Buzz can’t show it again.`}
             >
               <Input
                 type="password"
@@ -1056,7 +1133,7 @@ function Form({
             </Field>
           ) : (
             <p className={styles.help}>
-              {provider.secret === "after"
+              {provider.id === "buildkite"
                 ? "Connect one organization at a time. You’ll get a URL here, then save the token from Buildkite."
                 : isVendor(provider)
                   ? `${provider.name} shows a signing secret after you add the webhook there. Save it here right after you create the webhook.`
@@ -1280,12 +1357,10 @@ function IntegrationDetail({
               </summary>
               <div className={styles.sectionBody}>
                 <ProviderGuide provider={provider} />
-                {provider.secret !== "none" && (
-                  <p className={styles.help}>
-                    Use Reset secret to finish setup or replace your current
-                    secret.
-                  </p>
-                )}
+                <p className={styles.help}>
+                  Use Reset secret to finish setup or replace your current
+                  secret.
+                </p>
               </div>
             </details>
           )}
@@ -1331,7 +1406,7 @@ function IntegrationDetail({
             )}
           </section>
         )}
-        {owned && provider && provider.secret !== "none" && (
+        {owned && provider && (
           <section aria-label="Signing secret" className={styles.section}>
             <Secret
               gateway={gateway}
@@ -1477,7 +1552,8 @@ function Webhooks({
     sources?.map((source) => [source.agent, source.name]),
   );
   const [selected, setSelected] = useState<string>();
-  const [draft, setDraft] = useState(0);
+  // Unset until creation starts, so viewing integrations loads no providers.
+  const [draft, setDraft] = useState<number>();
   const createPane = useRef<HTMLElement>(null);
   const detailPane = useRef<HTMLElement>(null);
   const created = useRef<string | undefined>(undefined);
@@ -1596,7 +1672,7 @@ function Webhooks({
     setEntries((previous) => previous?.filter((entry) => entry.id !== id));
     if (created.current === id) {
       created.current = undefined;
-      setDraft((count) => count + 1);
+      setDraft(undefined);
     }
     setSelected((previous) =>
       previous === id || previous === CREATE ? undefined : previous,
@@ -1625,10 +1701,9 @@ function Webhooks({
 
   // The page action and the keyboard shortcut share one draft.
   const openCreate = useCallback(() => {
-    if (created.current) {
-      created.current = undefined;
-      setDraft((count) => count + 1);
-    }
+    const fresh = !!created.current;
+    created.current = undefined;
+    setDraft((count = 0) => (fresh ? count + 1 : count));
     setSelected(CREATE);
   }, []);
   useEffect(() => create.listen(openCreate), [create, openCreate]);
@@ -1723,22 +1798,25 @@ function Webhooks({
         className={styles.form}
         hidden={!creating}
       >
-        <Form
-          key={draft}
-          active={creating}
-          session={session}
-          openDetail={setSelected}
-          requestDelete={requestDelete}
-          gateway={gateway}
-          host={host}
-          keys={keys}
-          community={community}
-          onRegistered={(id) => {
-            created.current = id;
-            setRevision((count) => count + 1);
-          }}
-          onSecretSaved={updateSettings}
-        />
+        {draft !== undefined && (
+          <CreateIntegration
+            key={draft}
+            pane={createPane}
+            active={creating}
+            session={session}
+            openDetail={setSelected}
+            requestDelete={requestDelete}
+            gateway={gateway}
+            host={host}
+            keys={keys}
+            community={community}
+            onRegistered={(id) => {
+              created.current = id;
+              setRevision((count) => count + 1);
+            }}
+            onSecretSaved={updateSettings}
+          />
+        )}
       </section>
       {!current && !creating && loaded && (
         <EmptyState

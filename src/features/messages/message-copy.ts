@@ -133,7 +133,7 @@ const plainText = (node: TextNode): string =>
  * that keeps only its label or link names them without notifying them. */
 const copyLabel = (row: ChannelMessage, link: NonNullable<CopyPart["link"]>) =>
   namedWithoutNotifying(row, profileKey(link.target))
-    ? link.label.replace(/^@(?!\.)/, "@.")
+    ? link.label.replace(/^@/, "@.")
     : link.label;
 
 export function messageCopyText(

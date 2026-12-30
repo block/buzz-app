@@ -92,6 +92,19 @@ it("binds a name from a signed reference alone, as `@.Name` since the message di
       [],
     ),
   ).toBe(`Hello [@.Morgan](${profileTarget(person)})`);
+  // A name's own leading dot follows the quiet one.
+  expect(
+    messageCopyText(
+      {
+        ...row,
+        content: "Hello @.Ann",
+        mentions: [],
+        mentionReferences: [person],
+      },
+      new Map([[person, { name: ".Ann" }]]),
+      [],
+    ),
+  ).toBe(`Hello [@..Ann](${profileTarget(person)})`);
 });
 it("copies an HTTPS /open/ message link for the community and keeps buzz:// for internal references", () => {
   const threadRow = { ...row, threadRootId: "d".repeat(64) };

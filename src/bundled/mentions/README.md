@@ -165,7 +165,9 @@ mark a pick quiet. A follow-up draft never carries quiet names.
 
 Copies write a quiet name as `@.Name`: Copy message's plain text and a
 selection's Markdown as `[@.Name](nostr:…)`, a selection's or the composer's
-plain text as `@.Name`. A pasted `[@.Name](…)` link names that key quietly,
+plain text as `@.Name`, dotting each `@` in the name, and a selection of part
+of a quiet name dots each `@` it holds. A name's own leading dot follows the
+quiet one, `@..Name`. A pasted `[@.Name](…)` link names that key quietly,
 member or not; a pasted standalone `@.Name` resolves as a pasted `@Name` does,
 from the members alone, and stays text when that finds no one person or
 someone the chooser leaves out. Both count toward the 32-name limit, not the

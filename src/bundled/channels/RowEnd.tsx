@@ -8,7 +8,7 @@ import styles from "./RowEnd.module.css";
 export const rowEndHost = styles.host as string;
 
 /** How a row's revealed controls share its end: one button fits beside the
- * live status, and more take the whole end. */
+ * live status, and more take the live status's place. */
 export const rowEndActions = (count: number) =>
   count > 1 ? "many" : count === 1 ? "one" : undefined;
 
@@ -16,9 +16,10 @@ export const rowEndActions = (count: number) =>
  * Everything at the end of a sidebar row, in one fixed order:
  *
  * - `live` is what is happening now: agents working or the temporary clock,
- *   then unread. It stays while the row is pointed at.
+ *   then unread. It moves over for the row's one menu button, and hides for
+ *   several.
  * - `mark` is what the conversation is, such as who can see it. It keeps the
- *   last spot, and the row's one menu button takes that same spot on hover.
+ *   last spot, and the revealed controls sit just before it.
  */
 export function RowEnd({ live, mark }: { live: ReactNode; mark?: ReactNode }) {
   return (

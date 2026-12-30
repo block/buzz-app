@@ -114,6 +114,12 @@ export const visitBeneath = (
   visits: DismissedVisits,
 ) => (navigation ? beneath.get(navigation)?.(visits) : undefined);
 
+const returns = new WeakMap<Navigation, (entryId: string) => boolean>();
+/** Host-only: traverse to a retained visit, past any above it, retiring none.
+ * False when it can't be reached. */
+export const returnToVisit = (navigation: Navigation, entryId: string) =>
+  returns.get(navigation)?.(entryId) ?? false;
+
 /** The host alone receives completion/cancellation authority. Plugins get Navigation. */
 export function createNavigationController(
   history: NavigationHistory,
@@ -639,6 +645,9 @@ export function createNavigationController(
     disposed || history.snapshot().invalidAddress
       ? undefined
       : history.beneath(visits),
+  );
+  returns.set(navigation, (id) =>
+    transaction(() => !disposed && history.returnTo(id)),
   );
   return {
     navigation,

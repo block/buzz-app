@@ -44,6 +44,7 @@ import {
   layerVisit,
   linkedInline,
   panelVisit,
+  replacedInline,
   routedInline,
   sameScope,
   threadTabVisit,
@@ -121,6 +122,7 @@ import {
 } from "../../features/navigation/service";
 import {
   type Navigation,
+  returnToVisit,
   visitBeneath,
 } from "../../features/navigation/controller";
 import { targetKey, type OpenTarget } from "../../features/navigation/targets";
@@ -2877,6 +2879,10 @@ function ChannelWorkspace({
     );
     if (dismissal) dismissInline(dismissal);
   };
+  const replacedThread = replacedInline(
+    navigator?.snapshot().entry.target,
+    (visits) => visitBeneath(navigator, visits),
+  );
   // The sheet stays mounted while its address moves from the link's message
   // to the root it read, so the thread isn't read or drawn again.
   const resolvedInline = useRef<{ root: string; key: string }>(undefined);
@@ -4101,6 +4107,10 @@ function ChannelWorkspace({
             (layerTarget.channelId ?? currentId) === inlineChannelId
           }
           seen={seen}
+          back={
+            replacedThread &&
+            (() => returnToVisit(navigator, replacedThread.id))
+          }
           close={() => closeInline(inlineThread)}
           moveToTab={() => moveInlineToTab(inlineThread)}
           handover={inlineHandover}

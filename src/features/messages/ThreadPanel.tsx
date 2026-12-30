@@ -355,6 +355,8 @@ type ThreadPlace = {
   anchor?: { id: string; top: number; ancestors: readonly string[] };
 };
 const THREAD_PLACE = "thread";
+// A visit can hold an inline thread beside a routed one: each keeps its place.
+const INLINE_PLACE = "inline-thread";
 /** What a reader has on screen, for the one that takes its place. */
 type ThreadReading = Readonly<{
   /** The move navigates to the thread's new address. */
@@ -983,7 +985,7 @@ function ThreadMessages({
   autoFocus,
   active,
   shown: composerShown,
-  revealSelected,
+  revealSelected: revealsSelected,
   revealReply,
   revealFocus,
   revealRequest,
@@ -1194,11 +1196,20 @@ function ThreadMessages({
   const [lostPlace, setLostPlace] = useState<object>();
   // A thread moved here reads on where it was instead.
   const continuing = lostPlace === reading ? undefined : reading;
+  // An inline thread is not routed: it returns as it mounts, and keeps its
+  // place itself while layers over it come and go with visits of their own.
+  const [mounted, setMounted] = useState(() =>
+    navigation ? undefined : { visit: presented, messageId },
+  );
+  if (mounted && mounted.messageId !== messageId) setMounted(undefined);
+  const returned = navigation ?? mounted?.visit;
+  const placeKey = navigation ? THREAD_PLACE : INLINE_PLACE;
   const returning =
     !continuing &&
-    !!navigation?.traversal &&
-    lostPlace !== navigation.signal &&
-    navigation.position(THREAD_PLACE) !== undefined;
+    !!returned?.traversal &&
+    lostPlace !== returned.signal &&
+    returned.position(placeKey) !== undefined;
+  const revealSelected = revealsSelected && !returning;
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     reading?.expandedActivity ?? new Set(),
   );
@@ -1675,14 +1686,14 @@ function ThreadMessages({
   >(undefined);
   useLayoutEffect(() => {
     const restored = restoredRow.current;
-    if (!restored || restored.signal !== navigation?.signal) return;
+    if (!restored || restored.signal !== returned?.signal) return;
     const group = foldedGroupOf(restored.id);
     const grouped = !!group || kept.has(restored.id);
     if (grouped === restored.grouped) return;
     restored.grouped = grouped;
     if (group)
       setExpandedActivity((current) => new Set([...current, ...group]));
-  }, [navigation?.signal, foldedGroupOf, kept]);
+  }, [returned?.signal, foldedGroupOf, kept]);
   const topLevelGutterRuns = useMemo(
     () =>
       titlePresentation === "gutter"
@@ -2479,28 +2490,34 @@ function ThreadMessages({
         : undefined;
   });
   const withdrawn = useRef<() => void>(undefined);
+  const visit = navigation ?? presented;
   // biome-ignore lint/correctness/useExhaustiveDependencies: hiding or showing the reader again records its place too.
   useLayoutEffect(() => {
-    if (!navigation) return withdrawn.current;
+    if (!visit) return withdrawn.current;
     withdrawn.current = undefined;
     return () => {
-      const presented = returning
-        ? restoredVisit.current === navigation.signal
-        : (rootTarget && controller.positioned) ||
-          revealed.current === navigation.signal;
-      if (!presented) return;
+      const shown = returning
+        ? restoredVisit.current === returned?.signal
+        : navigation
+          ? (rootTarget && controller.positioned) ||
+            revealed.current === navigation.signal
+          : !revealSelected ||
+            (!!inlineReveal && revealed.current === inlineReveal);
+      if (!shown) return;
       const record = () => {
         if (!controller.positioned) return;
-        navigation.savePosition(THREAD_PLACE, currentPlace());
+        visit.savePosition(placeKey, currentPlace());
       };
       record();
       withdrawn.current = record;
     };
   }, [
-    navigation,
+    visit,
     active,
     returning,
     rootTarget,
+    revealSelected,
+    inlineReveal,
     revealed,
     controller,
     currentPlace,
@@ -2720,10 +2737,10 @@ function ThreadMessages({
   }, [snapshot, controller]);
   // The place to put the reader back at, once per visit. The last visit
   // records its place as this one commits, so layout reads it again.
-  const restoreVisit = returning ? navigation?.signal : continuing;
+  const restoreVisit = returning ? returned?.signal : continuing;
   const placeToRestore = () =>
     continuing?.place ??
-    (navigation?.position(THREAD_PLACE) as ThreadPlace | undefined);
+    (returned?.position(placeKey) as ThreadPlace | undefined);
   const restoring =
     restoreVisit && restoredVisit.current !== restoreVisit
       ? placeToRestore()?.anchor
@@ -2862,7 +2879,7 @@ function ThreadMessages({
         }
         restoredVisit.current = restoreVisit;
         restoredRow.current = {
-          signal: navigation?.signal,
+          signal: returned?.signal,
           id: restoredId,
           grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
         };
@@ -2948,6 +2965,7 @@ function ThreadMessages({
     routePending,
     rootTarget,
     offeringLink,
+    returned,
     returning,
     continuing,
     revealed,

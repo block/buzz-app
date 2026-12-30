@@ -2,7 +2,14 @@ import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { markAllRead } from "./reading.mjs";
-import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
+import {
+  anchor,
+  clickRow,
+  expectAnchor,
+  open,
+  settle,
+  wheel,
+} from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
 // visit. Only real history events, layout around a composer and the composer's
@@ -472,6 +479,83 @@ test.describe("Inline", () => {
     await expect(
       sheet(page).getByRole("button", { name: "Send message" }),
     ).toBeInViewport({ ratio: 1 });
+  });
+
+  test("a thread a link replaced returns at its place, by the arrow and by Back after closing", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [other, long] = roots(app);
+    const say = (text, root) =>
+      app.append("primary", "alpha", text, true, false, root.id);
+    const answer = say("The answer", other);
+    for (let index = 0; index < 12; index++)
+      say(`Before ${index}\n\n${filler}`, long);
+    const linked = say(
+      `See <buzz://message?channel=alpha&id=${answer.id}&thread=${other.id}>`,
+      long,
+    );
+    for (let index = 0; index < 12; index++)
+      say(`After ${index}\n\n${filler}`, long);
+
+    await clickRow(page, viewThread(page, long));
+    const panel = sheet(page);
+    const back = panel.getByRole("button", {
+      name: "Back to previous thread",
+      exact: true,
+    });
+    const scroller = panel.locator("[data-message-scroller]");
+    const row = panel.locator(`[data-message-id="${linked.id}"]`);
+    const place = async () => {
+      const [port, box] = [
+        await scroller.boundingBox(),
+        await row.boundingBox(),
+      ];
+      return box ? box.y - port.y : Infinity;
+    };
+    const follow = async () => {
+      await row.getByRole("link").click();
+      await expect(
+        panel.getByText("The answer", { exact: true }),
+      ).toBeVisible();
+      await expect(back).toBeVisible();
+    };
+    const returned = async (held) => {
+      await expect(row).toBeInViewport();
+      await expect
+        .poll(async () => Math.abs((await place()) - held))
+        .toBeLessThan(4);
+      await expect(reply(panel)).toHaveText("half written");
+      await expect(back).toHaveCount(0);
+    };
+    await expect(reply(panel)).toBeFocused();
+    await expect(back).toHaveCount(0);
+    await reply(panel).pressSequentially("half written");
+    await settle(page, scroller);
+    for (let step = 0; step < 40 && !(await row.count()); step++)
+      await wheel(page, -400, scroller);
+    await row.scrollIntoViewIfNeeded();
+    await settle(page, scroller);
+    const held = await place();
+
+    await follow();
+    await panel
+      .getByRole("button", { name: /^View .+ profile$/ })
+      .first()
+      .click();
+    const profile = page.getByRole("dialog", { name: "Profile", exact: true });
+    await expect(profile).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(profile).toHaveCount(0);
+    await back.click();
+    await returned(held);
+
+    await follow();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await page.goBack();
+    await returned(held);
   });
 
   test("details in the channel expand in place under its composer", async ({

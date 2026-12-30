@@ -89,6 +89,8 @@ mod media_context_menu;
 mod microphone;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
+#[cfg(any(target_os = "macos", test))]
+mod page_watch;
 #[cfg(target_os = "macos")]
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
@@ -1397,6 +1399,8 @@ pub fn run() {
             reshow::install(app.handle());
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
+            #[cfg(target_os = "macos")]
+            page_watch::install(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {

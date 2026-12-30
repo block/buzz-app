@@ -209,6 +209,9 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **A window that stops responding (Mac).** If Buzz's window stops answering
+  for five minutes, Buzz restarts it on its own, so there is no need to quit.
+  It waits while a dialog is open or Web Inspector is turned on.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,

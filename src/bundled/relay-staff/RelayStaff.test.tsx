@@ -4629,7 +4629,8 @@ it("approval people show names when profiles exist and short keys when they don'
   // A digest is not a person: it stays verbatim, with no preview.
   // Both deletion kinds show it; neither looks it up as a profile.
   expect(document.body.textContent?.split(digest)).toHaveLength(3);
-  expect(ensured.flat()).toContain(owner);
+  // Profiles are requested from an effect, after the row renders.
+  await waitFor(() => expect(ensured.flat()).toContain(owner));
   expect(ensured.flat()).not.toContain(digest);
   expect(
     screen.queryByRole("button", {

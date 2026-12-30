@@ -1,5 +1,6 @@
 import { test, expect } from "./fixture.mjs";
 import { animationsSettled } from "./animations.mjs";
+import { clickRow, open } from "./timeline.mjs";
 import {
   closeSettings,
   openSettings,
@@ -928,6 +929,53 @@ test("search result keys follow a saved rebind alongside the arrows and update t
   await input.press("ArrowLeft");
   await input.press("h");
   await expect(input).toHaveValue("alpha");
+});
+
+test.describe("named threads", () => {
+  test.use({
+    readState: true,
+    threadUnread: true,
+    historyCounts: { alpha: 20 },
+  });
+  // The thread already on screen, its tab pane since closed, is a repeat of
+  // its own visit: choosing it in search must still show it.
+  test("a Threads result reopens the tab pane its thread was closed in", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.histories
+      .get("primary/alpha")
+      .find((row) => row.content.startsWith("Thread root"));
+    await clickRow(
+      page,
+      page
+        .locator(
+          `[data-channel-timeline="alpha"] [data-message-id="${root.id}"]`,
+        )
+        .getByRole("button", { name: /^View thread:/ }),
+    );
+    const tab = page.locator('[role="tab"][data-tab-value^="thread:"]');
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename tab" }).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Zebra plan");
+    await page.keyboard.press("Enter");
+    await expect(tab).toContainText("Zebra plan");
+    const thread = page.getByRole("region", {
+      name: "Thread messages",
+      exact: true,
+    });
+    await button(page, "Toggle tab pane").click();
+    await expect(thread).toBeHidden();
+    await button(page, "Search Buzz").click();
+    await page.getByRole("combobox", { name: "Search Buzz" }).fill("zebra");
+    await page
+      .getByRole("group", { name: "Threads" })
+      .getByRole("option", { name: /Zebra plan/ })
+      .click();
+    await expect(thread).toBeVisible();
+  });
 });
 
 test("a message hit stays in full view as the lines above it settle", async ({

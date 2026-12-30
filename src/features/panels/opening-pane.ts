@@ -1,5 +1,8 @@
 import { createContext } from "react";
-import type { Navigation } from "../navigation/controller";
+import type {
+  Navigation,
+  NavigationOpenOptions,
+} from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
 
 /** Where an opening began: the pane of the tab or panel its link was chosen
@@ -95,6 +98,7 @@ export function openFromTab(
   navigator: Navigation,
   target: OpenTarget,
   pane: "main" | "side" | undefined,
+  options?: NavigationOpenOptions,
 ) {
   const shown = navigator.snapshot().entry;
   // The thread read inline, chosen in the side pane, is handed to its tab as
@@ -114,7 +118,7 @@ export function openFromTab(
     return;
   }
   const opening = pane === "side" ? besideInline(shown.target, target) : target;
-  void navigator.open(opening);
+  void navigator.open(opening, options);
   // The attempt is the opening's unless something held it, as a prompt to
   // keep unsaved work does; that visit then opens as any other.
   const { entry, id } = navigator.snapshot().attempt;

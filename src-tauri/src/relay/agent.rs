@@ -2653,6 +2653,53 @@ mod tests {
             .unwrap()
             .is_empty());
 
+        // Command-level boundary enforcement: 64 events / 2 MiB accepted, +1 rejected.
+        use tauri::Manager as _;
+        let app = tauri::test::mock_builder()
+            .manage(identity.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<IdentityHost>();
+        let community = "https://relay.example.org".to_owned();
+        let at_count: Vec<AgentEvent> = (0..MAX_OBSERVER_BATCH).map(|i| make_frame(i, 3)).collect();
+        let accepted = relay_agent_observer_batch(state.clone(), community.clone(), at_count)
+            .await
+            .unwrap();
+        assert_eq!(accepted.len(), MAX_OBSERVER_BATCH);
+        assert!(accepted.iter().all(Option::is_some));
+
+        let over_count: Vec<AgentEvent> =
+            (0..=MAX_OBSERVER_BATCH).map(|i| make_frame(i, 4)).collect();
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), over_count)
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
+        let mut at_bytes = make_frame(0, 5);
+        let base_bytes =
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)) - at_bytes.content.len();
+        at_bytes.content = "a".repeat(MAX_OBSERVER_BATCH_BYTES - base_bytes);
+        assert_eq!(
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)),
+            MAX_OBSERVER_BATCH_BYTES
+        );
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), vec![at_bytes.clone()])
+                .await
+                .unwrap(),
+            vec![None]
+        );
+        let mut over_bytes = at_bytes;
+        over_bytes.content.push('a');
+        assert_eq!(
+            relay_agent_observer_batch(state, community, vec![over_bytes])
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
         // Sign-out rejects batch decoding without leaking plaintext.
         identity.close();
         assert!(

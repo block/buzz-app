@@ -1912,29 +1912,200 @@ describe("batched startup attach", () => {
     }
   });
 
-  it("uses targeted ensure only for agents absent from the shared lookup and binds together", async () => {
-    const list = Array.from({ length: 4 }, (_, i) => makeAgent(i));
-    const found = new Map<string, ConfigChannel>(
-      list
-        .slice(0, 3)
-        .map((a, i) => [
-          a.pubkey,
-          { id: channelId(i), archived: false, members: ["o", a.pubkey] },
-        ]),
-    );
-    const f = batchFixture({ agentsLookup: async () => found });
-    await f.configs.attach(list);
-    expect(f.agentsLookup).toHaveBeenCalledOnce();
-    expect(f.ensure).toHaveBeenCalledOnce();
-    expect(f.ensure).toHaveBeenCalledWith(
-      "agent-config",
-      list[3]?.pubkey,
-      "Agent 3 config",
-      expect.any(AbortSignal),
-    );
-    expect(f.addMember).not.toHaveBeenCalled();
-    expect(f.bind).toHaveBeenCalledOnce();
-    expect(f.bind.mock.calls[0]?.[0]).toHaveLength(4);
+  it("verifies an agent absent from the shared lookup with a targeted relay read before creating and syncs all agents together", async () => {
+    const owner = keypair();
+    const relay = keypair();
+    const agentKeys = Array.from({ length: 4 }, () => keypair());
+    const agentList: ConfigAgent[] = agentKeys.map((kp, index) => ({
+      pubkey: kp.pubkey,
+      name: `Agent ${index}`,
+      type: "example/echo",
+      config: { instructions: `local ${index}` },
+    }));
+    const records: RelayEvent[] = [];
+    const artifacts: VerifiedEvent[] = [];
+    const addAgentChannel = async (index: number) => {
+      const id = channelId(index);
+      const pk = agentKeys[index]?.pubkey ?? "";
+      records.push(
+        signed(relay, {
+          kind: 39000,
+          content: "",
+          created_at: 100 + index,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["t", "agent-config"],
+            ["t", pk],
+            ["P", owner.pubkey],
+            ["private"],
+            ["created_at", String(100 + index)],
+          ],
+        }),
+        signed(relay, {
+          kind: 39002,
+          content: "",
+          created_at: 100 + index,
+          tags: [
+            ["d", id],
+            ["t", "system"],
+            ["p", owner.pubkey, "", "owner"],
+            ["p", pk, "", "member"],
+          ],
+        }),
+      );
+      const dInstructions = await artifactD("buzz.agent.instructions", id);
+      const dSettings = await artifactD("buzz.agent.settings", id);
+      artifacts.push(
+        signed(
+          owner,
+          artifactTemplate({
+            channel: id,
+            type: "buzz.agent.instructions",
+            d: dInstructions,
+            op: "create",
+            title: "Agent instructions",
+            content: JSON.stringify({ version: 1, text: `synced ${index}` }),
+          }),
+        ) as VerifiedEvent,
+        signed(
+          owner,
+          artifactTemplate({
+            channel: id,
+            type: "buzz.agent.settings",
+            d: dSettings,
+            op: "create",
+            title: "Agent settings",
+            content: JSON.stringify({
+              version: 1,
+              agentType: "example/echo",
+              settings: {},
+            }),
+          }),
+        ) as VerifiedEvent,
+      );
+    };
+    // Only agents 0..2 exist when the shared lookup runs; agent 3's channel
+    // appears before its targeted verification read (concurrent creator race).
+    for (let i = 0; i < 3; i++) await addAgentChannel(i);
+
+    const metadataLabelsQueried: string[][] = [];
+    let syncOpens = 0;
+    let syncedChannels: readonly string[] = [];
+    let agent3Added = false;
+    const owned = createRelaySession({
+      viewer: owner.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: "https://one.example",
+      channelIdentity: true,
+      artifactSync: true,
+      media: () => undefined,
+      async query(filters) {
+        const metaFilter = filters.find(
+          (f) =>
+            f.consistency === "strong" &&
+            f.kinds?.includes(39000) &&
+            f["#P"] &&
+            f["#t"],
+        );
+        if (metaFilter?.["#t"]) {
+          metadataLabelsQueried.push([...metaFilter["#t"]]);
+          if (metaFilter["#t"].includes("agent-config") && !agent3Added) {
+            const matched = records.filter((event) =>
+              filters.some((filter) => matchesFilter(filter, event)),
+            );
+            agent3Added = true;
+            await addAgentChannel(3);
+            return matched;
+          }
+        }
+        return records.filter((event) =>
+          filters.some((filter) => matchesFilter(filter, event)),
+        );
+      },
+      subscribe(callbacks) {
+        callbacks.state({ status: "connected", routes: [] });
+        return {
+          update() {},
+          retry() {},
+          dispose() {},
+          syncArtifacts(filter, sink) {
+            syncOpens++;
+            syncedChannels = filter["#h"] ?? [];
+            queueMicrotask(() => {
+              for (const event of artifacts)
+                if (filter["#h"]?.includes(tag(event, "h") ?? ""))
+                  sink.event(event);
+              sink.eose();
+            });
+            return () => {};
+          },
+        };
+      },
+    });
+    const createChannel = vi.fn(async () => "unexpected-duplicate");
+    try {
+      const { session } = owned;
+      const read = session.snapshotRead;
+      if (!read) throw new Error("snapshotRead unavailable");
+      const store = new AgentConfigStore(memoryStorage());
+      const feed = sessionFeed(session, read, relay.pubkey);
+      const sync = createConfigSync(store, feed, owner.pubkey, "c");
+      const channels = createConfigChannels(
+        {
+          ...session,
+          channelCreation: {
+            ...session.channelCreation,
+            create: createChannel,
+          },
+        },
+        owner.pubkey,
+        feed,
+      );
+      const configs = agentConfigs({
+        channels: { ...channels, teams: async () => [] },
+        sync,
+        writer: createConfigWriter({
+          owner: owner.pubkey,
+          read,
+          store,
+          maxEventBytes: 512 * 1024,
+          signal: new AbortController().signal,
+          online: () => true,
+          writer: {
+            sign: async (t) => signed(owner, t),
+            publish: async () => {},
+          },
+        }),
+        read,
+        store,
+        teams: new SyncedTeams(memoryStorage()),
+        online: () => true,
+        owner: owner.pubkey,
+        community: "c",
+        signal: new AbortController().signal,
+        changed: () => {},
+      });
+      await configs.attach(agentList);
+      expect(metadataLabelsQueried).toEqual([
+        ["agent-config"],
+        [agentKeys[3]?.pubkey ?? ""],
+      ]);
+      expect(createChannel).not.toHaveBeenCalled();
+      expect(syncOpens).toBe(1);
+      expect(syncedChannels).toHaveLength(4);
+      for (const [index, item] of agentList.entries()) {
+        const side = configs.binding(item.pubkey)?.instructions;
+        expect(side?.mode).toBe("synced");
+        expect(side && store.instructions(side.subject)).toEqual({
+          ok: true,
+          text: `synced ${index}`,
+        });
+      }
+      configs.dispose();
+    } finally {
+      owned.dispose();
+    }
   });
 
   it("caps fallback single-agent lookups at concurrency 4 when the shared lookup overflows", async () => {

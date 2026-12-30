@@ -430,6 +430,12 @@ it("subscribes an integration, edits its filter, unsubscribes and subscribes aga
   expect(
     screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Filter" }).value,
   ).toBe(rule);
+  click("Back to filters");
+  fireEvent.click(screen.getByRole("checkbox", { name: "All events" }));
+  click("Advanced");
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Filter" }).value,
+  ).toBe("true");
   click("Cancel");
   await unsubscribe();
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());

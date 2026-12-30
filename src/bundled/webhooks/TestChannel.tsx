@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
-import type { ChannelMessage } from "../../features/relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+} from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import {
   CheckCircleIcon,
@@ -70,16 +73,13 @@ function testKey(
   return testPrefix(relay, session.viewer) + JSON.stringify([id, agent]);
 }
 
-export function hasPendingTests(relay: string, viewer: string) {
+export function savedTests(relay: string, viewer: string) {
   const prefix = testPrefix(relay, viewer);
   try {
-    for (let index = 0; index < localStorage.length; index++) {
-      if (localStorage.key(index)?.startsWith(prefix)) return true;
-    }
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix));
   } catch {
-    // No access to saved tests on this device.
+    return []; // No access to saved tests on this device.
   }
-  return false;
 }
 
 function readTest(key: string): SavedTest | undefined {
@@ -101,6 +101,44 @@ function readTest(key: string): SavedTest | undefined {
   } catch {
     // Invalid or inaccessible storage cannot identify a test channel.
   }
+}
+
+// A channel can be listed before its details arrive. Resolves once they're
+// current, or with nothing once the channel is gone.
+function currentChannel(
+  { channels }: RelaySession,
+  id: string,
+  signal: AbortSignal,
+) {
+  return new Promise<ChannelSummary | undefined>((resolve, reject) => {
+    function check() {
+      if (signal.aborted) {
+        stop();
+        reject(signal.reason);
+        return;
+      }
+      const list = channels.list();
+      if (list.status !== "ready") return;
+      const room = list.channels.find((item) => item.id === id);
+      if (
+        room?.cached ||
+        room?.metadataCached ||
+        room?.metadataPending ||
+        // Only a complete roster read proves the channel is gone.
+        (!room && (list.coverage === "partial" || !list.rosterAsOf))
+      )
+        return;
+      stop();
+      resolve(room);
+    }
+    const unsubscribe = channels.subscribeList(check, { traffic: false });
+    function stop() {
+      unsubscribe();
+      signal.removeEventListener("abort", check);
+    }
+    signal.addEventListener("abort", check);
+    check();
+  });
 }
 
 function createTest(session: RelaySession, agent: string, key: string) {
@@ -161,58 +199,43 @@ function createTest(session: RelaySession, agent: string, key: string) {
     check();
   }
 
-  function resume(saved: SavedTest, onVerified: () => void) {
-    if (state.channel || state.busy || session.lifetimeSignal.aborted) return;
+  async function resume(saved: SavedTest, onVerified: () => void) {
+    const { lifetimeSignal } = session;
+    if (state.channel || state.busy || lifetimeSignal.aborted) return;
     update({ ...saved, phase: "recovering", busy: true });
-    const { channels, lifetimeSignal } = session;
-    function check() {
-      const list = channels.list();
-      if (list.status !== "ready") return;
-      const room = list.channels.find((item) => item.id === saved.channel);
-      if (
-        room?.cached ||
-        room?.metadataCached ||
-        room?.metadataPending ||
-        // Only a complete roster read proves the channel is gone.
-        (!room && (list.coverage === "partial" || !list.rosterAsOf))
+    let room: ChannelSummary | undefined;
+    try {
+      room = await currentChannel(session, saved.channel, lifetimeSignal);
+    } catch {
+      return; // The session ended. The next one resumes the test.
+    }
+    if (!room || room.archived) {
+      state = FRESH;
+      checkpoint();
+      update({ error: "The last test channel expired or was deleted." });
+      return;
+    }
+    if (
+      room.name !== saved.name ||
+      room.visibility !== "private" ||
+      room.viewerRole !== "owner" ||
+      room.ttlSeconds !== DAY ||
+      !room.members?.includes(session.viewer ?? "") ||
+      room.members.some(
+        (member) => member !== session.viewer && member !== agent,
       )
-        return;
-      stop();
-      if (!room || room.archived) {
-        state = FRESH;
-        checkpoint();
-        update({ error: "The last test channel expired or was deleted." });
-        return;
-      }
-      if (
-        room.name !== saved.name ||
-        room.visibility !== "private" ||
-        room.viewerRole !== "owner" ||
-        room.ttlSeconds !== DAY ||
-        !room.members?.includes(session.viewer ?? "") ||
-        room.members.some(
-          (member) => member !== session.viewer && member !== agent,
-        )
-      ) {
-        update({
-          busy: false,
-          phase: "ended",
-          error:
-            "Couldn’t confirm the original private test channel. Check it manually before starting another test.",
-        });
-        return;
-      }
-      update({ phase: saved.phase, busy: false });
-      if (saved.phase === "watching") watch(saved.channel, onVerified);
-      else void run("cleanup");
+    ) {
+      update({
+        busy: false,
+        phase: "ended",
+        error:
+          "Couldn’t confirm the original private test channel. Check it manually before starting another test.",
+      });
+      return;
     }
-    const unsubscribe = channels.subscribeList(check, { traffic: false });
-    function stop() {
-      unsubscribe();
-      lifetimeSignal.removeEventListener("abort", stop);
-    }
-    lifetimeSignal.addEventListener("abort", stop, { once: true });
-    check();
+    update({ phase: saved.phase, busy: false });
+    if (saved.phase === "watching") watch(saved.channel, onVerified);
+    else void run("cleanup");
   }
 
   async function run(action: "subscribe" | "cleanup", onVerified?: () => void) {
@@ -263,16 +286,16 @@ function createTest(session: RelaySession, agent: string, key: string) {
         );
       }
       signal.throwIfAborted();
-      const room = session.channels
-        .list()
-        .channels.find((item) => item.id === id);
+      const room = await currentChannel(
+        session,
+        id,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      ).catch(() => undefined);
+      signal.throwIfAborted();
       if (
         room?.visibility !== "private" ||
         room.ttlSeconds !== DAY ||
-        room.archived ||
-        room.metadataPending ||
-        room.metadataCached ||
-        room.cached
+        room.archived
       )
         throw new Error(
           "Couldn’t confirm a private channel with a one-day lifetime. Check its settings before continuing.",
@@ -321,7 +344,8 @@ function testStore(session: RelaySession, agent: string, key: string) {
   return store;
 }
 
-// Restore every managed test, including ones outside the selected pane.
+// Restore every managed test, including ones outside the selected pane, and
+// forget those whose integration is gone. `entries` must be the complete list.
 export function resumeChannelTests(
   session: RelaySession,
   relay: string,
@@ -329,11 +353,17 @@ export function resumeChannelTests(
   verified: (id: string) => void,
 ) {
   if (!session.viewer || !canTestInPlace(session)) return;
+  const orphans = new Set(savedTests(relay, session.viewer));
   for (const { id, source_agent: agent } of entries) {
     const key = testKey(session, relay, id, agent);
+    orphans.delete(key);
     const saved = readTest(key);
-    if (saved) testStore(session, agent, key).resume(saved, () => verified(id));
+    if (saved)
+      void testStore(session, agent, key).resume(saved, () => verified(id));
   }
+  // A test this session opened may be newer than the list.
+  for (const key of orphans)
+    if (!tests.get(session)?.has(key)) localStorage.removeItem(key);
 }
 
 /** The integration's test, or nothing when Buzz can't run one for it. Pass no

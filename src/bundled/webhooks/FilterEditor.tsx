@@ -226,8 +226,9 @@ export function FilterEditor({
 }) {
   const { service, all, advanced, custom, build, repo, event, pager } = draft;
   const label = FILTER_SERVICES.find(([id]) => id === service)?.[1];
+  // Changing a filter replaces an expression written under Advanced.
   function update(change: Partial<Draft>) {
-    onChange({ ...draft, ...change });
+    onChange({ ...draft, custom: undefined, ...change });
   }
   const changeService = (service: string) => update({ service });
   // Keep fields and their values in place so the All events switch stays put.
@@ -242,7 +243,7 @@ export function FilterEditor({
             variant="ghost"
             size="sm"
             disabled={disabled}
-            onClick={() => update({ advanced: !advanced })}
+            onClick={() => update({ advanced: !advanced, custom })}
           >
             {advanced ? (
               <ArrowLeftIcon size={16} aria-hidden="true" />

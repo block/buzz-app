@@ -627,6 +627,10 @@ it("registers a custom provider with the message preset and offers to save its s
   });
   expect(body).not.toHaveProperty("secret");
   expect(screen.getByRole("button", { name: "Save secret" })).toBeTruthy();
+  // A sender that doesn't sign its requests needs no secret.
+  fireEvent.click(screen.getByRole("button", { name: "View integration" }));
+  await detailPane();
+  expect(localStorage.length).toBe(0);
 });
 
 it("sends a required secret with the first registration", async () => {
@@ -1974,6 +1978,7 @@ it("keeps the first verified post and automatically removes only its test subscr
   const id = "99e68ce3-06e0-418c-942a-7e7f238f16c0";
   const room = {
     id,
+    metadataPending: true,
     visibility: "public",
     ttlSeconds: 86400,
     name: "test",
@@ -1989,6 +1994,7 @@ it("keeps the first verified post and automatically removes only its test subscr
     .fn(async () => {})
     .mockRejectedValueOnce(new Error("Deletion unconfirmed"));
   const listeners = new Set<() => void>();
+  const listListeners = new Set<() => void>();
   const post = { channelId: id, authorId: AGENT, content: "Build completed" };
   let view: { status: string; rows: object[] } = {
     status: "ready",
@@ -2005,6 +2011,10 @@ it("keeps the first verified post and automatically removes only its test subscr
   let rooms = [room];
   Object.assign(session.channels, {
     list: () => ({ status: "ready", rosterAsOf: 1, channels: rooms }),
+    subscribeList: (notify: () => void) => {
+      listListeners.add(notify);
+      return () => listListeners.delete(notify);
+    },
     window: () => view,
     ensure: () => {},
     subscribeWindow: (_id: string, notify: () => void) => {
@@ -2043,6 +2053,12 @@ it("keeps the first verified post and automatically removes only its test subscr
     fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByRole("region", { name: "Channel Setup" });
   await click("Create test channel");
+  await screen.findByText("Subscribing to all events…");
+  expect(screen.queryByRole("alert")).toBeNull();
+  act(() => {
+    room.metadataPending = false;
+    for (const notify of listListeners) notify();
+  });
   await screen.findByRole("alert");
   expect(createChannel).toHaveBeenCalledWith(
     expect.objectContaining({ visibility: "private", ttlSeconds: 86400 }),
@@ -2134,6 +2150,14 @@ it("keeps the first verified post and automatically removes only its test subscr
   await screen.findByText(/Waiting for the first post/);
   expect(createChannel).toHaveBeenCalledTimes(3);
   stopExpired();
+
+  // A saved test is forgotten once its integration is gone.
+  cleanup();
+  expect(localStorage.length).toBe(1);
+  registrations.length = 0;
+  const stopDeleted = restart();
+  await waitFor(() => expect(localStorage.length).toBe(0));
+  stopDeleted();
 });
 
 it("deletes the registration without archiving a shared source", async () => {

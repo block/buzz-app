@@ -33,7 +33,7 @@ import {
   TestChannel,
   useChannelTest,
   resumeChannelTests,
-  hasPendingTests,
+  savedTests,
 } from "./TestChannel";
 import { ErrorText, message } from "./fields";
 import { MessageDataPreview } from "./MessageDataPreview";
@@ -534,7 +534,7 @@ export function recoverWebhookTests({
     const { session, viewer } = connection;
     checked = session;
     const origin = httpsOrigin(connection.origin);
-    if (!hasPendingTests(origin, viewer)) return;
+    if (!savedTests(origin, viewer).length) return;
     const gateway = host.webhookGateway;
     if (!gateway) return;
     const signal = session.lifetimeSignal;
@@ -669,6 +669,9 @@ function Setup({
             </div>
           )}
           <div className={styles.buttons}>
+            <Button variant="subtle" onClick={finish}>
+              View integration
+            </Button>
             <Button variant="subtle" onClick={() => requestDelete(registered)}>
               Delete integration
             </Button>

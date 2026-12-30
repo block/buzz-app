@@ -13,8 +13,8 @@ import {
   deliver,
   readHead,
 } from "../features/agents/agent-config-artifacts";
-import { isAbsolute } from "node:path";
-import { carried, edited } from "../features/agents/config-writes";
+import { win32 } from "node:path";
+import { carried, edited, headFields } from "../features/agents/config-writes";
 import type { RelaySession } from "../features/relay/session";
 import type { AgentType } from "../features/agents/types";
 
@@ -43,7 +43,7 @@ async function list(type: Listed | undefined, key: string) {
     // Routes are this host's own, and a path (llama.cpp's model file) is
     // machine-local: neither is a model the owner can pick elsewhere.
     const models = (await type.hostModels()).filter(
-      (model) => !model.id.startsWith("route:") && !isAbsolute(model.id),
+      (model) => !model.id.startsWith("route:") && !win32.isAbsolute(model.id),
     );
     // A lookup that quietly found nothing never replaces an earlier list.
     if (!models.length) {
@@ -79,7 +79,10 @@ export async function publishModels(
   const head = await readHead(read, channel, d, signal);
   if (head && artifactOp(head) === "delete") return;
   // Fields and tags a newer host wrote are kept, never dropped.
-  const merged = edited(head, JSON.parse(content));
+  const merged = edited(
+    head,
+    keepRowFields(headFields(head), JSON.parse(content)),
+  );
   if (head?.content === merged) return;
   if (!parseAgentModels(merged))
     return console.warn(
@@ -103,4 +106,35 @@ export async function publishModels(
     console.warn(
       `The agent's models were ${delivery.status}: ${delivery.message}`,
     );
+}
+
+const KNOWN_ROW = new Set(["id", "label", "provider", "efforts"]);
+type Row = Readonly<Record<string, unknown>>;
+const rowKey = (row: Row) => JSON.stringify([row.provider ?? null, row.id]);
+
+/** Each listed model with the fields a newer host added to the same
+ * `(provider, id)` row: known fields from the lookup first, so an unchanged
+ * list encodes the same. Another agent type's rows keep nothing. */
+function keepRowFields(
+  old: Readonly<Record<string, unknown>>,
+  next: { agentType: string; models: readonly Row[] },
+) {
+  if (old.agentType !== next.agentType || !Array.isArray(old.models))
+    return next;
+  const prior = new Map(
+    (old.models as unknown[])
+      .filter((row): row is Row => !!row && typeof row === "object")
+      .map((row) => [rowKey(row), row]),
+  );
+  return {
+    ...next,
+    models: next.models.map((row) => ({
+      ...row,
+      ...Object.fromEntries(
+        Object.entries(prior.get(rowKey(row)) ?? {}).filter(
+          ([name]) => !KNOWN_ROW.has(name),
+        ),
+      ),
+    })),
+  };
 }

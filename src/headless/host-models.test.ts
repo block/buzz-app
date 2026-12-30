@@ -147,6 +147,8 @@ it("test_paths_are_left_out_but_org_model_ids_kept", async () => {
       key: "goose",
       hostModels: async () => [
         { provider: "llama", id: "/models/qwen3.gguf", label: "Qwen" },
+        { provider: "llama", id: "C:\\models\\x.gguf", label: "X" },
+        { provider: "llama", id: "\\\\server\\share\\y.gguf", label: "Y" },
         { provider: "openrouter", id: "openai/gpt-5", label: "GPT-5" },
       ],
     },
@@ -217,4 +219,43 @@ it("test_a_merged_list_over_the_limit_is_not_written", async () => {
   expect(none.published).toEqual([]);
   expect(warn).toHaveBeenCalled();
   warn.mockRestore();
+});
+
+it("test_a_models_newer_field_survives_an_update_that_drops_its_efforts", async () => {
+  const signal = new AbortController().signal;
+  const old = await head(
+    "update",
+    JSON.stringify({
+      version: 1,
+      agentType: "codex",
+      models: [{ id: "a", label: "A", efforts: ["low"], future: 1 }],
+    }),
+  );
+  const listed = JSON.stringify({
+    version: 1,
+    agentType: "codex",
+    models: [{ id: "a", label: "A2" }],
+  });
+  const changed = writer();
+  await publishModels(
+    async () => [old] as never,
+    changed.writer,
+    CHANNEL,
+    async () => listed,
+    signal,
+  );
+  const content = changed.published[0]?.content ?? "";
+  expect(JSON.parse(content).models).toEqual([
+    { id: "a", label: "A2", future: 1 },
+  ]);
+
+  const same = writer();
+  await publishModels(
+    async () => [{ ...old, content }] as never,
+    same.writer,
+    CHANNEL,
+    async () => listed,
+    signal,
+  );
+  expect(same.published).toEqual([]);
 });

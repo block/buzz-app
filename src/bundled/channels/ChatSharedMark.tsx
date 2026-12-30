@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useAgentIdentities } from "../../features/agents/use-known";
+import { communityAccessLabel } from "../../features/channels/general-access";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
 import type { RelaySession } from "../../features/relay/session";
@@ -10,12 +11,14 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { RowEndMark } from "./RowEnd";
 
-/** View only and Public chats are readable by the whole community. A pending
+/** What the whole community can do in a View only or Public chat. A pending
  * classification is not evidence; a cached Public one still warns. */
-const visibleToCommunity = (channel: ChannelSummary | undefined) =>
+const communityReach = (channel: ChannelSummary | undefined) =>
   channel?.channelType === "solo" &&
   channel.visibility === "public" &&
-  !channel.metadataPending;
+  !channel.metadataPending
+    ? communityAccessLabel(channel.joinRole)
+    : undefined;
 
 /** The roster that can prove a chat is shared: a verified current one. */
 const sharedRoster = (channel: ChannelSummary | undefined) =>
@@ -23,12 +26,7 @@ const sharedRoster = (channel: ChannelSummary | undefined) =>
     ? channel.members
     : undefined;
 
-const sharingMarks = {
-  community: { Icon: GlobeIcon, label: "Anyone in the community can view" },
-  people: { Icon: UsersIcon, label: "Shared with people" },
-} as const;
-
-export type ChatSharing = (typeof sharingMarks)[keyof typeof sharingMarks];
+export type ChatSharing = { Icon: typeof GlobeIcon; label: string };
 
 /** Who is in a chat besides the viewer: people, only the viewer's own agents,
  * agents that may answer to someone else, or not known yet. Only a known
@@ -72,13 +70,13 @@ function useCompany(
 /** How far a chat reaches beyond its owner: the whole community outranks the
  * people added to it. */
 const sharingOf = (
-  community: boolean,
+  community: string | undefined,
   company: ReturnType<typeof useCompany>,
 ): ChatSharing | undefined =>
   community
-    ? sharingMarks.community
+    ? { Icon: GlobeIcon, label: community }
     : company === "people"
-      ? sharingMarks.people
+      ? { Icon: UsersIcon, label: "Shared with people" }
       : undefined;
 
 /** A chat's sharing for its sidebar row, which already holds its summary. */
@@ -87,7 +85,7 @@ export const useChatSharing = (
   channel: ChannelSummary | undefined,
 ) =>
   sharingOf(
-    visibleToCommunity(channel),
+    communityReach(channel),
     useCompany(session, channel?.id, sharedRoster(channel)),
   );
 
@@ -102,7 +100,7 @@ export function useHeaderChatSharing(session: RelaySession, channelId: string) {
     channelId,
     useHeaderChannel(channels, channelId, sharedRoster),
   );
-  const community = useHeaderChannel(channels, channelId, visibleToCommunity);
+  const community = useHeaderChannel(channels, channelId, communityReach);
   const ownPrivate = useHeaderChannel(
     channels,
     channelId,

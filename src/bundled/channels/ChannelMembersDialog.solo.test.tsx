@@ -1473,6 +1473,18 @@ it("says the community can see an open chat, even with people in it or from cach
     sharingView(t.session, { ...channel, cached: true, metadataCached: true }),
   );
   expect(row).toHaveAccessibleDescription(/community/i);
+  // Joining is claimed only once it is known.
+  for (const [joinRole, reach] of [
+    ["guest", /view/],
+    [undefined, /view/],
+    ["member", /participate/],
+  ] as const) {
+    view.rerender(sharingView(t.session, { ...channel, joinRole }));
+    expect(row).toHaveAccessibleDescription(reach);
+    expect(
+      screen.getByRole("button", { name: /^Share access/ }),
+    ).toHaveAccessibleName(reach);
+  }
 });
 
 it.each<[string, (stranger: string) => Partial<ChannelSummary>]>([

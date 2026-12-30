@@ -347,7 +347,11 @@ const writableChannel = (channel: ChannelSummary | undefined) =>
 
 type DraftSaveResult = "saved" | "changed" | "failed";
 type FlushDraft = () => DraftSaveResult | undefined;
-type DeclinedTags = { holders: number; targets: Map<string, Set<string>> };
+type DeclinedTags = {
+  holders: number;
+  targets: Map<string, Set<string>>;
+  chosen?: string | undefined;
+};
 const declinedTags = new WeakMap<object, Map<string, DeclinedTags>>();
 /** The seeded tags the viewer removed, shared by the composers of one draft
  * that are mounted together, so that none puts back what another took out. */
@@ -4139,9 +4143,12 @@ function Composer({
     replyParentId && (!sourceRootId || replyParentId !== threadRootId)
       ? replyParentId
       : undefined;
+  // A composer mounting beside one already aimed there has not chosen it again.
   useEffect(() => {
-    if (chosenTarget) seedDeclined.current.delete(chosenTarget);
-  }, [chosenTarget]);
+    if (chosenTarget && chosenTarget !== declinedShared.chosen)
+      seedDeclined.current.delete(chosenTarget);
+    declinedShared.chosen = chosenTarget;
+  }, [chosenTarget, declinedShared]);
   // The seed's message or the evidence classifying its agents may arrive
   // after mount (the window or thread page lands; mentioned profiles are
   // ensured on open; the library is idle until a chooser runs), and each send

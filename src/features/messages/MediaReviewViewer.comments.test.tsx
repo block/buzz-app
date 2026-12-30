@@ -1253,7 +1253,7 @@ it.each(["history", "workspace"] as const)(
   },
 );
 
-it.each(["tagged", "removed"] as const)(
+it.each(["tagged", "removed", "removed from an empty draft"] as const)(
   "answers the draft's chosen reply as the thread box would (%s)",
   async (tag) => {
     const agent = keypair();
@@ -1283,16 +1283,23 @@ it.each(["tagged", "removed"] as const)(
     );
     const threadBox = screen.getByRole("textbox", { name: "Reply to thread" });
     await waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
-    await user.type(threadBox, "once more");
-    if (tag === "removed")
+    const empty = tag === "removed from an empty draft";
+    if (!empty) await user.type(threadBox, "once more");
+    if (tag !== "tagged")
       await user.click(
         screen.getAllByRole("button", {
           name: /^Remove (mention|agent) Comment agent/,
         })[0] as HTMLElement,
       );
-    await user.click(
-      screen.getByRole("link", { name: "Open image attachment" }),
-    );
+    const open = () =>
+      user.click(screen.getByRole("link", { name: "Open image attachment" }));
+    await open();
+    if (empty) {
+      // A second showing of the viewer must not forget the refusal.
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await open();
+    }
     const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
     const box = within(dialog).getByRole("textbox", {
       name: "Reply to thread",

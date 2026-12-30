@@ -1627,6 +1627,7 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
     [
       { id: "alpha", name: "alpha", channelType: "stream" },
       { id: "beta", name: "beta", channelType: "stream" },
+      { id: "gamma", name: "gamma", channelType: "stream", cached: true },
     ],
     { attentionChannelId: "alpha", onNativeAction: nativeAction },
   );
@@ -1673,6 +1674,20 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
           label="Release checklist"
           subtitle="2 replies"
         />
+        <Row
+          conversation={{
+            channelId: "gamma",
+            actions: [
+              {
+                id: "snooze",
+                label: "Snooze gamma",
+                icon: <span aria-hidden="true">z</span>,
+                onSelect: () => {},
+              },
+            ],
+          }}
+          trailing="1h"
+        />
       </>
     ),
     key: "fixture/follow-ups",
@@ -1710,9 +1725,15 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
   );
   expect(alphaRow).not.toBeNull();
   expect(alphaRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
-  // A plugin's own actions swap with the trailing text, as its guide promises;
-  // the native menu alone moves it over.
-  expect(alphaRow?.closest("[data-row-end-actions]")).toHaveAttribute(
+  // A plugin's own action swaps with the trailing text, as its guide promises,
+  // even while it is the row's only button; the native menu alone moves it over.
+  const cachedRow = document.querySelector(
+    'button[data-sidebar-row-id="gamma"]',
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Actions for gamma/ }),
+  ).toBeNull();
+  expect(cachedRow?.closest("[data-row-end-actions]")).toHaveAttribute(
     "data-row-end-actions",
     "swap",
   );

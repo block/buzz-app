@@ -224,6 +224,8 @@ export function useSearchHighlight({
   return {
     /** The highlighted row's key, or "" for none. */
     active,
+    /** Nothing is highlighted only because the `initial` row may still come. */
+    awaiting: awaited,
     /** The keyboard, pointer or a choice moved the highlight for this text. */
     moved: selection.query === query && !selection.untouched,
     select,

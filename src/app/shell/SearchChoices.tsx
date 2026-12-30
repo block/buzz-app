@@ -590,9 +590,11 @@ export function SearchChoices({
   }, [moved, query, lead]);
   // A highlight is kept only while its row is in view: one scrolled away
   // would reopen with Enter choosing a row nobody can see.
+  // One still to arrive is kept too, for closing again before it does.
+  const { awaiting } = highlight;
   useEffect(() => {
-    if (place) place.key = selected;
-  }, [place, selected]);
+    if (place && !awaiting) place.key = selected;
+  }, [place, selected, awaiting]);
   useEffect(() => {
     if (!place) return;
     place.scope = needle ? peekScope : undefined;

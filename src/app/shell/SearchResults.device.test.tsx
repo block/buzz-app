@@ -432,14 +432,21 @@ it("reopens on Most recent with as many messages, and opens only the row left hi
     fireEvent.pointerMove(last, { clientX: 2, clientY: 2 });
     cleanup();
 
-    const view = render(
-      <SearchResults
-        {...props}
-        query="rollback"
-        openConversation={openConversation}
-        views={views}
-      />,
-    );
+    const reopen = () =>
+      render(
+        <SearchResults
+          {...props}
+          query="rollback"
+          openConversation={openConversation}
+          views={views}
+        />,
+      );
+    // Closed again before its row came back, it is still the one to find.
+    reopen();
+    await settle();
+    wire.next();
+    cleanup();
+    const view = reopen();
     // Its row has not come back yet, so Enter opens nothing in its place.
     press("Enter");
     await settle();

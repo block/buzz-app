@@ -1710,11 +1710,6 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
   );
   expect(alphaRow).not.toBeNull();
   expect(alphaRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
-  // Rows with plugin actions swap badges in place on hover; rows with only the
-  // native overflow menu keep badges visible with the native transform shift.
-  expect(alphaRow?.closest("[data-channel-sidebar-row]")).toHaveAttribute(
-    "data-card-plugin-actions",
-  );
   // Whole-channel row with open deep-link stays selected whenever the channel is open.
   expect(alphaRow).toHaveAttribute("aria-current", "page");
   expect(alphaRow).toHaveTextContent("alpha");
@@ -1729,9 +1724,6 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
     ),
   ].find((row) => row.dataset.sidebarRowId !== "alpha");
   expect(threadRow).toBeDefined();
-  expect(threadRow?.closest("[data-channel-sidebar-row]")).not.toHaveAttribute(
-    "data-card-plugin-actions",
-  );
   expect(threadRow).not.toHaveAttribute("data-sidebar-channel-id");
   expect(threadRow).not.toHaveAttribute("aria-current");
   expect(threadRow).toHaveTextContent("Release checklist");

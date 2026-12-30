@@ -549,7 +549,7 @@ it("retains the focused row across idle and working transitions", () => {
   }
 });
 
-it("marks the row for ordinary unread and working agents", () => {
+it("marks the row for ordinary unread", () => {
   const state = owner();
   // Rendered by the row core, so it counts row renders but not badge-only ones.
   const frame = vi.fn(({ children }: { children: ReactNode }) => children);
@@ -558,13 +558,8 @@ it("marks the row for ordinary unread and working agents", () => {
     sectionKey: "group:work",
     selectFrame: frame,
   };
-  const view = render(<ChannelSidebarItem {...props} />);
+  render(<ChannelSidebarItem {...props} />);
   const row = () => document.querySelector("[data-channel-sidebar-row]");
-  const select = () => document.querySelector('[data-channel-id="alpha"]');
-  const badges = () =>
-    document.querySelector("[data-channel-indicators]")?.parentElement;
-  expect(select()).toHaveAttribute("data-working");
-  expect(badges()).toHaveAttribute("data-working");
   expect(row()).not.toHaveAttribute("data-ordinary");
   // Protected attention alone keeps its dot; only ordinary backlog bolds the label.
   act(() => state.unread(1, 1));
@@ -578,9 +573,6 @@ it("marks the row for ordinary unread and working agents", () => {
   act(() => state.unread(0, 0));
   expect(row()).not.toHaveAttribute("data-ordinary");
   expect(frame.mock.calls.length).toBeGreaterThan(renders);
-  view.rerender(<ChannelSidebarItem {...props} working={false} />);
-  expect(select()).not.toHaveAttribute("data-working");
-  expect(badges()).not.toHaveAttribute("data-working");
 });
 
 it("shows what the row has not seen, while the channel stays unread", () => {

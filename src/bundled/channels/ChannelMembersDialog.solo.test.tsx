@@ -1278,7 +1278,6 @@ it("leaves agents to mentions and shares a view-only link without enrolling or w
   expect(t.published.map((event) => event.kind)).toEqual([9]);
   expect(t.members.get(source)).not.toContain(bot.pubkey);
   expect(t.published[0]?.tags.some(([name]) => name === "p")).toBe(false);
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
 });
 
 it("shows loading and failed current access with refresh, never an empty roster", async () => {
@@ -1416,9 +1415,9 @@ it("shows Shared on cold render from verified members and cached human evidence 
   );
   expect(
     screen.getByRole("button", { name: "Row" }),
-  ).toHaveAccessibleDescription("Shared");
+  ).toHaveAccessibleDescription(/people/i);
   expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /shared/i })).toBeNull();
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",
   );

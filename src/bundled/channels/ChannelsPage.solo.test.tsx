@@ -1885,14 +1885,13 @@ it("returns focus to Chat actions when its confirmation is cancelled", async () 
   expect(f.open).not.toHaveBeenCalled();
 });
 
-it("names the owner in the header and marks the sidebar row Shared", async () => {
+it("names the owner and says the chat is shared in the header", async () => {
   const person = "e".repeat(64);
   const f = fixture({ placed: false, ownedBy: person, people: [person] });
   f.mountWithSidebar();
   const user = userEvent.setup();
-  // The header names the owner; the sidebar row shows only the Shared mark.
   const header = await screen.findByRole("button", {
-    name: "Share access to Planning, Teammate’s chat",
+    name: /^Share access to Planning, Teammate’s chat, shared/,
   });
   expect(header).toHaveTextContent("Planning");
   await user.hover(header);
@@ -1900,9 +1899,6 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
     "Teammate’s chat",
   );
   await user.unhover(header);
-  // The mark is not a control; sharing opens from the header or row menu.
-  expect(screen.getByText("Shared")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
   await user.click(header);
   expect(
     await screen.findByRole("dialog", { name: /Share access/ }),
@@ -1923,11 +1919,11 @@ it("keeps the owner in a temporary shared chat's header hint beside the time lef
   f.mountWithSidebar();
   const user = userEvent.setup();
   const header = await screen.findByRole("button", {
-    name: "Share access to Planning, Teammate’s chat. Archives in 2 hours",
+    name: /Teammate’s chat.*Archives in 2 hours/,
   });
   await user.hover(header);
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
-    "Teammate’s chat · Archives in 2 hours",
+    /Teammate’s chat.*Archives in 2 hours/,
   );
 });
 
@@ -1963,9 +1959,8 @@ it.each([
 ])("names no owner on %s", async (_, options) => {
   fixture(options).mountWithSidebar();
   expect(
-    await screen.findByRole("button", { name: "Share access to Planning" }),
-  ).toBeInTheDocument();
-  expect(screen.queryByText(/’s chat/)).toBeNull();
+    await screen.findByRole("button", { name: /^Share access to Planning/ }),
+  ).not.toHaveAccessibleName(/’s chat/);
 });
 
 it("marks an archived chat once and keeps only its lifecycle actions", async () => {

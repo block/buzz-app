@@ -6766,7 +6766,7 @@ it("renders the Shared indicator on a shared Solo card row alongside card row ac
   expect(cardRow?.querySelector("[data-solo-shared]")).not.toBeNull();
   expect(
     cardRow?.querySelector<HTMLButtonElement>("button[data-sidebar-row-id]"),
-  ).toHaveAccessibleDescription("Shared");
+  ).toHaveAccessibleDescription(/shared/i);
 });
 
 it("resolves card row menu sectionKey via channelSectionKey when a DM is hidden from its native section", async () => {

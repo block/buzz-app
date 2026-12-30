@@ -374,7 +374,7 @@ async function setup(
     </ToastProvider>,
   );
   const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: "Access" });
+  const trigger = screen.getByRole("button", { name: /^Access\b/ });
   await user.click(trigger);
   if (
     options.pendingMemberNames &&
@@ -502,7 +502,7 @@ it.each(["Saving access…", "Searching…"])(
         />
       </ToastProvider>,
     );
-    await h.user.click(screen.getByRole("button", { name: "Access" }));
+    await h.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     await screen.findByText(/Some names could not load/);
     await vi.waitFor(() =>
       expect(memberData()).toHaveAttribute("data-refreshing", "false"),
@@ -635,7 +635,7 @@ it("keeps the same focused search input when a cached roster is confirmed", asyn
       </ToastProvider>,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: /^Access\b/ }));
     const input = screen.getByRole("searchbox");
     await user.type(input, "Mor");
     expect(input).toHaveFocus();
@@ -1829,7 +1829,7 @@ it("Escape closes the dialog and restores focus to its header button", async () 
   await vi.waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  expect(screen.getByRole("button", { name: "Access" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: /^Access\b/ })).toHaveFocus();
 });
 it("failed directory searches recover through the shared refresh, not a false empty result", async () => {
   const t = await setup();
@@ -2124,7 +2124,7 @@ it("keeps known members quiet while rechecking membership without enabling unver
     }),
   );
   try {
-    await t.user.click(screen.getByRole("button", { name: "Access" }));
+    await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     await vi.waitFor(() => expect(rosterReads()).toBe(before + 1));
     expect(authorityReads()).toBe(beforeAuthority + 1);
     expect(screen.getByText("Carl (you)")).toBeVisible();
@@ -2174,7 +2174,7 @@ it("opens the exact member profile and supplies the stable header return target"
   );
   expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(
     profileTarget(t.viewer.pubkey),
-    screen.getByRole("button", { name: "Access" }),
+    screen.getByRole("button", { name: /^Access\b/ }),
   );
   await vi.waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -2203,7 +2203,7 @@ it("keeps Members open when the profile dispatcher declines the target", async (
   await vi.waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  expect(screen.getByRole("button", { name: "Access" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: /^Access\b/ })).toHaveFocus();
   expect(t.publish).not.toHaveBeenCalled();
 });
 
@@ -2292,7 +2292,7 @@ it("opens a non-member profile from the row without inviting them", async () => 
   await t.user.click(row);
   expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(
     profileTarget(t.person.pubkey),
-    screen.getByRole("button", { name: "Access" }),
+    screen.getByRole("button", { name: /^Access\b/ }),
   );
   await vi.waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -2317,7 +2317,7 @@ it("invites only through the separate Add button and leaves profile navigation a
     );
     expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(
       profileTarget(t.person.pubkey),
-      screen.getByRole("button", { name: "Access" }),
+      screen.getByRole("button", { name: /^Access\b/ }),
     );
   } finally {
     await act(async () => t.release());
@@ -2447,7 +2447,7 @@ it.each([
     }
     expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(
       profileTarget(t.viewer.pubkey),
-      screen.getByRole("button", { name: "Access" }),
+      screen.getByRole("button", { name: /^Access\b/ }),
     );
     await vi.waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -3175,7 +3175,7 @@ it("controlled presentation restores the dialog without retaining its search or 
     </ToastProvider>
   );
   const view = render(button(false));
-  await t.user.click(screen.getByRole("button", { name: "Access" }));
+  await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
   expect(onOpenChange).toHaveBeenLastCalledWith(true);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   view.rerender(button(true));
@@ -3661,7 +3661,7 @@ it.each([false, true])(
           />
         </ToastProvider>,
       );
-      await t.user.click(screen.getByRole("button", { name: "Access" }));
+      await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
       await screen.findByText(/The member list could not load/);
       await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
       const control = screen.getByRole("combobox", { name: "General access" });
@@ -3745,7 +3745,7 @@ it.each(["public", "private"] as const)(
         />
       </ToastProvider>,
     );
-    await h.user.click(screen.getByRole("button", { name: "Access" }));
+    await h.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     expect(
       await screen.findByRole("region", { name: "General access" }),
     ).toBeVisible();
@@ -3775,7 +3775,7 @@ it.each(["public", "private"] as const)(
     );
     role = "guest";
     await h.user.click(screen.getByRole("button", { name: "Close" }));
-    await h.user.click(screen.getByRole("button", { name: "Access" }));
+    await h.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     expect(
       await within(
         screen.getByRole("region", { name: "Member list" }),
@@ -3880,7 +3880,7 @@ it.each([
         />
       </ToastProvider>,
     );
-    await user.click(screen.getByRole("button", { name: "Access" }));
+    await user.click(screen.getByRole("button", { name: /^Access\b/ }));
     expect(await screen.findByText(participation)).toBeVisible();
     expect(
       screen.queryByText("You have read-only access to this channel."),
@@ -4290,7 +4290,7 @@ it("keeps the visible member page and focus stable while names arrive", async ()
     expect(focused).toHaveFocus();
     expect(within(list).getAllByText(/^Member /).length).toBeGreaterThan(0);
     await t.user.click(screen.getByRole("button", { name: "Close" }));
-    await t.user.click(screen.getByRole("button", { name: "Access" }));
+    await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     await screen.findByRole("tab", { name: /^Agents ·/ });
   } finally {
     await act(async () => release());

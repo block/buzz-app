@@ -5,7 +5,6 @@ import {
 } from "../agents/history-presentation";
 import { explicitProfileIds, profileKey } from "../relay/profile-links";
 import { npubEncode } from "nostr-tools/nip19";
-import type { PanelOpening, Panels } from "../panels/service";
 
 export { explicitProfileIds, profileKey };
 
@@ -134,6 +133,14 @@ export function claimProfileTranscript(target: string): number | undefined {
   if (transcriptRequests.delete(target)) changed();
   return opening;
 }
+/** Hands the transcript `from`'s opening asked for to `to`, shown instead. */
+export function moveProfileTranscript(from: string, to: string) {
+  const base = profileHistoryBase(from);
+  const request = transcriptRequests.get(base);
+  if (!request) return;
+  transcriptRequests.delete(base);
+  transcriptRequests.set(to, request);
+}
 /** One conversation's transcript of an agent this app runs, as an app-local
  * destination: never a public identity or an authority claim. */
 export type TranscriptAddress = Readonly<{
@@ -141,28 +148,19 @@ export type TranscriptAddress = Readonly<{
   /** Absent for the one session a community-scoped agent keeps. */
   channelId?: string | undefined;
   rootId?: string | undefined;
-  /** Only the thread's own session, never its channel's in its place. */
-  exact?: boolean | undefined;
-  /** A session no conversation leads to, such as a timer's, by its row. */
+  /** A session started outside any conversation, such as a timer's. */
   key?: string | undefined;
 }>;
-export function transcriptTarget({
-  agent,
-  channelId,
-  rootId,
-  exact,
-  key,
-}: TranscriptAddress): string {
+export function transcriptTarget(address: TranscriptAddress): string {
+  const { agent, channelId, rootId, key } = address;
   const query = new URLSearchParams({
-    agent: agent.toLowerCase(),
+    agent,
     ...(channelId && { channel: channelId }),
-    ...(channelId && rootId && { root: rootId }),
-    ...(channelId && rootId && exact && { exact: "1" }),
+    ...(rootId && { root: rootId }),
     ...(key && { key }),
   });
   return `buzz:transcript?${query}`;
 }
-const hexId = /^[a-f0-9]{64}$/;
 export function transcriptAddress(
   target: string,
 ): TranscriptAddress | undefined {
@@ -172,44 +170,13 @@ export function transcriptAddress(
     agent: query.get("agent") ?? "",
     channelId: query.get("channel") ?? undefined,
     rootId: query.get("root") ?? undefined,
-    exact: query.has("exact"),
     key: query.get("key") ?? undefined,
   };
-  return hexId.test(address.agent) &&
-    (!address.rootId || hexId.test(address.rootId)) &&
+  return /^[a-f0-9]{64}$/.test(address.agent) &&
     transcriptTarget(address) === target
     ? address
     : undefined;
 }
-/** The transcript `target` names, however exactly it was asked for, so both
- * ways of asking share a tab. Other targets are their own. */
-export function transcriptBase(target: string): string {
-  const address = transcriptAddress(target);
-  return address ? transcriptTarget({ ...address, exact: false }) : target;
-}
-/** `opening` as the tab a host with tabs shows for it. A profile opened for a
- * transcript is that transcript's own tab, which takes over what the opening
- * asked for, so no profile is left behind it. */
-export function transcriptOpening<T extends PanelOpening | undefined>(
-  panels: Pick<Panels, "resolve">,
-  opening: T,
-): T | PanelOpening {
-  const { askedTranscript } = (opening?.panel.component ??
-    {}) as TranscriptOpener;
-  const target = opening && askedTranscript?.(opening);
-  const panel = target && panels.resolve(target);
-  if (!panel) return opening;
-  const from = profileHistoryBase(opening.target);
-  const request = transcriptRequests.get(from);
-  transcriptRequests.delete(from);
-  if (request) transcriptRequests.set(target, request);
-  return { ...opening, panel, target };
-}
-/** A profile panel's component names the transcript an opening asks for,
- * when that can have its own tab. */
-export type TranscriptOpener = {
-  askedTranscript?(opening: PanelOpening): string | undefined;
-};
 /** A config version inspector within the existing owned-agent profile. */
 export function profileHistoryRoute(target: string) {
   const [base, fragment, extra] = target.split("#");

@@ -315,62 +315,6 @@ vi.mock("../../features/messages/MediaReviewViewer", () => ({
   MediaReviewViewer: () => <div>Open media viewer</div>,
 }));
 
-/** Channel tabs over `available` panels, with `pane` drawn when given. */
-function mountTabs(
-  available: readonly RegisteredPanel[],
-  pane?: "side" | "main",
-) {
-  const channels = [{ id: "alpha", name: "Alpha" }];
-  const panels = {
-    snapshot: () => available,
-    subscribe: () => () => {},
-  } as unknown as Panels;
-  const session = {
-    viewer: "viewer",
-    channels: { list: () => ({ channels }), window: () => ({ rows: [] }) },
-  } as unknown as RelaySession;
-  const relay = {
-    snapshot: () => ({ status: "ready", session }),
-  } as unknown as RelayData;
-  const tabs = {} as {
-    state: ReturnType<typeof useChannelTabState>;
-    workspace: ReturnType<typeof useConversationTabs>;
-  };
-  function Harness() {
-    const state = useChannelTabState(session, "alpha");
-    const workspace = useConversationTabs({
-      profiles: new Map(),
-      state,
-      relay,
-      session,
-      panels,
-      current: channels[0],
-      channels,
-      scope: "scope:viewer",
-      conversationIcon: () => null,
-      leadingIds: [],
-      continuingVisit: true,
-      mainPane: true,
-      isLive: () => true,
-      openLink: () => false,
-    });
-    Object.assign(tabs, { state, workspace });
-    const main = pane === "main";
-    return (
-      pane && (
-        <PanelWorkspace
-          main={main}
-          value={main ? workspace.selectedMain : workspace.selectedTab}
-          select={() => {}}
-          items={main ? workspace.mainItems : workspace.items}
-        />
-      )
-    );
-  }
-  render(<Harness />);
-  return tabs;
-}
-
 it.each(["side", "main"] as const)(
   "only allows visible %s panels to open media, including captured callbacks",
   (pane) => {
@@ -384,10 +328,54 @@ it.each(["side", "main"] as const)(
         return <p>Panel contents</p>;
       },
     } as RegisteredPanel;
-    const tabs = mountTabs([panel], pane);
+    const channels = [{ id: "alpha", name: "Alpha" }];
+    const available = [panel];
+    const panels = {
+      snapshot: () => available,
+      subscribe: () => () => {},
+    } as unknown as Panels;
+    const session = {
+      viewer: "viewer",
+      channels: { list: () => ({ channels }), window: () => ({ rows: [] }) },
+    } as unknown as RelaySession;
+    const relay = {
+      snapshot: () => ({ status: "ready", session }),
+    } as unknown as RelayData;
+    let state!: ReturnType<typeof useChannelTabState>;
+    let workspace!: ReturnType<typeof useConversationTabs>;
+    function Harness() {
+      state = useChannelTabState(session, "alpha");
+      workspace = useConversationTabs({
+        profiles: new Map(),
+        state,
+        relay,
+        session,
+        panels,
+        current: channels[0],
+        channels,
+        scope: "scope:viewer",
+        conversationIcon: () => null,
+        leadingIds: [],
+        continuingVisit: true,
+        mainPane: true,
+        isLive: () => true,
+        openLink: () => false,
+      });
+      return (
+        <PanelWorkspace
+          main={pane === "main"}
+          value={
+            pane === "main" ? workspace.selectedMain : workspace.selectedTab
+          }
+          select={() => {}}
+          items={pane === "main" ? workspace.mainItems : workspace.items}
+        />
+      );
+    }
+    render(<Harness />);
     act(() => {
-      tabs.workspace.open({ panel, channelId: "alpha", target: "alpha" }, true);
-      if (pane === "main") tabs.state.moveEntry("media:alpha", "main");
+      workspace.open({ panel, channelId: "alpha", target: "alpha" }, true);
+      if (pane === "main") state.moveEntry("media:alpha", "main");
     });
     const open = context?.openMedia;
     expect(open).toBeDefined();
@@ -399,7 +387,7 @@ it.each(["side", "main"] as const)(
       expect(open?.("message", attachment)).toBe(true);
     });
     expect(screen.getByText("Open media viewer")).toBeInTheDocument();
-    act(() => tabs.state.setPaneOpen(false));
+    act(() => state.setPaneOpen(false));
     expect(screen.getByText("Panel contents")).toBeInTheDocument();
     act(() => {
       expect(open?.("message", attachment)).toBe(pane === "main");
@@ -407,7 +395,7 @@ it.each(["side", "main"] as const)(
     if (pane === "side")
       expect(screen.queryByText("Open media viewer")).toBeNull();
     else expect(screen.getByText("Open media viewer")).toBeInTheDocument();
-    act(() => tabs.state.setPaneOpen(true));
+    act(() => state.setPaneOpen(true));
     act(() => {
       expect(context?.openMedia?.("message", attachment)).toBe(true);
     });
@@ -490,35 +478,4 @@ it("keeps layer panel callbacks live across host renders with fresh opening obje
   captured?.close();
   expect(navigate).toHaveBeenCalledTimes(2);
   expect(close).toHaveBeenCalledTimes(1);
-});
-
-it("retires details without choosing a kept tab or showing a hidden pane", () => {
-  const panel = {
-    key: "app",
-    title: "App",
-    keepOpen: true,
-    component: ({ target }: PanelProps) => <p>{target}</p>,
-  } as unknown as RegisteredPanel;
-  const passing = { ...panel, key: "passing", keepOpen: false };
-  const tabs = mountTabs([panel, passing]);
-  const open = (panel: RegisteredPanel, target: string) =>
-    act(() => tabs.workspace.open({ panel, channelId: "alpha", target }));
-  open(panel, "first");
-  open(panel, "second");
-  act(() => tabs.workspace.open(undefined));
-  expect(tabs.state.getSelection()).toMatchObject({
-    sideShown: "app:second",
-    paneShown: true,
-  });
-  act(() => tabs.state.setPaneOpen(false));
-  act(() => tabs.workspace.open(undefined));
-  expect(tabs.state.getSelection().paneShown).toBe(false);
-  // A detail that goes leaves the pane to the tabs that stay.
-  open(passing, "third");
-  act(() => tabs.workspace.open(undefined));
-  expect(tabs.state.entries.map(({ target }) => target)).toEqual([
-    "first",
-    "second",
-  ]);
-  expect(tabs.state.getSelection().paneShown).toBe(true);
 });

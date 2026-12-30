@@ -1,4 +1,3 @@
-import { transcriptOpening } from "../../features/profiles/target";
 import {
   useCallback,
   useEffectEvent,
@@ -849,14 +848,11 @@ export function PageTabs({
         threadPlacementPreference() === "main"
       )
         return false;
-      const entry = transcriptOpening(
+      const entry = panelOpening(
         host.panels,
-        panelOpening(
-          host.panels,
-          primaryChannel.id,
-          target,
-          primaryTarget?.threadId,
-        ),
+        primaryChannel.id,
+        target,
+        primaryTarget?.threadId,
       );
       if (!entry) return false;
       if (
@@ -1000,7 +996,11 @@ export function PageTabs({
                     focusOnMount={false}
                     adoptSelection={closes}
                     value={secondary.selectedMain}
-                    select={secondary.selectMainTab}
+                    select={(tab) =>
+                      tabState.selectMain(
+                        tab === "conversation" ? undefined : tab,
+                      )
+                    }
                     actions={
                       hasTabs &&
                       !showingPanel && (

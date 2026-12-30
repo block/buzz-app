@@ -12,7 +12,6 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import {
   openProfileTranscript,
-  transcriptOpening,
   profileActivityViewTarget,
 } from "../../features/profiles/target";
 import type { Agents } from "../../features/agents/service";
@@ -2462,9 +2461,6 @@ function ChannelWorkspace({
           : routedThread;
       const behind = !!placed && supersededThread.current === navigation;
       const fromSide = placed && behind ? { ...placed, behind } : placed;
-      // Read before the visit brings back its own selection: a tab the side
-      // pane shows stays there.
-      const beside = !!detail && tabState.showsBeside(detail.target);
       tabState.enterVisit(
         `${navigation.entryId}:${detail ? "detail" : routedThread ? "thread" : "channel"}`,
         detail && !detailReply ? undefined : fromSide,
@@ -2533,7 +2529,7 @@ function ChannelWorkspace({
                 item.target === entry.target &&
                 panelTabId(item) === panelTabId(entry),
             );
-          open(entry, alreadyOpen, detailSource || beside ? "side" : undefined);
+          open(entry, alreadyOpen, detailSource ? "side" : undefined);
           if (detailSource && !detailReply) tabState.selectMain(undefined);
           // The panel's tab is open again; the layer's view stays in front.
           if (over) tabState.selectThread(over.channelId, over.rootId);
@@ -2571,17 +2567,16 @@ function ChannelWorkspace({
     if (activityAgent && activityAgent.channelId === currentId) {
       const { transcript } = activityAgent;
       const target = profileActivityViewTarget(activityAgent.agent);
-      const panel = target && panels.resolve(target);
-      if (target && panel) {
+      if (target && panels.resolve(target)) {
         panelTrigger.current = activityAgent.trigger;
         const show = (next: string) => {
           open(
-            transcriptOpening(panels, {
-              channelId: activityAgent.channelId,
-              ...(transcript?.rootId && { rootId: transcript.rootId }),
-              panel,
-              target: next,
-            }),
+            panelOpening(
+              panels,
+              activityAgent.channelId,
+              next,
+              transcript?.rootId,
+            ),
             true,
           );
           return true;
@@ -2615,7 +2610,6 @@ function ChannelWorkspace({
     tabState.getSelected,
     tabState.getMainSelected,
     tabState.getSelection,
-    tabState.showsBeside,
     handoff?.activityAgent,
     currentId,
     panels,
@@ -2852,9 +2846,8 @@ function ChannelWorkspace({
   const closeInline = (rootId: string) => {
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
-    const { target } = navigator?.snapshot().entry ?? {};
     const dismissal = inlineDismissal(
-      target,
+      navigator?.snapshot().entry.target,
       rootId,
       !!routedThread,
       (visits) =>
@@ -2862,9 +2855,6 @@ function ChannelWorkspace({
           navigator,
           inlineLinkNavigation ? [inlineLinkNavigation.entryId] : visits,
         )?.target,
-      target?.kind === "conversation" &&
-        !!target.detail &&
-        tabState.showsBeside(target.detail.target),
     );
     if (dismissal) dismissInline(dismissal);
   };
@@ -3033,17 +3023,7 @@ function ChannelWorkspace({
           layer.threadId,
         );
         if (!next) return false;
-        // The layer is over a thread, whose tab may be in either pane.
-        const host = layer.rootId
-          ? threadTab(tabState.tabs, layer.channelId, layer.rootId)
-          : undefined;
-        if (!openInView(next, layer))
-          open(
-            leaving(next),
-            true,
-            undefined,
-            host ? tabPane(host) : undefined,
-          );
+        if (!openInView(next, layer)) open(leaving(next), true);
         return true;
       },
       close: () => dismissLayer(),
@@ -3379,9 +3359,7 @@ function ChannelWorkspace({
       }
       const { routedThread, channelId: shownId } = linkContext.current;
       const channelId = viewChannel ?? shownId;
-      const next =
-        channelId &&
-        transcriptOpening(panels, panelOpening(panels, channelId, url, rootId));
+      const next = channelId && panelOpening(panels, channelId, url, rootId);
       if (
         next &&
         view &&
@@ -4399,7 +4377,11 @@ function ChannelWorkspace({
                       focusOnMount={false}
                       adoptSelection={preservedVisit}
                       value={secondary.selectedMain}
-                      select={secondary.selectMainTab}
+                      select={(id) =>
+                        tabState.selectMain(
+                          id === "conversation" ? undefined : id,
+                        )
+                      }
                       actions={
                         <>
                           {drawer.launchers}

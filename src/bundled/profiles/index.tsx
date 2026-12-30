@@ -1,5 +1,5 @@
 import type { PluginModule } from "../../plugins/api";
-import type { PanelOpening, PanelProps } from "../../features/panels/service";
+import type { PanelProps } from "../../features/panels/service";
 import {
   profilePanelKey,
   profileActivityViewKey,
@@ -33,15 +33,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
           linkRenderers={ctx.conversation.links}
         />
       ),
-      {
-        supportsPersonInfoContent: true,
-        askedTranscript: (opening: PanelOpening) =>
-          askedTranscript(ctx.agents, ctx.relay, opening),
-      },
+      { supportsPersonInfoContent: true },
     ),
+    redirect: (opening) => askedTranscript(ctx.agents, ctx.relay, opening),
   });
-  // A tab beside its conversation, which stays until closed and can move
-  // between panes, so it is never a dialog over the view.
   ctx.panels.register({
     id: "transcript",
     title: "Transcript",

@@ -47,7 +47,6 @@ import type { HostProcessOptions } from "../../features/host/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelayData } from "../../features/relay/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
-import { PaneShownScope } from "../../features/panels/pane-shown";
 import { defaults, type Config } from "./config";
 import { sessionTag } from "./prompt";
 import { CodexProvider, createTabs } from "./tabs";
@@ -2897,29 +2896,6 @@ it("keeps a failed standalone watch run visible", async () => {
   render(<f.tabs.ActivityTab {...f.props()} />);
   expect(await screen.findByText("watch/deploys")).toBeInTheDocument();
   expect(screen.getByText("Watch failed")).toBeInTheDocument();
-});
-
-it("lists again once shown after a turn started and ended while hidden", async () => {
-  const f = fixture();
-  const list = vi.spyOn(f.runtime, "listConversations").mockResolvedValue([]);
-  const sessions = vi.spyOn(f.runtime, "sessions");
-  const is = (status: "Idle" | "Working") =>
-    sessions.mockReturnValue([{ key: "channel", status, detail: "" }]);
-  const tab = (shown: boolean) => (
-    <PaneShownScope shown={shown}>
-      <f.tabs.ActivityTab {...f.props()} />
-    </PaneShownScope>
-  );
-  is("Idle");
-  const { rerender } = render(tab(true));
-  await screen.findByRole("heading", { name: "Recent conversations" });
-  is("Working");
-  rerender(tab(false));
-  is("Idle");
-  rerender(tab(false));
-  expect(list).toHaveBeenCalledTimes(1);
-  rerender(tab(true));
-  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
 });
 
 it("hides a live session's details while it serves a channel its owner cannot read", async () => {

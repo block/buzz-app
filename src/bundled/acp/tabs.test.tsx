@@ -9,6 +9,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { TranscriptTab } from "../../features/agents/transcript-tab";
+import type { TranscriptAddress } from "../../features/profiles/target";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -995,6 +997,7 @@ describe("History focus", () => {
     rows = [row("c1"), row("c2")],
     props: Partial<AgentViewProps<Config>> = {},
     replays: TabsRuntime["replays"] = () => undefined,
+    address?: TranscriptAddress,
   ) {
     const runtime = fakeRuntime({
       conversations: () => rows,
@@ -1013,6 +1016,13 @@ describe("History focus", () => {
         save={async () => {}}
         {...props}
       />,
+      address && {
+        wrapper: ({ children }) => (
+          <TranscriptTab value={{ name: "P", address }}>
+            {children}
+          </TranscriptTab>
+        ),
+      },
     );
     return rows;
   }
@@ -1064,16 +1074,16 @@ describe("History focus", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it.each([
-    ["the channel's transcript for a thread without its own", {}, 1],
-    ["no other transcript for an exact thread", { invocation: true }, 0],
-  ] as const)("opens %s", (_, exact, reads) => {
+  it("shows only the transcript its own tab names", () => {
     const transcript = vi.fn(() => new Promise<never>(() => {}));
-    history(transcript, [row("c1")], {
-      conversation: { channelId: "c1", rootId: "r1", ...exact },
-      initialTranscript: { opening: 1, done: vi.fn() },
-    });
-    expect(transcript).toHaveBeenCalledTimes(reads);
+    const address = { agent: "p1", channelId: "c2" };
+    history(transcript, undefined, {}, undefined, address);
+    expect(transcript).toHaveBeenCalledExactlyOnceWith(
+      "p1",
+      "c2",
+      expect.anything(),
+    );
+    expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
   });
 });
 

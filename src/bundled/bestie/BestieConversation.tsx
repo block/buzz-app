@@ -67,7 +67,6 @@ import {
   profileHistoryBase,
   profilePanelKey,
   profileActivityViewKey,
-  transcriptBase,
 } from "../../features/profiles/target";
 import { ConversationPresentation } from "../../features/conversation/ConversationPresentation";
 import { Panel } from "../../shared/design-system/ui/Panel";
@@ -223,7 +222,7 @@ export function BestieConversation({
   const panelIdentity = (target: string) =>
     profilePanelKey(target) || profileActivityViewKey(target)
       ? profileHistoryBase(target)
-      : transcriptBase(target);
+      : target;
   const dismissContent = (
     tabs: readonly ConversationTab[],
     entries: readonly PanelOpening[],
@@ -305,8 +304,7 @@ export function BestieConversation({
       navigation?.target.kind !== "page" ||
       !ownsCurrentVisit() ||
       (detail?.detail === entry.target && detail.rootId === entry.rootId) ||
-      // An address here holds the inline thread or a tab, never both, and the
-      // transcript leaves the thread it was opened from in place.
+      // An address here holds the inline thread or a tab, never both.
       (inline && transcriptPanel(entry.panel))
     )
       return;
@@ -712,7 +710,9 @@ export function BestieConversation({
                     label="Bestie conversation tabs"
                     focusOnMount={false}
                     value={secondary.selectedMain}
-                    select={secondary.selectMainTab}
+                    select={(id) =>
+                      state.selectMain(id === "conversation" ? undefined : id)
+                    }
                     tabMenu={tabMenu}
                     drag={secondary.drag.main}
                     actions={

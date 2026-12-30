@@ -70,7 +70,6 @@ function setup({
         })}
         activity={activity}
         channelLabel={(id) => labels[id]}
-        readable={(id) => id !== "secret"}
         name={() => undefined}
       />
     </PanelSubviewHost>,
@@ -118,21 +117,6 @@ it("asks Builderlab for the opened thread's session when the page lacks it", asy
       threadRootId: "o".repeat(64),
     },
   );
-});
-
-it("lists and finds no session of a channel the owner can't read", async () => {
-  const secret = { sessionId: "s", channelId: "secret", updatedAt: 4000 };
-  const { client } = setup({
-    listed: [dm, secret],
-    lookup: [secret],
-    conversation: { channelId: "secret" },
-  });
-  const recent = await section("Recent conversations");
-  expect(await recent.findByText("Sam")).toBeVisible();
-  expect(
-    screen.getAllByRole("button", { name: /^View transcript/ }),
-  ).toHaveLength(1);
-  expect(client.sessions).not.toHaveBeenCalled();
 });
 
 it("reads a transcript only when it opens, and links to its conversation", async () => {

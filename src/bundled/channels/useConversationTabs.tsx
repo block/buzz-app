@@ -63,7 +63,6 @@ import { createPortal, flushSync } from "react-dom";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
-import { transcriptOpening } from "../../features/profiles/target";
 import { opensOverView, placeOpening, transcriptPanel } from "./placement";
 import { threadInChannel } from "./inline-address";
 import { focusDock } from "./useCoveredByDock";
@@ -486,11 +485,7 @@ export function useConversationTabs({
           ? (from ?? threadPane ?? "main")
           : undefined);
       if (selected && placed) tabState.moveEntry(panelTabId(selected), placed);
-      if (selected) selectOpening(selected, placed);
-      // Retiring details chooses nothing: tabs that stay keep the selection,
-      // and a hidden pane stays hidden.
-      else if (opening.current && !updated.includes(opening.current))
-        opening.current = undefined;
+      selectOpening(selected, placed);
     },
     [
       selectOpening,
@@ -769,15 +764,6 @@ export function useConversationTabs({
       panelHistory.current.onVisitPanel?.(opening.current);
     tabState.select(id);
   };
-  /** The main strip's choice. A transcript's tab takes its visit, so its
-   * address restores it. Another panel's visit would close the inline thread
-   * its tab leaves in place. */
-  const selectMainTab = (id: string) => {
-    const entry = panelTabs.find((entry) => tabId(entry) === id);
-    if (entry && transcriptPanel(entry.panel))
-      panelHistory.current.onVisitPanel?.(entry);
-    tabState.selectMain(id === CONVERSATION_TAB ? undefined : id);
-  };
   /** The tab a pane shows once `id`, its active one, closes: the last one
    * viewed there, or its neighbour when none was. */
   const tabAfterClosing = (id: string, order: readonly string[]) => {
@@ -969,14 +955,11 @@ export function useConversationTabs({
       return openLink(url);
     // Panels see an HTTPS `/open/` link as its `buzz://` form, so one that
     // claims web pages can't take over a link Buzz shows as its own.
-    const next = transcriptOpening(
+    const next = panelOpening(
       panels,
-      panelOpening(
-        panels,
-        channelId,
-        canonicalBuzzLink(url, communityOrigin) ?? url,
-        origin?.rootId,
-      ),
+      channelId,
+      canonicalBuzzLink(url, communityOrigin) ?? url,
+      origin?.rootId,
     );
     if (
       next &&
@@ -1237,12 +1220,6 @@ export function useConversationTabs({
   function panelItem(entry: Opening) {
     const main = inMain(entry);
     const id = tabId(entry);
-    const moveToSide =
-      main && transcriptPanel(entry.panel) && movableEntry(entry)
-        ? () => {
-            if (currentVisit()) placeEntry(id, "side");
-          }
-        : undefined;
     if (
       main
         ? tabState.mainSelected === id
@@ -1268,19 +1245,22 @@ export function useConversationTabs({
             placeEntry(tabId(entry), main ? "side" : "main");
         },
       }),
-      ...(moveToSide && {
-        actions: [{ label: "Move to side panel", run: moveToSide }],
-        toolbar: (
-          <IconButton
-            hint="familiar"
-            size="toolbar"
-            aria-label="Move to side panel"
-            title="Move to side panel"
-            icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
-            onClick={moveToSide}
-          />
-        ),
-      }),
+      ...(main &&
+        transcriptPanel(entry.panel) &&
+        movableEntry(entry) && {
+          toolbar: (
+            <IconButton
+              hint="familiar"
+              size="toolbar"
+              aria-label="Move to side panel"
+              title="Move to side panel"
+              icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
+              onClick={() => {
+                if (currentVisit()) placeEntry(id, "side");
+              }}
+            />
+          ),
+        }),
       content:
         !entry.panel.deferUntilShown || visitTab.shown.has(id) ? (
           <PanelMediaCard
@@ -1439,7 +1419,6 @@ export function useConversationTabs({
     panelTabs,
     selectOpening,
     selectPanelTab,
-    selectMainTab,
     afterClose,
     closePane,
     /** The pane's close button: closes its tabs, or hides a pane without any. */

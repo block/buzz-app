@@ -1,13 +1,6 @@
 // The session of the conversation an agent's profile was opened from, set
 // apart above the agent's other conversations. Types list their own sessions.
-import {
-  type ReactNode,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { useClockFormat } from "../../shared/clock-preference";
 import styles from "./ActivityLayout.module.css";
@@ -17,7 +10,6 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
 import { type ChannelLabel, channelIcon } from "../channels/channel-icon";
 import type { AgentConversation } from "./service";
-import { TranscriptTab } from "./transcript-tab";
 
 type Saved = Readonly<
   Partial<ChannelLabel> & {
@@ -131,9 +123,7 @@ export function useOpenedSession<T extends Saved>(
  * `request.done` reports that it was offered. A new `request.opening` asks
  * again, even for the conversation already shown. Closing that tab calls
  * `close`, since it was all that was asked for, unless the host is only
- * clearing the profile's own detail tabs. In a transcript's own tab the
- * conversation's transcript is all there is: it shows whenever its session is
- * known, and closing it is the tab's. */
+ * clearing the profile's own detail tabs. */
 export function useOpenTranscript<T>(
   conversation: AgentConversation | undefined,
   title: (row: T) => string,
@@ -195,9 +185,7 @@ export function useOpenTranscript<T>(
         document.removeEventListener(type, cancel, true);
     };
   }, [pending]);
-  const own = !!useContext(TranscriptTab);
-  const host = usePanelTabHost();
-  const tabs = own ? undefined : host;
+  const tabs = usePanelTabHost();
   // A transcript already open in its tab is brought forward when asked again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening, after its lookup.
   useEffect(() => {
@@ -213,18 +201,13 @@ export function useOpenTranscript<T>(
       tabs.activate(tabs.owner, title(shown.row));
   }, [shown]);
   return {
-    open: own
-      ? request?.initial
-      : shown?.place === place
-        ? shown.row
-        : undefined,
+    open: shown?.place === place ? shown.row : undefined,
     show(row: T) {
       setWaiting(undefined);
       setShown({ place, row });
     },
     back(options?: { keepOwner?: boolean }) {
-      if (own) close?.();
-      else if (tabs && close && shown?.initial && !options?.keepOwner) close();
+      if (tabs && close && shown?.initial && !options?.keepOwner) close();
       else setShown(undefined);
     },
   };

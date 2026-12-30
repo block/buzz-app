@@ -12,9 +12,6 @@ import {
   profileKey,
   profilePanelKey,
   profileTarget,
-  transcriptAddress,
-  transcriptBase,
-  transcriptTarget,
 } from "./target";
 it("round-trips only exact public identity locators", () => {
   const key = "ab".repeat(32);
@@ -177,27 +174,4 @@ it("restores version addresses only for a recognized underlying profile", () => 
       `https://example.com#version=instructions/${"b".repeat(64)}`,
     ),
   ).toBeUndefined();
-});
-
-it("names each conversation's transcript apart, however exactly it was asked for", () => {
-  const agent = "ab".repeat(32);
-  const thread = { agent, channelId: "alpha", rootId: "cd".repeat(32) };
-  const target = transcriptTarget(thread);
-  expect(transcriptAddress(target)).toMatchObject(thread);
-  const exact = transcriptTarget({ ...thread, exact: true });
-  expect(transcriptBase(exact)).toBe(target);
-  const channel = transcriptTarget({ agent, channelId: "alpha" });
-  expect(transcriptBase(channel)).not.toBe(target);
-  const timer = transcriptTarget({ agent, channelId: "alpha", key: "a 1&2" });
-  expect(transcriptAddress(timer)?.key).toBe("a 1&2");
-  for (const invalid of [
-    "buzz:transcript?agent=nobody",
-    `${target}&other=1`,
-    `buzz:agent-profile:${agent}`,
-    // A thread is a root event in a channel, and a named session has a name.
-    `buzz:transcript?agent=${agent}&root=${thread.rootId}`,
-    `buzz:transcript?agent=${agent}&channel=alpha&root=reply`,
-    `buzz:transcript?agent=${agent}&key=`,
-  ])
-    expect(transcriptAddress(invalid)).toBeUndefined();
 });

@@ -21,7 +21,6 @@ import {
   profileHistoryActive,
   profileHistoryBase,
   profilePanelKey,
-  transcriptBase,
 } from "../../features/profiles/target";
 import { PLUGIN_ID, docLink, parseDocLink } from "../docs/links";
 
@@ -204,7 +203,7 @@ export const panelContentTarget = (entry: PanelOpening) => {
     const doc = parseDocLink(entry.target);
     if (doc) return docLink(doc, doc.community);
   }
-  return transcriptBase(entry.target);
+  return entry.target;
 };
 export const panelTabId = (entry: PanelOpening) =>
   `${entry.panel.key}:${panelContentTarget(entry)}`;
@@ -1704,10 +1703,12 @@ export function useChannelTabState(
   const detailVisits = useCallback(
     (channelId: string, target: string) => {
       const profile = profilePanelKey(target) ?? profileActivityViewKey(target);
-      const base = profile ? profileHistoryBase : transcriptBase;
+      const address = profile ? profileHistoryBase(target) : target;
       return Object.entries(snapshot()[key]?.detailVisits ?? {}).flatMap(
         ([id, detail]) =>
-          detail.channelId === channelId && base(detail.target) === base(target)
+          detail.channelId === channelId &&
+          (profile ? profileHistoryBase(detail.target) : detail.target) ===
+            address
             ? [id]
             : [],
       );
@@ -1764,20 +1765,6 @@ export function useChannelTabState(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
   );
-  /** Whether the side pane is showing `target`'s panel. */
-  const showsBeside = useCallback(
-    (target: string) => {
-      const state = snapshot()[key] ?? empty;
-      const { paneShown, sideShown } = selectionOf(state);
-      return (
-        paneShown &&
-        sideEntries(state).some(
-          (entry) => entry.target === target && panelTabId(entry) === sideShown,
-        )
-      );
-    },
-    [key, snapshot],
-  );
   // Workspace callbacks list this object as a dependency; a fresh object per
   // render would recreate them and re-render every memoized message row.
   return useMemo(
@@ -1791,7 +1778,6 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
-      showsBeside,
       lastViewed,
       threadVisits,
       detailVisits,
@@ -1824,7 +1810,6 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
-      showsBeside,
       lastViewed,
       threadVisits,
       detailVisits,

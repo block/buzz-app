@@ -59,8 +59,10 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentAvatar } from "../../features/agents/AgentAvatar";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
 import type { ConversationRow } from "../../features/agents/AgentConversations";
-import { OpenTranscriptTab } from "../../features/agents/transcript-tab";
-import { rowTranscript } from "./AgentTranscriptPanel";
+import {
+  OpenTranscriptTab,
+  rowAddress,
+} from "../../features/agents/transcript-tab";
 import { useKnownAgentPubkeys } from "../../features/agents/use-known";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
@@ -75,6 +77,7 @@ import {
   profilePanelKey,
   profileTarget,
   type TranscriptInvocation,
+  transcriptTarget,
 } from "../../features/profiles/target";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {
@@ -309,7 +312,7 @@ function OwnedAgentProfile({
   };
   // A listed session's transcript opens in its own tab, where there are any.
   const openTranscriptTab = (row: ConversationRow) => {
-    const transcript = rowTranscript(owned.agent.pubkey, row);
+    const transcript = transcriptTarget(rowAddress(owned.agent.pubkey, row));
     if (!context?.canOpen(transcript)) return false;
     openLink(transcript);
     return true;

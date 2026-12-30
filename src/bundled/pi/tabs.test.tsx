@@ -18,7 +18,6 @@ import type {
   RegisteredAgentType,
 } from "../../features/agents/service";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
-import { PaneShownScope } from "../../features/panels/pane-shown";
 import { openAgentSettings } from "../agents/settings-testing";
 import { AgentTabs } from "../agents/AgentTabs";
 import { type Config, DEFAULT_CONFIG, type Place } from "./runtime";
@@ -794,26 +793,6 @@ it("opens the requested transcript once Pi's late listing arrives", async () => 
     }),
   ).toBeVisible();
   expect(done).toHaveBeenCalled();
-});
-
-it("lists again once shown after a turn started and ended while hidden", async () => {
-  const runtime = { ...fakeRuntime(), working: vi.fn(() => idle) };
-  const idle: number[] = [];
-  const { ActivityTab } = createTabs({ setup: new PiSetup(fakePi()), runtime });
-  const tab = (shown: boolean) => (
-    <PaneShownScope shown={shown}>
-      <ActivityTab agent={AGENT} />
-    </PaneShownScope>
-  );
-  const { rerender } = render(tab(true));
-  await screen.findByTitle("general · thread root");
-  for (const working of [[2], idle]) {
-    runtime.working.mockReturnValue(working);
-    rerender(tab(false));
-  }
-  expect(runtime.places).toHaveBeenCalledTimes(1);
-  rerender(tab(true));
-  await waitFor(() => expect(runtime.places).toHaveBeenCalledTimes(2));
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {

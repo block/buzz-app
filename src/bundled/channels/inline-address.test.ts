@@ -109,36 +109,16 @@ describe("inline address", () => {
     expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
   });
 
-  it("keeps the inline thread in the visit of a transcript's tab, and of no other panel's", () => {
-    const opening = (key: string, target: string) => ({
+  it("keeps the inline thread in a transcript's visit until either closes", () => {
+    const visit = panelVisit(inline, {
       channelId: "alpha",
-      target,
-      panel: { key } as RegisteredPanel,
+      target: "buzz:transcript",
+      panel: { key: "buzz.profiles/transcript" } as RegisteredPanel,
     });
-    const over = { ...inline, inlineMessage: reply };
-    const visit = panelVisit(
-      over,
-      opening("buzz.profiles/transcript", "buzz:transcript"),
-    );
-    expect(visit).toEqual({ ...over, detail: { target: "buzz:transcript" } });
-    expect(panelVisit(over, opening("app", "app:one"))).toEqual({
-      ...conversation,
-      detail: { target: "app:one" },
-    });
-    // Closing the thread leaves the conversation, with the tab only while the
-    // side pane shows it, and a layer opened over the thread shows there
-    // rather than the tab.
+    expect(visit).toEqual({ ...inline, detail: { target: "buzz:transcript" } });
     expect(inlineDismissal(visit, root)?.fallback).toEqual(conversation);
-    expect(
-      inlineDismissal(visit, root, false, undefined, true)?.fallback,
-    ).toEqual({ ...conversation, detail: { target: "buzz:transcript" } });
-    expect(
-      layerVisit(visit, {
-        channelId: "alpha",
-        rootId: root,
-        target: "nostr:someone",
-      }),
-    ).toEqual({ ...over, layer: { target: "nostr:someone", rootId: root } });
+    const layer = { channelId: "alpha", rootId: root, target: "nostr:someone" };
+    expect(layerVisit(visit, layer)).toEqual(layerVisit(inline, layer));
   });
 
   it("renames a reply's inline visits to its root, and only when they differ", () => {

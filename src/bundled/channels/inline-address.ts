@@ -39,19 +39,6 @@ export const threadTabVisit = (
 const conversation = (target: OpenTarget | undefined) =>
   target?.kind === "conversation" ? target : undefined;
 
-/** The thread read inline over `target`'s conversation, as its address
- * names it. */
-const sheetOf = (
-  target: ConversationTarget,
-): Pick<ConversationTarget, "inline" | "inlineMessage" | "inlineChannel"> =>
-  target.inline
-    ? {
-        inline: target.inline,
-        ...(target.inlineMessage && { inlineMessage: target.inlineMessage }),
-        ...(target.inlineChannel && { inlineChannel: target.inlineChannel }),
-      }
-    : {};
-
 /** `target`'s conversation and nothing read in it. */
 const alone = (target: ConversationTarget): ConversationTarget => ({
   version: 1,
@@ -80,14 +67,12 @@ const openerView = (visit: OpenTarget | undefined) =>
  * A thread opened from a page was read over a conversation the reader never
  * chose: when that page is what the closing leaves, `beneath` the visits it
  * retires, it returns there instead, as Back would, unless a layer stays
- * over the conversation. `detailShown`: the side pane shows the tab the visit
- * names, so the conversation's address keeps it. */
+ * over the conversation. */
 export function inlineDismissal(
   current: OpenTarget | undefined,
   rootId: string,
   besideTab = false,
   beneath?: (visits: Dismissal["visits"]) => OpenTarget | undefined,
-  detailShown = false,
 ): Dismissal | undefined {
   const target = conversation(current);
   if (target?.inline !== rootId) return;
@@ -109,9 +94,7 @@ export function inlineDismissal(
     ...alone
   } = named;
   const beside = besideTab || !!detail;
-  const rest = beside
-    ? { ...alone, ...(detailShown && detail && { detail }) }
-    : named;
+  const rest = beside ? alone : named;
   const kept = layer && layer.rootId !== rootId ? layer : undefined;
   const visits = sheetVisits(target, rootId);
   const opener = kept || beside ? undefined : beneath?.(visits);
@@ -269,15 +252,19 @@ export function panelVisit(
     "channelId" | "rootId" | "beside" | "target" | "panel"
   >,
 ) {
+  const { inline, inlineMessage, inlineChannel } = current;
   return {
     version: 1 as const,
     kind: "conversation" as const,
     scope: current.scope,
     channelId: panelSide(opening),
-    ...(transcriptPanel(opening.panel) &&
-    panelSide(opening) === current.channelId
-      ? sheetOf(current)
-      : undefined),
+    ...(inline &&
+      transcriptPanel(opening.panel) &&
+      panelSide(opening) === current.channelId && {
+        inline,
+        ...(inlineMessage && { inlineMessage }),
+        ...(inlineChannel && { inlineChannel }),
+      }),
     detail: {
       target: opening.target,
       ...(opening.rootId ? { rootId: opening.rootId } : {}),
@@ -307,13 +294,11 @@ export function layerVisit(
           ...(layer.threadId ? { threadId: layer.threadId } : {}),
           ...view,
         };
-  // Over the inline thread, a visit that kept a tab's address would show that
-  // tab in place of the thread and its layer.
-  const { detail, ...thread } = current;
+  // A tab the visit names would show in place of the inline thread.
+  const { detail: _detail, ...thread } = current;
   return layer.rootId
     ? {
-        ...thread,
-        ...(detail && layer.rootId !== current.inline && { detail }),
+        ...(layer.rootId === current.inline ? thread : current),
         layer: value,
       }
     : {

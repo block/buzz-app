@@ -127,6 +127,8 @@ export type Panel = Readonly<{
   /** Mount tab content on first selection, then retain it for the workspace visit.
    * Component-provided titles and local detail tabs are also deferred. */
   deferUntilShown?: boolean;
+  /** Names another panel's target to open in place of a matched one. */
+  redirect?(opening: PanelOpening): string | undefined;
   component: ComponentType<PanelProps>;
 }>;
 export type RegisteredPanel = Contribution<Panel>;
@@ -150,7 +152,11 @@ export const panelOpening = (
   rootId?: string,
 ): PanelOpening | undefined => {
   const panel = panels.resolve(target);
-  return panel && { channelId, ...(rootId && { rootId }), panel, target };
+  if (!panel) return undefined;
+  const opening = { channelId, ...(rootId && { rootId }), panel, target };
+  const instead = panel.redirect?.(opening);
+  const other = instead && panels.resolve(instead);
+  return other ? { ...opening, panel: other, target: instead } : opening;
 };
 /** `opening` as a tab beside `channelId`'s conversation, the one on screen.
  * A panel opened in a thread of another conversation, read inline over this

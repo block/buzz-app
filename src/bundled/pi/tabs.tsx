@@ -10,7 +10,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useShownChanges } from "../../features/panels/pane-shown";
 import { errorText } from "../../buzz-mcp/rpc";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { safeLinkUrl } from "../../features/relay/message-content";
@@ -916,10 +915,9 @@ export function createTabs({
       () => runtime.working(agent.key),
     );
     // Read again as turns start and end, which can add a conversation.
-    const turns = useShownChanges(working.join());
     const [listing, reload] = useRead(
       () => runtime.places(agent.key),
-      `${agent.key}\u0000${turns}`,
+      `${agent.key}\u0000${working.join()}`,
       agent.key,
     );
     // The channels' names and kinds are the community's now, not Pi's

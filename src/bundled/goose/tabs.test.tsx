@@ -2221,46 +2221,32 @@ describe("Recommended", () => {
   });
 });
 
-it.each([
-  ["keeps an old community transcript out of ordinary Activity", {}],
-  [
-    "shows a thread's own transcript once sessions are community-wide",
-    { scope: "community", own: `chan/${ROOT}`, invocation: true },
-  ],
-] as [string, { scope?: Config["scope"]; own?: string; invocation?: true }][])(
-  "%s",
-  async (_, { scope, own = "chan", invocation }) => {
-    const fake = gooseHistory();
-    activity(
-      fake,
-      {
-        saved: [
-          { key: "@community", at: 2, sessions: ["community"] },
-          { key: own, at: 1, sessions: ["s1"] },
-        ],
-        ...(scope && { scope }),
-        runtime: {
-          source: (_agent: string, key: string) =>
-            key === "@community"
-              ? { channelId: "chan", community: true }
-              : { channelId: "chan", ...(invocation && { root: ROOT }) },
-        },
+it("keeps an old community transcript out of ordinary Activity selection", async () => {
+  const fake = gooseHistory();
+  activity(
+    fake,
+    {
+      saved: [
+        { key: "@community", at: 2, sessions: ["community"] },
+        { key: "chan", at: 1, sessions: ["s1"] },
+      ],
+      runtime: {
+        source: (_agent: string, key: string) =>
+          key === "@community"
+            ? { channelId: "chan", community: true }
+            : { channelId: key },
       },
-      undefined,
-      {
-        conversation: {
-          channelId: "chan",
-          rootId: ROOT,
-          ...(invocation && { invocation }),
-        },
-        initialTranscript: { opening: 1, done: vi.fn() },
-      },
-    );
-    expect(
-      await screen.findByText("Hi from goose", { selector: "summary span" }),
-    ).toBeInTheDocument();
-  },
-);
+    },
+    undefined,
+    {
+      conversation: { channelId: "chan", rootId: ROOT },
+      initialTranscript: { opening: 1, done: vi.fn() },
+    },
+  );
+  expect(
+    await screen.findByText("Hi from goose", { selector: "summary span" }),
+  ).toBeInTheDocument();
+});
 
 it("blocks an unsupported proposal effort and lets the owner clear it", async () => {
   const model = "claude-opus-5-5";

@@ -35,7 +35,11 @@ import {
   rosterViewerRole,
   soloChannelMetadata,
 } from "./discovery";
-import { firstListCounts, rosterSigner } from "./membership-authority";
+import {
+  firstListCounts,
+  metadataMembershipAuthority,
+  rosterSigner,
+} from "./membership-authority";
 import {
   channelIdentity,
   channelIdentityUnsupported,
@@ -83,6 +87,10 @@ import type {
   CompleteRoster,
   RosterRemoval,
 } from "./channel-roster-persistence";
+import {
+  PUBLIC_DIRECTORY_MAX_AGE,
+  type SavedPublicDirectoryEntry,
+} from "./public-directory-persistence";
 import { createMediaPreparation, saveData } from "./media";
 import { relayDebug } from "./debug";
 import { clientMetrics } from "../developer/client-metrics";
@@ -362,9 +370,10 @@ const GROUP_ROSTER_READS = 4;
 /** How long name search reuses the public channel metadata once read. Typing
  * reads it once; a channel created meanwhile shows up after this. */
 const PUBLIC_CHANNEL_PAGE_TTL = 30_000;
-/** Delta reads overlap clock/replica lag; full replacement repairs omissions. */
-const PUBLIC_CHANNEL_OVERLAP = 120_000;
-const PUBLIC_CHANNEL_RECONCILE = 5 * 60_000;
+/** Delta reads overlap clock/replica lag and late-arriving events; full
+ * replacement repairs omissions (deleted or newly private channels). */
+export const PUBLIC_CHANNEL_OVERLAP = 60 * 60_000;
+export const PUBLIC_CHANNEL_RECONCILE = PUBLIC_DIRECTORY_MAX_AGE;
 /** How long a channel link keeps a `withheld` answer before rechecking it. */
 const REFERENCE_TTL = 5 * 60_000;
 /** The least wait before a failed channel-link lookup is tried again. */
@@ -4715,10 +4724,23 @@ export function createChannelStore(
   }
   /** Find active public channels the viewer has not joined, by name.
    * The relay has no metadata text search, so this keeps a bounded directory
-   * of relay-signed 39000 metadata: periodic full reads and overlapping deltas
-   * (shared while typing, see PUBLIC_CHANNEL_PAGE_TTL). It ranks locally and admits only
-   * the best matches through `resolve`. Matches become readable
-   * previews through `get`; they never enter `list()`. */
+   * of trimmed open-channel metadata persisted across restarts: periodic full
+   * reads and overlapping deltas (shared while typing, see
+   * PUBLIC_CHANNEL_PAGE_TTL). It ranks locally and admits only the best
+   * matches through `resolve`. Matches become readable previews through `get`;
+   * they never enter `list()`. */
+  type OpenDirectoryCandidate = SavedPublicDirectoryEntry & {
+    open: true;
+    /** Kept in memory only for browsing; omitted from disk persistence. */
+    description?: string;
+  };
+  type DirectoryCandidate =
+    | OpenDirectoryCandidate
+    | Readonly<{ id: string; eventId: string; createdAt: number; open: false }>;
+  const isListedOpen = (event: RelayEvent) =>
+    openMetadata(event) && !event.tags.some(([key]) => key === "unlisted");
+  let clearingDirectory = 0;
+  let directoryClearGen = 0;
   let publicDirectory:
     | {
         generation: number;
@@ -4730,10 +4752,10 @@ export function createChannelStore(
         incremental: boolean;
         /** Exact resolution contradicted a candidate; replace this index. */
         reconcile?: boolean;
-        /** The pages read so far, newest first. */
-        events: RelayEvent[];
+        /** The candidates read so far, newest first. */
+        candidates: DirectoryCandidate[];
         /** Indexed once; prior candidates remain searchable during refresh. */
-        previous?: Map<string, RelayEvent>;
+        previous?: Map<string, DirectoryCandidate>;
         /** Settles when the next page lands or the read ends. */
         page: Promise<void>;
         read: Promise<{ partial: boolean }>;
@@ -4746,60 +4768,95 @@ export function createChannelStore(
         pages?: ReturnType<NonNullable<ChannelQueries["openDirectory"]>>;
       }
     | undefined;
+  function candidateFromEvent(
+    event: RelayEvent,
+  ): DirectoryCandidate | undefined {
+    const id = tag(event, "d");
+    if (!id) return undefined;
+    const name = isListedOpen(event) ? metadataName(event) : undefined;
+    if (!name)
+      return {
+        id,
+        eventId: event.id,
+        createdAt: event.created_at,
+        open: false,
+      };
+    const type = tag(event, "t");
+    const description = tag(event, "about") || undefined;
+    const membershipAuthority = metadataMembershipAuthority(event);
+    return {
+      id,
+      eventId: event.id,
+      createdAt: event.created_at,
+      open: true,
+      name,
+      ...(type === "stream" || type === "forum" ? { channelType: type } : {}),
+      ...(description ? { description } : {}),
+      ...(hasTag(event, "archived", "true") ? { archived: true as const } : {}),
+      ...(membershipAuthority ? { membershipAuthority } : {}),
+    };
+  }
+  function newerCandidate(
+    current: DirectoryCandidate | undefined,
+    candidate: DirectoryCandidate,
+  ): DirectoryCandidate {
+    return !current ||
+      candidate.createdAt > current.createdAt ||
+      (candidate.createdAt === current.createdAt &&
+        candidate.eventId < current.eventId)
+      ? candidate
+      : current;
+  }
   function latestPublicMetadata(
-    events: readonly RelayEvent[],
-    previous?: ReadonlyMap<string, RelayEvent>,
+    candidates: readonly DirectoryCandidate[],
+    previous?: ReadonlyMap<string, DirectoryCandidate>,
   ) {
     const latest = new Map(previous);
-    for (const event of events) {
-      const id = tag(event, "d");
-      if (id) latest.set(id, newer(latest.get(id), event));
-    }
+    for (const candidate of candidates)
+      latest.set(
+        candidate.id,
+        newerCandidate(latest.get(candidate.id), candidate),
+      );
     return latest;
   }
   type DirectoryChannel = ReturnType<
     NonNullable<ChannelQueries["openDirectory"]>
   >[number];
   function directoryChannel(
-    id: string,
-    event: RelayEvent,
+    candidate: DirectoryCandidate,
   ): DirectoryChannel | undefined {
-    const name = openMetadata(event) && metadataName(event);
-    if (!name) return undefined;
-    const type = tag(event, "t");
+    if (!candidate.open) return undefined;
     return Object.freeze({
-      id,
-      name,
-      ...(type === "stream" || type === "forum" ? { channelType: type } : {}),
-      ...(tag(event, "about") ? { description: tag(event, "about") } : {}),
-      ...(hasTag(event, "archived", "true") ? { archived: true as const } : {}),
+      id: candidate.id,
+      name: candidate.name,
+      ...(candidate.channelType ? { channelType: candidate.channelType } : {}),
+      ...(candidate.description ? { description: candidate.description } : {}),
+      ...(candidate.archived ? { archived: true as const } : {}),
     });
   }
-  function openDirectoryChannels(events: readonly RelayEvent[]) {
-    return freezeArray(
-      [...latestPublicMetadata(events).entries()].flatMap(([id, event]) => {
-        const channel = directoryChannel(id, event);
-        return channel ? [channel] : [];
-      }),
-    );
+  function openDirectoryChannels(candidates: Iterable<DirectoryCandidate>) {
+    const channels: DirectoryChannel[] = [];
+    for (const candidate of candidates) {
+      const channel = directoryChannel(candidate);
+      if (channel) channels.push(channel);
+    }
+    return freezeArray(channels);
   }
   /** A first read's channels, folded a page at a time: each page projects
    * only its own events, in the order the relay sent them. */
   function directoryPages() {
-    const latest = new Map<string, RelayEvent>();
+    const latest = new Map<string, DirectoryCandidate>();
     const channels = new Map<string, DirectoryChannel | undefined>();
     let folded = 0;
-    return (events: readonly RelayEvent[]) => {
-      for (const event of events.slice(folded)) {
-        const id = tag(event, "d");
-        if (!id) continue;
-        const previous = latest.get(id);
-        const next = newer(previous, event);
+    return (candidates: readonly DirectoryCandidate[]) => {
+      for (const candidate of candidates.slice(folded)) {
+        const previous = latest.get(candidate.id);
+        const next = newerCandidate(previous, candidate);
         if (next === previous) continue;
-        latest.set(id, next);
-        channels.set(id, directoryChannel(id, next));
+        latest.set(candidate.id, next);
+        channels.set(candidate.id, directoryChannel(next));
       }
-      folded = events.length;
+      folded = candidates.length;
       return freezeArray(
         [...channels.values()].filter(
           (channel): channel is DirectoryChannel => !!channel,
@@ -4814,11 +4871,12 @@ export function createChannelStore(
     relay: RelayReader & { relayAuthor: string },
     generation: number,
     signal: AbortSignal,
-    events: RelayEvent[],
+    candidates: DirectoryCandidate[],
     landed: () => void,
     since?: number,
   ) {
     let cursor: { until: number; before_id: string } | undefined;
+    let received = 0;
     for (;;) {
       const page = await relay.read(
         [
@@ -4835,13 +4893,15 @@ export function createChannelStore(
       signal.throwIfAborted();
       if (disposed || generation !== epoch)
         throw new DOMException("Stale channel search", "AbortError");
-      events.push(
-        ...page.filter(
-          (event) => event.kind === 39000 && event.pubkey === relay.relayAuthor,
-        ),
-      );
+      for (const event of page) {
+        if (event.kind !== 39000 || event.pubkey !== relay.relayAuthor)
+          continue;
+        received += 1;
+        const candidate = candidateFromEvent(event);
+        if (candidate) candidates.push(candidate);
+      }
       if (page.length < publicDirectoryPage) return { partial: false };
-      if (events.length >= maxPublicDirectory) return { partial: true };
+      if (received >= maxPublicDirectory) return { partial: true };
       landed();
       // Relay query order is time descending, then ID ascending (also at ties).
       const last = [...page]
@@ -4880,7 +4940,7 @@ export function createChannelStore(
         publicDirectory?.generation === generation
           ? publicDirectory
           : undefined;
-      const events: RelayEvent[] = [];
+      const candidates: DirectoryCandidate[] = [];
       const started = now();
       const incremental =
         prior?.at !== undefined &&
@@ -4888,12 +4948,10 @@ export function createChannelStore(
         !prior.reconcile &&
         started >= prior.started &&
         started - prior.fullAt < PUBLIC_CHANNEL_RECONCILE;
-      const since = incremental
-        ? Math.max(
-            0,
-            Math.floor((prior.started - PUBLIC_CHANNEL_OVERLAP) / 1000),
-          )
-        : undefined;
+      const directoryStore = persistence?.publicDirectory;
+      const clearGen = directoryClearGen;
+      const canReadDisk = !prior && clearingDirectory === 0 && !!directoryStore;
+      let deltaChanged = false;
       let land = () => {};
       const next = () => new Promise<void>((settle) => (land = settle));
       const fold = directoryPages();
@@ -4902,7 +4960,7 @@ export function createChannelStore(
           relay,
           generation,
           controller.signal,
-          events,
+          candidates,
           () => {
             const landed = land;
             entry.page = next();
@@ -4911,39 +4969,95 @@ export function createChannelStore(
             // starts on the first page; a refresh keeps the prior ones whole.
             // Only browsing hears pages: name references wait for the end.
             if (!entry.refresh) {
-              entry.pages = fold(events);
+              entry.pages = fold(candidates);
               notify(directoryListeners);
             }
           },
           since,
         );
+      const mergeOrFull = (result: {
+        partial: boolean;
+      }): { partial: boolean } | Promise<{ partial: boolean }> => {
+        if (!entry.incremental) return result;
+        for (const incoming of candidates) {
+          const prev = entry.previous?.get(incoming.id);
+          if (
+            incoming.open
+              ? !prev || newerCandidate(prev, incoming) !== prev
+              : !!prev && newerCandidate(prev, incoming) !== prev
+          ) {
+            deltaChanged = true;
+            break;
+          }
+        }
+        const merged = latestPublicMetadata(candidates, entry.previous);
+        if (result.partial || merged.size > maxPublicDirectory) {
+          // An incomplete delta cannot advance a complete directory.
+          entry.incremental = false;
+          entry.fullAt = started;
+          candidates.length = 0;
+          return read();
+        }
+        candidates.splice(0, candidates.length, ...merged.values());
+        return result;
+      };
       const entry: NonNullable<typeof publicDirectory> = {
         generation,
         refresh: !!prior?.open,
         started,
         fullAt: incremental ? prior.fullAt : started,
         incremental,
-        events,
-        ...(prior ? { previous: latestPublicMetadata(prior.events) } : {}),
+        candidates,
+        ...(prior ? { previous: latestPublicMetadata(prior.candidates) } : {}),
         page: next(),
-        read: read(since).then((result) => {
-          if (incremental) {
-            const merged = [
-              ...latestPublicMetadata(events, entry.previous).values(),
-            ];
-            if (result.partial || merged.length > maxPublicDirectory) {
-              // An incomplete delta cannot advance a complete directory.
-              entry.incremental = false;
-              entry.fullAt = started;
-              events.length = 0;
-              return read();
-            }
-            events.splice(0, events.length, ...merged);
-          }
-          return result;
-        }),
+        read: undefined as unknown as Promise<{ partial: boolean }>,
         ...(prior?.open ? { open: prior.open } : {}),
       };
+      const since = incremental
+        ? Math.max(
+            0,
+            Math.floor((prior.started - PUBLIC_CHANNEL_OVERLAP) / 1000),
+          )
+        : undefined;
+      entry.read = canReadDisk
+        ? directoryStore
+            .read(relay.relayAuthor, started)
+            .catch(() => undefined)
+            .then((saved) => {
+              controller.signal.throwIfAborted();
+              if (disposed || generation !== epoch)
+                throw new DOMException("Stale channel search", "AbortError");
+              if (
+                saved &&
+                clearingDirectory === 0 &&
+                saved.started <= started &&
+                started - saved.fullAt < PUBLIC_CHANNEL_RECONCILE &&
+                saved.channels.length <= maxPublicDirectory
+              ) {
+                const hydrated = new Map<string, DirectoryCandidate>();
+                for (const channel of saved.channels)
+                  hydrated.set(channel.id, { ...channel, open: true });
+                entry.previous = hydrated;
+                entry.incremental = true;
+                entry.fullAt = saved.fullAt;
+                entry.refresh = true;
+                entry.open = openDirectoryChannels(hydrated.values());
+                const landed = land;
+                entry.page = next();
+                landed();
+                notifyList();
+                notify(directoryListeners);
+                return read(
+                  Math.max(
+                    0,
+                    Math.floor((saved.started - PUBLIC_CHANNEL_OVERLAP) / 1000),
+                  ),
+                );
+              }
+              return read();
+            })
+            .then(mergeOrFull)
+        : read(since).then(mergeOrFull);
       publicDirectory = entry;
       // A failed read is not reused: the expired prior entry comes back, so
       // its names survive and the next keystroke starts again.
@@ -4954,9 +5068,36 @@ export function createChannelStore(
           entry.partial = partial;
           delete entry.previous;
           delete entry.pages;
+          const openList = [
+            ...latestPublicMetadata(entry.candidates).values(),
+          ].filter(
+            (candidate): candidate is OpenDirectoryCandidate => candidate.open,
+          );
+          entry.candidates.splice(0, entry.candidates.length, ...openList);
           // Name references in mounted rows read the directory through the
           // list subscription; the list itself is unchanged.
-          entry.open = openDirectoryChannels(entry.events);
+          entry.open = openDirectoryChannels(openList);
+          if (
+            !partial &&
+            !disposed &&
+            generation === epoch &&
+            clearingDirectory === 0 &&
+            clearGen === directoryClearGen &&
+            directoryStore &&
+            (!entry.incremental || deltaChanged)
+          ) {
+            void directoryStore
+              .write(
+                {
+                  relayAuthor: relay.relayAuthor,
+                  fullAt: entry.fullAt,
+                  started: entry.started,
+                  channels: openList,
+                },
+                entry.at,
+              )
+              .catch(() => {});
+          }
           notifyList();
           notify(directoryListeners);
           land();
@@ -4964,8 +5105,10 @@ export function createChannelStore(
         () => {
           controllers.delete(controller);
           if (publicDirectory === entry) {
+            const openChanged = entry.open !== prior?.open;
             publicDirectory = prior;
-            if (entry.pages) notify(directoryListeners);
+            if (openChanged) notifyList();
+            if (entry.pages || openChanged) notify(directoryListeners);
           }
           land();
         },
@@ -5101,7 +5244,10 @@ export function createChannelStore(
     // its relay-signed kind:39000 names the roster's signer there.
     const directory =
       publicDirectory?.generation === generation
-        ? latestPublicMetadata(publicDirectory.events, publicDirectory.previous)
+        ? latestPublicMetadata(
+            publicDirectory.candidates,
+            publicDirectory.previous,
+          )
         : undefined;
     // A known channel's list may come from any key its chain allows (the
     // current signer, or the handoff it holds); a directory channel's from
@@ -5110,11 +5256,10 @@ export function createChannelStore(
       if (discovery.named(id)) return discovery.rosterSigners([id]);
       const metadata = directory?.get(id);
       return [
-        rosterSigner(
-          metadata?.pubkey === relay.relayAuthor ? metadata : undefined,
+        (discovery.membershipAuthority &&
+          metadata?.open &&
+          metadata.membershipAuthority) ||
           relay.relayAuthor,
-          discovery.membershipAuthority,
-        ),
       ];
     };
     const countsFor = (event: RelayEvent, id: string) =>
@@ -5208,23 +5353,19 @@ export function createChannelStore(
       // Saved names are candidates only: each match still resolves freshly.
       // Only the new scan contributes to the final answer.
       const latest = latestPublicMetadata(
-        entry.events,
+        entry.candidates,
         !final ? entry.previous : undefined,
       );
       const candidates = [...latest.entries()]
-        .flatMap(([id, event]) => {
-          const name = metadataName(event);
+        .flatMap(([id, candidate]) => {
           // Rank last: it is the costly check.
           const rank =
-            name &&
-            openMetadata(event) &&
-            !event.tags.some(
-              ([key, value]) => key === "archived" && value === "true",
-            ) &&
-            !discovery.authorized(id)
-              ? publicRank(name, needle, settings?.exact)
+            candidate.open && !candidate.archived && !discovery.authorized(id)
+              ? publicRank(candidate.name, needle, settings?.exact)
               : undefined;
-          return name && rank !== undefined ? [{ id, name, rank }] : [];
+          return candidate.open && rank !== undefined
+            ? [{ id, name: candidate.name, rank }]
+            : [];
         })
         // Best match first before the cut, so an exact name is never dropped.
         .sort(
@@ -5251,38 +5392,71 @@ export function createChannelStore(
           ...(readSignal ? { signal: readSignal } : {}),
           viewerLookup: true,
         });
+        const currentMetadata = (id: string) =>
+          discovery.canAccess(id) ? discovery.metadataVersion(id) : undefined;
         const stale = new Set(
           unresolved.filter((id) => {
-            const current = discovery.metadataVersion(id);
+            const current = currentMetadata(id);
             const candidate = latest.get(id);
             return (
               !current ||
-              !candidate ||
-              !openMetadata(current) ||
+              !candidate?.open ||
+              !isListedOpen(current) ||
               hasTag(current, "archived", "true") ||
-              metadataName(current) !== metadataName(candidate)
+              metadataName(current) !== candidate.name
             );
           }),
         );
         if (stale.size) {
           // Exact reads can beat directory pages. Retain their signed newer
           // versions, and never discard a newer page that landed meanwhile.
-          const kept = latestPublicMetadata(entry.events);
+          const kept = latestPublicMetadata(entry.candidates);
+          const removedIds: string[] = [];
           for (const id of stale) {
-            const current = discovery.metadataVersion(id);
+            const current = currentMetadata(id);
             const landed = kept.get(id);
             const candidate = latest.get(id);
-            if (current) kept.set(id, newer(landed, newer(candidate, current)));
-            else if (
+            const currentCandidate = current && candidateFromEvent(current);
+            if (currentCandidate) {
+              // Fresh relay-signed loss of listed visibility (private or
+              // unlisted) beats any cached candidate even if the cached
+              // timestamp was skewed ahead.
+              const next = !currentCandidate.open
+                ? landed && candidate && landed.eventId !== candidate.eventId
+                  ? newerCandidate(landed, currentCandidate)
+                  : currentCandidate
+                : newerCandidate(
+                    landed,
+                    candidate
+                      ? newerCandidate(candidate, currentCandidate)
+                      : currentCandidate,
+                  );
+              kept.set(id, next);
+              if (!next.open) removedIds.push(id);
+            } else if (
               !landed ||
               !candidate ||
-              newer(candidate, landed).id === candidate.id
-            )
+              newerCandidate(candidate, landed).eventId === candidate.eventId
+            ) {
               kept.delete(id);
+              removedIds.push(id);
+            }
           }
           // Keep the in-flight array: subsequent pages append here.
-          entry.events.splice(0, entry.events.length, ...kept.values());
+          entry.candidates.splice(0, entry.candidates.length, ...kept.values());
           for (const id of stale) entry.previous?.delete(id);
+          if (entry.open) {
+            entry.open = openDirectoryChannels(
+              latestPublicMetadata(entry.candidates, entry.previous).values(),
+            );
+            notifyList();
+          }
+          // Persist removals immediately so deleted, private or unlisted
+          // channels stay off disk even if the follow-up reconcile aborts.
+          if (removedIds.length)
+            void persistence?.publicDirectory
+              ?.remove(removedIds, now())
+              .catch(() => {});
           if (final && entry.incremental) {
             entry.reconcile = true;
             // Only the answer that found stale candidates needs to restart.
@@ -5295,7 +5469,12 @@ export function createChannelStore(
       // A better match past the budget does not hide the rows already shown.
       return (final ? ids : candidates.map(({ id }) => id))
         .flatMap((id) => {
-          const channel = resolved.has(id) && previewable(id);
+          const current = discovery.metadataVersion(id);
+          const channel =
+            resolved.has(id) &&
+            current &&
+            isListedOpen(current) &&
+            previewable(id);
           return channel &&
             publicRank(channel.name, needle, settings?.exact) !== undefined
             ? [channel]
@@ -5311,7 +5490,7 @@ export function createChannelStore(
     );
     // A search that joins a read in flight ranks its landed pages at once.
     let page =
-      entry.events.length || entry.previous?.size
+      entry.candidates.length || entry.previous?.size
         ? Promise.resolve()
         : entry.page;
     publicSearchReserve += PUBLIC_CHANNEL_RESERVE_BYTES;
@@ -5829,7 +6008,10 @@ export function createChannelStore(
   async function clearCache() {
     epoch++;
     cleared++;
+    clearingDirectory++;
+    directoryClearGen++;
     creationReads.clear();
+    publicDirectory = undefined;
     hydration = undefined;
     heldHeads.clear();
     revealHydration?.();
@@ -5860,7 +6042,13 @@ export function createChannelStore(
     savedVerified = [];
     savedAuthority = undefined;
     savedMembershipAuthority = undefined;
-    await persistence?.clear();
+    try {
+      await persistence?.clear();
+    } finally {
+      clearingDirectory--;
+      directoryClearGen++;
+      publicDirectory = undefined;
+    }
   }
   /** One background head read at a time; warm never competes with demand reads
    * for foreground slots and is dropped wholesale when the session resets. */

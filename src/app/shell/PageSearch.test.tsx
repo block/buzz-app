@@ -1476,7 +1476,17 @@ it("does nothing on Replace once the person has switched community", async () =>
 
 /** A connected search whose viewer has joined `design`, `design-crit` and
  * `release-notes`, for the place search keeps between openings. */
-function memorySearch() {
+function memorySearch(
+  options: {
+    persistence?: Parameters<typeof createRelaySession>[1] extends
+      | infer O
+      | undefined
+      ? O extends { persistence?: infer P }
+        ? P
+        : never
+      : never;
+  } = {},
+) {
   const root = new Context();
   root.provide("pluginStatus", {
     isActive: () => true,
@@ -1491,19 +1501,31 @@ function memorySearch() {
     ["crit", "design-crit"],
     ["release", "release-notes"],
   ] as const;
-  const owner = createRelaySession({
-    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
-    query: async (filters) =>
-      filters.flatMap((filter) =>
-        filter.kinds?.includes(39000)
-          ? channels.map(([id, name]) =>
-              metadata(relay, id, name, 1_700_000_000, [["t", "stream"]]),
-            )
-          : filter.kinds?.includes(39002)
-            ? channels.map(([id]) => roster(relay, id, [viewer.pubkey]))
-            : [],
-      ),
-  });
+  const directoryReads: (readonly Record<string, unknown>[])[] = [];
+  const owner = createRelaySession(
+    {
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      query: async (filters) => {
+        if (
+          filters.some(
+            (filter) =>
+              filter.kinds?.includes(39000) && !filter["#d"] && !filter["#t"],
+          )
+        )
+          directoryReads.push(filters);
+        return filters.flatMap((filter) =>
+          filter.kinds?.includes(39000)
+            ? channels.map(([id, name]) =>
+                metadata(relay, id, name, 1_700_000_000, [["t", "stream"]]),
+              )
+            : filter.kinds?.includes(39002)
+              ? channels.map(([id]) => roster(relay, id, [viewer.pubkey]))
+              : [],
+        );
+      },
+    },
+    options.persistence ? { persistence: options.persistence } : undefined,
+  );
   const navigate = vi.fn(async () => {});
   const connection = {
     status: "ready",
@@ -1551,6 +1573,8 @@ function memorySearch() {
     bindings,
     shortcuts,
     navigate,
+    directoryReads,
+    relayPubkey: relay.pubkey,
     field,
     closed,
     async open() {
@@ -1794,6 +1818,50 @@ it("goes back to Top results on Escape from a clicked group filter, and closes o
     expect(t.field()).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await t.closed();
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("fetches only recent directory changes when search opens with a persisted directory", async () => {
+  const now = Date.now();
+  const t = memorySearch({
+    persistence: {
+      read: async () => [],
+      write: async () => {},
+      remove: async () => {},
+      retain: async () => {},
+      clear: async () => {},
+      close() {},
+      publicDirectory: {
+        read: async (relayAuthor) => ({
+          relayAuthor,
+          fullAt: now - 30 * 60_000,
+          started: now - 30 * 60_000,
+          channels: [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              eventId: "1".repeat(64),
+              createdAt: Math.floor((now - 30 * 60_000) / 1000),
+              name: "open-cached",
+              channelType: "stream",
+            },
+          ],
+        }),
+        write: async () => {},
+        remove: async () => {},
+        clear: async () => {},
+      },
+    },
+  });
+  try {
+    await t.open();
+    await t.recentRows();
+    await waitFor(() => expect(t.directoryReads).toHaveLength(1));
+    expect(t.directoryReads[0]?.[0]).toMatchObject({
+      kinds: [39000],
+      since: expect.any(Number),
+    });
   } finally {
     await t.dispose();
   }

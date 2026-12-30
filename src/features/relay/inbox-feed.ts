@@ -36,6 +36,18 @@ const newestFirst = (a: RelayEvent, b: RelayEvent) =>
 const older = (event: RelayEvent, cursor: ReturnType<typeof cursorOf>) =>
   event.created_at < cursor.until ||
   (event.created_at === cursor.until && event.id > cursor.before_id);
+/** The updates in `events` that name one of `targets`, which gains each edit
+ * found. Edits go first: a batch can list a deletion before the edit it removes. */
+function updatesOf(events: readonly RelayEvent[], targets: Set<string>) {
+  const edits = events.filter((event) => event.kind === 40003);
+  const deletions = events.filter((event) => [5, 9005].includes(event.kind));
+  return [...edits, ...deletions].filter((event) => {
+    if (!event.tags.some(([name, id]) => name === "e" && id && targets.has(id)))
+      return false;
+    if (event.kind === 40003) targets.add(event.id);
+    return true;
+  });
+}
 export type InboxFeedSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   error?: string | undefined;
@@ -104,17 +116,16 @@ export function createInboxFeed({
       return false;
     const hs = event.tags.filter(([name]) => name === "h");
     return (
-      hs.length === 0 ||
-      (hs.length === 1 &&
-        channels
-          .list()
-          .channels.some(
-            (channel) =>
-              channel.id === hs[0]?.[1] &&
-              !channel.huddle &&
-              !channel.cached &&
-              viewerMember(channel, viewer),
-          ))
+      hs.length === 1 &&
+      channels
+        .list()
+        .channels.some(
+          (channel) =>
+            channel.id === hs[0]?.[1] &&
+            !channel.huddle &&
+            !channel.cached &&
+            viewerMember(channel, viewer),
+        )
     );
   };
   function publish(patch: Partial<InboxFeedSnapshot>) {
@@ -206,17 +217,8 @@ export function createInboxFeed({
     return [...found.values()];
   }
   /** Live updates of `ids`, and of the edits among those updates. */
-  function arrived(ids: readonly string[]) {
-    const targets = new Set(ids);
-    // Oldest arrival first, so an edit comes before what deletes it.
-    return [...(arrivals?.updates.values() ?? [])].filter((event) => {
-      if (!names(event, targets)) return false;
-      if (event.kind === 40003) targets.add(event.id);
-      return true;
-    });
-  }
-  const names = (event: RelayEvent, targets: ReadonlySet<string>) =>
-    event.tags.some(([name, id]) => name === "e" && id && targets.has(id));
+  const arrived = (ids: readonly string[]) =>
+    updatesOf([...(arrivals?.updates.values() ?? [])], new Set(ids));
   /** Collects every stored update of `ids`, page by page. */
   async function walk(
     ids: readonly string[],
@@ -299,7 +301,7 @@ export function createInboxFeed({
           owned.signal,
           priority,
         ).catch((error: unknown) => error);
-        if (closed || generation !== epoch) return;
+        if (closed || generation !== epoch || owned.signal.aborted) return;
         // Together, so Activity changes once. Oldest first: unread evidence
         // makes room for a group by dropping others, so the newest go in last.
         for (const group of settled.reverse())
@@ -378,14 +380,8 @@ export function createInboxFeed({
     /** Live events, whether or not the session could admit them. */
     receive(events: readonly RelayEvent[]) {
       if (!arrivals) return;
-      for (const event of events)
-        if (
-          updateKinds.includes(event.kind) &&
-          names(event, arrivals.targets)
-        ) {
-          arrivals.updates.set(event.id, event);
-          if (event.kind === 40003) arrivals.targets.add(event.id);
-        }
+      for (const event of updatesOf(events, arrivals.targets))
+        arrivals.updates.set(event.id, event);
     },
     stale() {
       reactions.stale();

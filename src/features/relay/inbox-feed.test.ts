@@ -4,7 +4,14 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { eventDto } from "./events";
 import { createRelaySession } from "./session";
-import { keypair, message, metadata, roster, signed } from "./testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  unsigned,
+} from "./testing";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
 import { byteSize } from "./budget";
@@ -811,6 +818,83 @@ it("keeps a shown preview through held and failed refreshes until the settled on
   }
 });
 
+it("a mention without a channel neither shows nor holds up the others", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const mention = addressed(h, "mention", 20);
+  const homeless = signed(h.alice, {
+    kind: 9,
+    created_at: 21,
+    content: "no channel",
+    tags: [["p", h.viewer.pubkey]],
+  });
+  const edit = signed(h.alice, {
+    kind: 40003,
+    created_at: 22,
+    content: "no channel, edited",
+    tags: [["e", homeless.id]],
+  });
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return [homeless, mention];
+    return filter?.["#e"]?.includes(homeless.id) && filter.until === undefined
+      ? [edit]
+      : [];
+  });
+  await h.session.inboxFeed.ensure();
+  expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+  expect(rows(h).map((row) => row.preview)).toEqual(["mention"]);
+});
+
+it("keeps the newest mentions when unread evidence has no room for them all", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const event = (
+    kind: number,
+    content: string,
+    created_at: number,
+    tag: string[],
+  ) =>
+    unsigned(h.alice, {
+      kind,
+      content,
+      created_at,
+      tags: [["h", "room"], tag],
+    });
+  // Newer ordinary messages fill the window.
+  h.live.receive(
+    Array.from({ length: 4000 }, (_, i) =>
+      event(9, `ordinary ${i}`, 5000 + i, ["t", "ordinary"]),
+    ),
+  );
+  const mentions = Array.from({ length: 500 }, (_, i) =>
+    event(9, `mention ${i}`, 3000 - i, ["p", h.viewer.pubkey]),
+  );
+  const edits = mentions.flatMap((mention, i) =>
+    [1, 0].map((n) =>
+      event(40003, `edit ${n} of ${i}`, 20_000 - 2 * i + n, ["e", mention.id]),
+    ),
+  );
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return mentions;
+    const ids = new Set(filter?.["#e"]);
+    const { until = Number.POSITIVE_INFINITY, limit } = filter ?? {};
+    return edits
+      .filter(
+        (edit) =>
+          filter?.kinds?.includes(edit.kind) &&
+          edit.created_at < until &&
+          ids.has(edit.tags[1]?.[1] ?? ""),
+      )
+      .slice(0, limit);
+  });
+  await h.session.inboxFeed.ensure();
+  expect(
+    rows(h)
+      .slice(0, 250)
+      .map((row) => row.preview),
+  ).toEqual(Array.from({ length: 250 }, (_, i) => `edit 1 of ${i}`));
+});
+
 it("applies edits and deletions that arrive live while their mentions' stored updates are read", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
@@ -845,8 +929,8 @@ it("applies edits and deletions that arrive live while their mentions' stored up
     await vi.waitFor(() => expect(reads).toBe(1));
     h.live.receive([update(40003, edited.id, 30, "CURRENT BODY")]);
     h.live.receive([update(5, removed.id, 31)]);
-    h.live.receive([undone]);
-    h.live.receive([update(5, undone.id, 33)]);
+    // One batch, newest first: the deletion comes before the edit it removes.
+    h.live.receive([update(5, undone.id, 33), undone]);
     expect(rows(h)).toEqual([]);
     held.resolve([]);
     await work;

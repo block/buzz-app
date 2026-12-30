@@ -106,7 +106,11 @@ export function Operators() {
   const [removing, setRemoving] = useState<OperatorDto | null>(null);
   const pubkey = typedPublicKey(input);
   const secret = containsSecretKey(input);
-  const keys = list.state === "ok" ? list.value.map((o) => o.pubkey) : [];
+  // The held write's target too: someone being added isn't on the roster yet.
+  const keys = [
+    ...(list.state === "ok" ? list.value.map((o) => o.pubkey) : []),
+    ...(write.held?.sent ? [target(write.held.sent)] : []),
+  ];
   const names = usePeople(keys);
 
   const after = (change: Change) => {
@@ -139,7 +143,7 @@ export function Operators() {
       <LastWrite
         write={write}
         what={(sent) =>
-          `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${target(sent)}`
+          `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${names.text(target(sent))}`
         }
       />
       {proposed && (

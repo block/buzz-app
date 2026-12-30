@@ -316,7 +316,7 @@ function Pending({
         <div className="flex flex-wrap gap-4 py-2 text-body-sm">
           {intentPeople(command.intent).map(([field, pubkey]) => (
             <Person
-              key={field}
+              key={`${field} ${pubkey}`}
               pubkey={pubkey}
               detail={
                 field === "pubkey"

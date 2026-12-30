@@ -4767,6 +4767,10 @@ describe("operator commands", () => {
       fail({ category: "ambiguous", status: 502, message: "" });
     await staffWithCommands(() => ok({ signers: 2, commands: [] }));
     await add();
+    // The person being added isn't on the roster; the alert still shows a short key.
+    const alert = await screen.findByRole("alert");
+    expect(alert).not.toHaveTextContent(member);
+    expect(alert).toHaveTextContent(formatPublicKey(member) as string);
     fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.getByLabelText("Public key")).toBeEnabled();

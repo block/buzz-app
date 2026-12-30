@@ -13076,6 +13076,239 @@ it.each(["Robinexample", "robinz"])(
   },
 );
 
+it.each(["another Robin", "a failed read"])(
+  "waits for every name before to:@Robin picks one person, then finds %s",
+  async (outcome) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      first = keypair(),
+      second = keypair();
+    const discovery = [
+      ...directMessage(relay, viewer, "dm-first", [first]),
+      ...directMessage(relay, viewer, "dm-second", [second]),
+      profile(first, { name: "Robin" }),
+    ];
+    const late = profile(second, { name: "Robin" });
+    let finish = (_: unknown) => {};
+    const held = new Promise((done) => {
+      finish = done;
+    });
+    const reads: Filter[] = [];
+    const owner = createRelaySession({
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      async query(filters) {
+        if (filters.some((filter) => filter.kinds?.includes(9))) {
+          reads.push(...(filters as Filter[]));
+          return [];
+        }
+        const found = discovery.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        );
+        if (
+          !filters.some(
+            (filter) =>
+              filter.kinds?.includes(0) &&
+              filter.authors?.includes(second.pubkey),
+          )
+        )
+          return found;
+        await held;
+        if (outcome === "a failed read") throw new Error("offline");
+        return [...found, late];
+      },
+    });
+    const change = vi.fn();
+    try {
+      await owner.session.profiles.ensure([first.pubkey]);
+      render(
+        <SearchResults
+          session={owner.session}
+          query="deploy to:@Robin "
+          {...operatorProps}
+          onQueryChange={change}
+        />,
+      );
+      await act(
+        () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+      );
+      expect(change).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+      await act(async () => finish(undefined));
+      expect(
+        await screen.findByText(
+          outcome === "a failed read"
+            ? "Couldn’t check everyone’s names for “Robin”. Pick a person with to:@."
+            : "More than one person is named “Robin”. Pick one with to:@.",
+        ),
+      ).toBeVisible();
+      expect(change).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  ["to:me ", ["note to self"], ["self"]],
+  ["from:me to:me ", ["note to self"], ["self"]],
+  ["from:<alice> to:me ", ["from Alice", "group from Alice"], null],
+  ["from:@alice to:me ", ["from Alice", "group from Alice"], null],
+])(
+  "finds what %s names: your notes alone, or what someone sent you",
+  async (filter, found, scope) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      alice = keypair(),
+      bob = keypair();
+    const everything = [
+      message(viewer, "self", "deploy note to self", 1700000005),
+      message(alice, "dm-alice", "deploy from Alice", 1700000004),
+      message(alice, "group", "deploy group from Alice", 1700000003),
+      message(viewer, "dm-alice", "deploy from me", 1700000002),
+      message(alice, "crew", "deploy in the crew", 1700000001),
+    ];
+    const discovery = [
+      ...directMessage(relay, viewer, "self", []),
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      ...directMessage(relay, viewer, "group", [alice, bob]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+      profile(alice, { name: "Alice" }),
+      profile(bob, { name: "Bob" }),
+    ];
+    const reads: Filter[] = [];
+    const owner = createRelaySession({
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      async query(filters) {
+        const messages = filters.some((one) => one.kinds?.includes(9));
+        if (messages) reads.push(...(filters as Filter[]));
+        return (messages ? everything : discovery).filter((event) =>
+          filters.some((one) => {
+            const { search: _, ...rest } = one as Filter;
+            return matchFilter(rest, event);
+          }),
+        );
+      },
+    });
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={`deploy ${filter.replace("<alice>", alice.pubkey)}`}
+          {...operatorProps}
+        />,
+      );
+      for (const text of found)
+        expect(
+          await screen.findByRole("option", {
+            name: new RegExp(`deploy ${text}`),
+          }),
+        ).toBeVisible();
+      expect(screen.getAllByRole("option", { name: /deploy / })).toHaveLength(
+        found.length,
+      );
+      expect([...(reads.at(-1)?.["#h"] ?? [])].sort()).toEqual(
+        scope ?? ["dm-alice", "group", "self"],
+      );
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  ["deploy is:dm ", /is:dm doesn’t work in one conversation/, true],
+  ["deploy to:@alice ", /to: doesn’t work in one conversation/, true],
+  ["deploy to:@ali", /to: doesn’t work in one conversation/, true],
+  ["deploy to:me is:dm ", /to: and is:dm don’t work in one/, true],
+  ["is:dm ", /is:dm doesn’t work in one conversation/, false],
+])(
+  "ignores %s while searching one conversation, and says so",
+  async (query, note, searches) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      alice = keypair();
+    const { owner, reads } = operatorSession(
+      viewer,
+      relay,
+      [
+        metadata(relay, "crew", "crew"),
+        roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+        profile(alice, { name: "Alice" }),
+      ],
+      [message(alice, "crew", "deploy the crew", 1700000001)],
+    );
+    const change = vi.fn();
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={query}
+          {...operatorProps}
+          onQueryChange={change}
+          scopedChannelId="crew"
+        />,
+      );
+      if (searches)
+        expect(
+          await screen.findByRole("option", { name: /deploy the crew/ }),
+        ).toBeVisible();
+      else
+        expect(
+          await screen.findByText(
+            "Type to search messages in this conversation.",
+          ),
+        ).toBeVisible();
+      expect(document.querySelector(".search-peek-note")).toHaveTextContent(
+        note,
+      );
+      if (searches)
+        expect(reads.flat()[0]).toEqual(
+          expect.objectContaining({ search: "deploy", "#h": ["crew"] }),
+        );
+      else expect(reads).toEqual([]);
+      expect(reads.flat().some(({ authors }) => authors)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it("keeps the note about text it couldn't read as a filter when only a channel matches", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "saved", "is:saved"),
+    roster(relay, "saved", [viewer.pubkey]),
+  ]);
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="is:saved"
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /is:saved/ }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText(/isn’t a filter, so it was searched as text/),
+    ).toBeVisible();
+    expect(
+      screen.getByText("No matching messages in accessible conversations."),
+    ).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("shows to: and is: filters as chips that remove them", async () => {
   const relay = keypair(),
     viewer = keypair(),

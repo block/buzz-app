@@ -1,4 +1,11 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  useVerifiedLookup,
+  type VerifiedNamesSession,
+} from "../../features/profiles/useVerifiedNames";
+import { PROFILE_CACHE_BASE } from "../../features/relay/budget";
 import type { Profile } from "../../features/relay/contracts";
+import { useProfileGeneration } from "../../features/relay/react";
 import type { VerifiedProfile } from "../../features/relay/verified-profile";
 import { normalizeName } from "../../features/search/person-match";
 
@@ -37,4 +44,59 @@ export function isNamed(
       called,
     ].some((name) => name !== undefined && normalizeName(name) === wanted)
   );
+}
+
+/**
+ * Reads the names of `people` that a typed name is checked against. Two people
+ * can share a name before both have loaded, so a match counts only once
+ * nothing is `pending`. `incomplete` says a read ended with someone's names
+ * still unknown, so a namesake may be missing.
+ */
+export function useNamedPeople(
+  session: VerifiedNamesSession,
+  people: readonly { pubkey: string }[],
+  key: string,
+) {
+  const { profiles } = session;
+  const verified = useVerifiedLookup(session, people, {
+    key,
+    priority: "foreground",
+  });
+  const generation = useProfileGeneration(profiles);
+  const subjects = people.map(({ pubkey }) => pubkey).join(",");
+  const unread = (pubkey: string) =>
+    !(profiles.event?.(pubkey) ?? profiles.absent?.(pubkey));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each change starts another read.
+  const read = useMemo(
+    () => ({ ended: false }),
+    [profiles, generation, subjects, key],
+  );
+  const [, setEnded] = useState<typeof read>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `read` changes with everything this reads.
+  useEffect(() => {
+    if (!subjects) return;
+    let current = true;
+    // One pass reads at most as many as the cache holds.
+    const wanted = subjects
+      .split(",")
+      .filter(unread)
+      .slice(0, PROFILE_CACHE_BASE);
+    void profiles
+      .ensure(wanted, "foreground")
+      .catch(() => {})
+      .then(() => {
+        read.ended = true;
+        if (current) setEnded(read);
+      });
+    return () => {
+      current = false;
+    };
+  }, [read]);
+  const missing = people.some(({ pubkey }) => unread(pubkey));
+  const pending = verified.pending || (missing && !read.ended);
+  return {
+    names: verified.names,
+    pending,
+    incomplete: !pending && (verified.incomplete || missing),
+  };
 }

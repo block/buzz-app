@@ -576,7 +576,8 @@ if that desktop app is up and running.
   community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
-  messages in direct messages and group chats with them), `in:#channel`,
+  messages in direct messages and group chats with them; `from:@person to:me`
+  finds theirs to you), `in:#channel`,
   `in:@person`, `is:dm` (direct messages and group chats), `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list, or the start of a
   filter's name (`fr`, `bef`) and press Tab to add it. A space is fine after

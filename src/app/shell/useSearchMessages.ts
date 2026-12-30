@@ -64,11 +64,14 @@ export type SearchConstraints = Readonly<{
   directMessages: readonly string[] | null;
   /** `to:` without `from:`: the viewer's own messages. */
   sent: boolean;
+  /** `to:me` with `from:` someone else: never the viewer's own messages. */
+  received: boolean;
 }>;
 
 export const noConstraints: SearchConstraints = {
   directMessages: null,
   sent: false,
+  received: false,
 };
 
 /** The most channels one relay filter may name. Past it the relay is not asked
@@ -242,7 +245,7 @@ async function readPage(
   filter: ReadFilter,
   page: number,
   signal: AbortSignal,
-  directMessages: SearchConstraints["directMessages"] = null,
+  { directMessages, received }: SearchConstraints = noConstraints,
 ) {
   // Revalidate public previews on every scoped read. Joined members are
   // skipped by resolve; a retained public preview is not live authority.
@@ -274,7 +277,8 @@ async function readPage(
     const message = searchMessageFromEvent(session, event);
     return message &&
       (!channelId || message.channelId === channelId) &&
-      (!direct || direct.has(message.channelId))
+      (!direct || direct.has(message.channelId)) &&
+      !(received && message.authorId === session.viewer)
       ? [message]
       : [];
   });
@@ -717,7 +721,7 @@ export function useSearchMessages(
             { ...filter, limit },
             1,
             controller.signal,
-            direct,
+            limits,
           );
         let pages = firstPages;
         let page: Awaited<ReturnType<typeof read>>;
@@ -789,8 +793,7 @@ export function useSearchMessages(
     authorKind,
     verification,
     firstPages,
-    limits.sent,
-    direct,
+    limits,
     scope,
   ]);
   const loadMore = useCallback(() => {
@@ -801,7 +804,7 @@ export function useSearchMessages(
     more.current = controller;
     const { moreError: _, ...rest } = base;
     replace({ ...rest, loadingMore: true });
-    void readPage(session, channelId, filter, page, controller.signal, direct)
+    void readPage(session, channelId, filter, page, controller.signal, limits)
       .then((next) => {
         const previous = copied.current;
         if (controller.signal.aborted || !previous) return;
@@ -821,7 +824,7 @@ export function useSearchMessages(
           moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
         });
       });
-  }, [owner, replace, session, channelId, newestFirst, direct]);
+  }, [owner, replace, session, channelId, newestFirst, limits]);
   // Typing a first short word after a filter asks nothing new, so the owner
   // stays, but its history doesn't answer that text.
   const current = canSearch && result?.owner === owner ? result : undefined;

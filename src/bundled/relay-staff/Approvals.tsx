@@ -52,7 +52,8 @@ export const AWAITING =
  * uncoded 403 from a gateway, keeps the command path. An owner-fallback operator who also holds a grant gets the list and
  * uses commands like any other operator. `resolving` is true until the path
  * is known. `recheck` re-reads both after a proposal is refused for its route,
- * so a choice made on a failed read doesn't stick; it never resends.
+ * or a direct write is refused with `dual_control_required`, so a choice made
+ * on a failed or stale read doesn't stick; it never resends.
  */
 export function useCommands() {
   const { context, isOperator } = useSession();
@@ -81,11 +82,18 @@ export function useCommands() {
   const resolving =
     list.state === "loading" || (forbidden && roster.state === "loading");
   const recheck = (failure: StaffFailure) => {
-    if (failure.category !== "forbidden" && !unsupported(failure)) return;
+    if (
+      failure.category !== "forbidden" &&
+      !unsupported(failure) &&
+      failure.code !== "dual_control_required"
+    )
+      return;
     reload();
     if (forbidden) reloadRoster();
   };
-  return { list, reload, recheck, viaCommands, refused, resolving };
+  /** Proposals wait for a second operator's approval. */
+  const dual = list.state === "ok" && list.value.signers === 2;
+  return { list, reload, recheck, viaCommands, dual, refused, resolving };
 }
 
 /** The commands known to be pending in this context, as they change. */
@@ -257,6 +265,7 @@ function Pending({
   // Approving a rename needs the second operator's signed kind:9002, which
   // only the CLI can supply.
   const cliOnly = command.kind === "channel_rename";
+  const { origin } = useSession().context;
   return (
     <li>
       <SettingsGroup>
@@ -306,11 +315,12 @@ function Pending({
         {cliOnly && (
           <p className="py-2 text-body-sm text-secondary">
             Approve with{" "}
-            <code className="select-all">
-              buzz operator approve {command.id}
+            <code className="select-all break-all">
+              buzz operator --origin {origin} --api admin approve {command.id}
             </code>
-            , with <code>--origin</code> or <code>BUZZ_OPERATOR_ORIGIN</code>{" "}
-            set to the relay's operator origin.
+            . This needs a <code>buzz</code> CLI with{" "}
+            <code>operator approve</code>; the one bundled with Buzz doesn't
+            have it yet.
           </p>
         )}
         <div className="flex flex-wrap gap-4 py-2 text-body-sm">

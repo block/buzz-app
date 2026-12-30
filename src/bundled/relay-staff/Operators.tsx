@@ -37,6 +37,15 @@ const target = (write: OperatorWrite) =>
     ? (write.command.intent as { pubkey: string }).pubkey
     : write.pubkey;
 
+/** The role a write sets, or null for a removal. */
+const changedRole = (write: OperatorWrite) =>
+  write.route === "putOperator"
+    ? write.role
+    : write.route === "proposeCommand" &&
+        write.command.kind === "operator_upsert"
+      ? (write.command.intent as { role: StaffRole }).role
+      : null;
+
 const SOURCES: Record<StaffRoleSource, string> = {
   config: "config",
   owner_fallback: "owner (fallback)",
@@ -73,10 +82,8 @@ export function Operators() {
     (outcome, change, held) => {
       if (!outcome.ok) {
         if (!held) setError(`${what(change)}: ${describe(outcome.failure)}`);
-        if (change.route === "proposeCommand") {
-          commands.recheck(outcome.failure);
-          reload();
-        }
+        commands.recheck(outcome.failure);
+        if (change.route === "proposeCommand") reload();
         return;
       }
       const adds =
@@ -118,8 +125,11 @@ export function Operators() {
     ...(write.held?.sent ? [target(write.held.sent)] : []),
   ];
   const names = usePeople(keys);
-  const what = (sent: OperatorWrite) =>
-    `${sent.route === "deleteOperator" || (sent.route === "proposeCommand" && sent.command.kind === "operator_remove") ? "Remove" : "Change"} ${names.text(target(sent))}`;
+  const what = (sent: OperatorWrite) => {
+    const who = names.text(target(sent));
+    const role = changedRole(sent);
+    return role ? `Set ${who} to ${role}` : `Remove ${who}`;
+  };
 
   const after = (change: Change) => {
     setError("");
@@ -275,11 +285,11 @@ export function Operators() {
             {removing && (
               <AlertDialog
                 title="Remove staff?"
-                description={
+                description={`${
                   removing.pubkey === context.signer
                     ? "You are removing your own staff access. You may not be able to undo this."
                     : `${names.text(removing.pubkey)} (${removing.effectiveRole}) loses relay staff access.`
-                }
+                }${commands.dual ? " A second operator must approve it in Approvals first." : ""}`}
                 onClose={() => setRemoving(null)}
                 actions={
                   <>
@@ -293,7 +303,7 @@ export function Operators() {
                         after({ route: "deleteOperator", pubkey: target });
                       }}
                     >
-                      Remove
+                      {commands.dual ? "Propose" : "Remove"}
                     </Button>
                   </>
                 }

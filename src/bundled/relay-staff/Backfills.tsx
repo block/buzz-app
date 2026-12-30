@@ -116,8 +116,11 @@ const NOT_IN_BUILD = "This relay's build does not include this backfill";
 export function Backfills() {
   const { context } = useSession();
   const [list, reload] = useRead({ route: "listBackfills" }, [context]);
-  const write = useWrite<Control>("backfills", () => reload());
   const commands = useCommands();
+  const write = useWrite<Control>("backfills", (outcome) => {
+    reload();
+    if (!outcome.ok) commands.recheck(outcome.failure);
+  });
   /** Start goes through the command API, which may hold it for approval. */
   const start = useWrite<Proposal>("backfillStart", (outcome) => {
     reload();
@@ -280,7 +283,11 @@ export function Backfills() {
             {starting && (
               <AlertDialog
                 title={`Start ${starting}?`}
-                description="The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                description={
+                  commands.dual
+                    ? "A second operator must approve this start in Approvals. The relay captures the rows to change at that approval and starts writing them. You can pause it later, but not undo it."
+                    : "The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                }
                 onClose={() => setStarting(null)}
                 actions={
                   <>
@@ -301,7 +308,7 @@ export function Backfills() {
                         else run(id, "start");
                       }}
                     >
-                      Start
+                      {commands.dual ? "Propose" : "Start"}
                     </Button>
                   </>
                 }

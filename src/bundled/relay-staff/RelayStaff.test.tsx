@@ -2017,8 +2017,11 @@ it("a pending channel rename is approved from the CLI, not the app", async () =>
     screen.queryByRole("button", { name: `Approve ${summary}` }),
   ).not.toBeInTheDocument();
   expect(
-    screen.getByText(`buzz operator approve ${rename.id}`),
+    screen.getByText(
+      `buzz operator --origin ${origin} --api admin approve ${rename.id}`,
+    ),
   ).toBeInTheDocument();
+  expect(screen.getByText(/the one bundled with Buzz doesn't/)).toBeVisible();
   expect(
     screen.getByRole("button", { name: `Cancel ${summary}` }),
   ).toBeEnabled();
@@ -4722,6 +4725,40 @@ describe("operator commands", () => {
     ]);
   });
 
+  it("an unconfirmed staff change names the role it sets", async () => {
+    routes.proposeCommand = () =>
+      fail({ category: "ambiguous", status: 502, message: "" });
+    await staffWithCommands(() => ok({ signers: 2, commands: [] }));
+    await add();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Set .* to moderator/,
+    );
+  });
+
+  it("a direct staff write refused for dual control re-reads the command list and isn't resent", async () => {
+    routes.probe = () => probe({ role: "operator", canStaff: true });
+    routes.listOperators = () => ok([]);
+    routes.listCommands = () => routeMissing;
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    routes.putOperator = () =>
+      fail({
+        category: "rejected",
+        status: 409,
+        code: "dual_control_required",
+        message: "needs approval",
+      });
+    const reads = sent("listCommands").length;
+    routes.listCommands = () => ok({ signers: 2, commands: [] });
+    await add();
+    await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(sent("listCommands").length).toBeGreaterThan(reads),
+    );
+    expect(sent("putOperator")).toHaveLength(1);
+    expect(sent("proposeCommand")).toHaveLength(0);
+  });
+
   it("Remove under the command API proposes the removal", async () => {
     routes.proposeCommand = () =>
       ok(
@@ -4729,11 +4766,9 @@ describe("operator commands", () => {
       );
     await staffWithCommands(() => ok({ signers: 2, commands: [] }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
-    fireEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Remove",
-      }),
-    );
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/A second operator must approve it/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Propose" }));
     await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
     expect(sent("deleteOperator")).toHaveLength(0);
     const [proposed] = sent("proposeCommand") as Extract<
@@ -4852,11 +4887,11 @@ describe("operator commands", () => {
       });
     const propose = async () => {
       fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
-      fireEvent.click(
-        within(await screen.findByRole("alertdialog")).getByRole("button", {
-          name: "Start",
-        }),
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent(
+        /A second operator must approve this start .* captures the rows to change at that approval/,
       );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Propose" }));
     };
     const started = (patch: Record<string, unknown> = {}) =>
       pendingCommand({ kind: "backfill_start", intent: { id: "a" }, ...patch });
@@ -4916,7 +4951,7 @@ describe("operator commands", () => {
         fireEvent.click(screen.getByRole("button", { name: `Start ${id}` }));
         fireEvent.click(
           within(await screen.findByRole("alertdialog")).getByRole("button", {
-            name: "Start",
+            name: "Propose",
           }),
         );
         await waitFor(() =>

@@ -8,7 +8,7 @@ import type { NavigationScope } from "../../features/navigation/targets";
 export type FocusedConversation = Readonly<{
   scope: NavigationScope;
   channelId: string;
-  /** The thread's root, when the tab in view is a thread. */
+  /** The root of the inline thread or thread tab in view. */
   threadId?: string;
   /** Where it shows: the main view or a side tab. */
   pane: "main" | "side";

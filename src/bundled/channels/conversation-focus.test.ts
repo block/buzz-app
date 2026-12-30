@@ -3,6 +3,7 @@ import {
   createConversationFocus,
   type FocusedConversation,
 } from "./conversation-focus";
+import { focusedConversation } from "./useConversationFocus";
 
 const scope = { viewer: "a".repeat(64), communityOrigin: "https://relay.test" };
 const inView = (channelId: string): FocusedConversation => ({
@@ -40,4 +41,48 @@ it("announces only real changes and ignores a replaced source's retirement", () 
   expect(changed).toHaveBeenCalledTimes(3);
   expect(focus.service.openInSide({ scope, channelId: "gamma" })).toBe(false);
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("reports the visible tab or inline thread in focus order", () => {
+  const inline = { channelId: "linked", threadId: "inline-root" };
+  const tabs = {
+    tabs: [
+      { id: "side", kind: "conversation", channelId: "side-chat" },
+      {
+        id: "main",
+        kind: "thread",
+        channelId: "main-chat",
+        messageId: "main-root",
+        rootId: "main-root",
+        pane: "main",
+      },
+    ],
+    selected: "side",
+    mainSelected: "main",
+    paneOpen: true,
+    setTabs: vi.fn(),
+    select: vi.fn(),
+    selectMain: vi.fn(),
+  } as const;
+
+  expect(focusedConversation(scope, "home", tabs, "side", inline)).toEqual({
+    scope,
+    channelId: "side-chat",
+    pane: "side",
+  });
+  expect(focusedConversation(scope, "home", tabs, "main", inline)).toEqual({
+    scope,
+    channelId: "main-chat",
+    threadId: "main-root",
+    pane: "main",
+  });
+  expect(
+    focusedConversation(
+      scope,
+      "home",
+      { ...tabs, paneOpen: false, mainSelected: undefined },
+      "side",
+      inline,
+    ),
+  ).toEqual({ scope, pane: "main", ...inline });
 });

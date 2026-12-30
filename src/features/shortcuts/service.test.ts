@@ -457,27 +457,59 @@ it("resolves user overrides at match time for plugin and host bindings", async (
   const b = browser(),
     root = new Context(),
     calls: string[] = [];
+  let hint: (() => string | undefined) | undefined;
+  const initialHints: (string | undefined)[] = [];
+  const changes = new Set<() => void>();
+  const observed: (string | undefined)[] = [];
+  const listenerError = new Error("Plugin binding observer failed");
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const overrides = new Map<string, readonly KeyBinding[]>();
   const runtime = new PluginRuntime(root, async (info) => ({
     inject: ["shortcuts"],
     apply(ctx) {
-      ctx.shortcuts.register(
-        shortcut(() => {
+      hint = () => ctx.shortcuts.hint?.("action")?.label;
+      ctx.shortcuts.subscribeBindings?.(() => {
+        throw listenerError;
+      });
+      ctx.shortcuts.subscribeBindings?.(() => observed.push(hint?.()));
+      ctx.shortcuts.register({
+        ...shortcut(),
+        run(event) {
+          expect(event?.metaKey).toBe(true);
           calls.push(`${info.manifest.id}:${info.revision}`);
-        }),
+        },
+      });
+      initialHints.push(hint());
+      expect(ctx.shortcuts.hint?.("action")).toBe(
+        ctx.shortcuts.hint?.("action"),
       );
     },
   }));
   const service = new ShortcutsService(root, b.host, {
     resolve: (key) => overrides.get(key),
+    subscribe(listener) {
+      changes.add(listener);
+      return () => {
+        changes.delete(listener);
+      };
+    },
   });
   try {
     runtime.reconcile([plugin("a")]);
     await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    expect(initialHints).toEqual(["Command K"]);
+    expect(hint?.()).toBe("Command K");
     // No override: the registered default applies.
     b.key("K");
     expect(calls).toEqual(["a:one"]);
     overrides.set("a/action", [{ key: "P", mod: true, shift: true }]);
+    for (const notify of changes) notify();
+    expect(observed).toEqual(["Shift Command P"]);
+    expect(errors).toHaveBeenCalledWith(
+      "Plugin shortcut binding listener failed",
+      listenerError,
+    );
+    expect(hint?.()).toBe("Shift Command P");
     expect(b.key().defaultPrevented).toBe(false);
     expect(b.key("p", { shiftKey: true }).defaultPrevented).toBe(true);
     expect(calls).toEqual(["a:one", "a:one"]);
@@ -485,6 +517,8 @@ it("resolves user overrides at match time for plugin and host bindings", async (
     // across disable, re-enable and replacement.
     runtime.reconcile([]);
     await vi.waitFor(() => expect(service.snapshot()).toHaveLength(0));
+    for (const notify of changes) notify();
+    expect(observed).toEqual(["Shift Command P"]);
     expect(b.key("p", { shiftKey: true }).defaultPrevented).toBe(false);
     runtime.reconcile([plugin("a", "two")]);
     await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
@@ -526,6 +560,7 @@ it("resolves user overrides at match time for plugin and host bindings", async (
     expect(calls).toHaveLength(4);
     remove();
   } finally {
+    errors.mockRestore();
     await runtime.dispose();
     await root.fiber.dispose();
   }
@@ -795,11 +830,16 @@ it("keeps open modals, password fields and recovery chords from keymap scopes", 
   const b = browser(),
     root = new Context(),
     scope = vi.fn(() => true),
-    reload = vi.fn();
+    reload = vi.fn(),
+    pluginShortcut = vi.fn();
   const runtime = new PluginRuntime(root, async () => ({
     inject: ["shortcuts"],
     apply(ctx) {
       ctx.shortcuts.pushScope(scope);
+      ctx.shortcuts.register({
+        ...shortcut(pluginShortcut),
+        allowInEditable: true,
+      });
     },
   }));
   const bindings = createShortcutBindings(window);
@@ -830,6 +870,9 @@ it("keeps open modals, password fields and recovery chords from keymap scopes", 
     // secret after "Reveal private key" makes it a text input.
     b.key("n", plain, [element('<input type="password">')]);
     b.key("n", plain, [element('<input type="text" data-secret-input>')]);
+    b.key("k", {}, [element('<input type="password">')]);
+    b.key("k", {}, [element('<input type="text" data-secret-input>')]);
+    expect(pluginShortcut.mock.calls).toEqual([[], []]);
     // Escape inside an open dialog belongs to the dialog.
     const inDialog = b.key("Escape", plain, [
       element("<button></button>"),

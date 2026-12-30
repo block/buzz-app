@@ -8,6 +8,7 @@ import { hoverMessage } from "./message-actions.mjs";
 // the channel's activity card or Activity, as it claims a link to it, and
 // Back returns to where it was opened. A declined thread opens as before.
 test.use({
+  video: "on",
   pluginFixtures: true,
   enabledPlugins: ["fixture.message-link"],
   productionBroker: true,
@@ -123,6 +124,180 @@ test("a page claims a thread opened from its row, and Back returns to the channe
   await expect(destination(page)).toHaveCount(0);
   await expect.poll(() => offers(page)).toHaveLength(3);
 });
+
+test("a held inline thread counts only after it draws, and the base conversation can open beside it", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const [root] = roots(app);
+  const focus = () =>
+    page.evaluate(() => window.fixtureConversationFocus.snapshot());
+  await expect.poll(focus).toMatchObject({ channelId: "alpha", pane: "main" });
+
+  await holdOffer(page, () => activate(viewThread(page, root)));
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await focus()).toEqual({
+    scope: { viewer: app.viewer, communityOrigin: "https://primary.example" },
+    channelId: "alpha",
+    pane: "main",
+  });
+
+  // Let the hold expire so the thread draws without a page taking the link.
+  await page.clock.runFor(1100);
+  await page.clock.resume();
+  await page.evaluate(() => window.fixtureMessageLinks.release());
+  await expect(
+    sheet(page).getByText(root.content, { exact: true }),
+  ).toBeVisible();
+  await expect.poll(focus).toMatchObject({
+    channelId: "alpha",
+    threadId: root.id,
+    pane: "main",
+  });
+
+  const opened = await page.evaluate(() => {
+    const service = window.fixtureConversationFocus;
+    return service.openInSide({
+      scope: service.snapshot().scope,
+      channelId: "alpha",
+    });
+  });
+  expect(opened).toBe(true);
+  await expect(
+    page.getByRole("tab", { name: "Alpha", selected: true }),
+  ).toBeVisible();
+  await expect.poll(focus).toEqual({
+    scope: { viewer: app.viewer, communityOrigin: "https://primary.example" },
+    channelId: "alpha",
+    pane: "side",
+  });
+});
+
+for (const opening of ["inline address", "declined offer", "wrong hint"]) {
+  test(`a cross-channel reply keeps focus stable (${opening})`, async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.append("primary", "beta", "Linked thread root");
+    const reply = app.append(
+      "primary",
+      "beta",
+      "Linked reply",
+      true,
+      true,
+      root.id,
+    );
+    const scope = {
+      viewer: app.viewer,
+      communityOrigin: "https://primary.example",
+    };
+    const viaOffer = opening === "declined offer";
+    const hint =
+      opening === "wrong hint"
+        ? app.append("primary", "beta", "Unrelated thread root").id
+        : reply.id;
+    const url = `buzz://message?channel=beta&id=${reply.id}`;
+    const link = page.locator(`[data-channel-timeline] a[href="${url}"]`);
+    if (viaOffer) {
+      await decline(page);
+      app.append("primary", "alpha", `Linked reply: <${url}>`);
+      await expect(link).toBeVisible();
+    }
+    const published = await page.evaluate(
+      async ({ scope, replyId, hint, viaOffer }) => {
+        const focus = window.fixtureConversationFocus;
+        const updates = [];
+        const stop = focus.subscribe(() => updates.push(focus.snapshot()));
+        window.readThreadFocus = () => {
+          stop();
+          return updates;
+        };
+        if (viaOffer) return;
+        return window.fixtureNavigation.open({
+          version: 1,
+          kind: "conversation",
+          scope,
+          channelId: "alpha",
+          inline: hint,
+          inlineMessage: replyId,
+          inlineChannel: "beta",
+        });
+      },
+      { scope, replyId: reply.id, hint, viaOffer },
+    );
+    if (viaOffer) {
+      await activate(link);
+      await expect
+        .poll(() => offers(page))
+        .toEqual([
+          {
+            scope,
+            channelId: "beta",
+            messageId: reply.id,
+            threadRootId: root.id,
+          },
+        ]);
+    } else {
+      expect(published.status).toBe("opened");
+    }
+    await expect(
+      sheet(page).getByText("Linked reply", { exact: true }),
+    ).toBeVisible();
+    const actual = {
+      scope,
+      channelId: "beta",
+      pane: "main",
+      threadId: root.id,
+    };
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.fixtureConversationFocus.snapshot()),
+      )
+      .toEqual(actual);
+    const updates = await page.evaluate(() => window.readThreadFocus());
+    const firstBeta = updates.findIndex((entry) => entry?.channelId === "beta");
+    // Before Beta draws, the outgoing Alpha visit may be withdrawn and rebound.
+    expect(
+      updates
+        .slice(0, firstBeta)
+        .every((entry) => !entry || entry.channelId === "alpha"),
+    ).toBe(true);
+    expect(updates.slice(firstBeta)).toEqual([
+      { scope, channelId: "beta", pane: "main" },
+      actual,
+    ]);
+
+    if (opening === "inline address") {
+      const retarget = await page.evaluate(
+        ({ scope, rootId }) =>
+          window.fixtureNavigation.open({
+            version: 1,
+            kind: "conversation",
+            scope,
+            channelId: "alpha",
+            inline: rootId,
+            inlineChannel: "beta",
+          }),
+        { scope, rootId: root.id },
+      );
+      expect(retarget.status).toBe("opened");
+      expect((await state(page)).entry.target).toMatchObject({
+        inline: root.id,
+        inlineChannel: "beta",
+      });
+      await expect(
+        sheet(page).getByText("Linked thread root", { exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.fixtureConversationFocus.snapshot()),
+        )
+        .toEqual(actual);
+    }
+  });
+}
 
 test("a page claims a thread opened from the channel's activity card", async ({
   page,

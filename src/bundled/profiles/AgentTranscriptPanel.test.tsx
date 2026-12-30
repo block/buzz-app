@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it } from "vitest";
 import {
   AgentConversations,
@@ -69,6 +70,18 @@ function setup(target: string, scope = "thread") {
     place: "here",
     config: { scope },
   } as unknown as Agent;
+  /** Like a type's own, it keeps the messages it read when it opened. */
+  const Transcript = ({ of }: { of: string }) => {
+    const [read] = useState(list.channels);
+    return (
+      <>
+        <p>Transcript of {of}</p>
+        {read.map(({ id }) => (
+          <p key={id}>Message in {id}</p>
+        ))}
+      </>
+    );
+  };
   const Activity = ({ conversation, initialTranscript }: AgentViewProps) => (
     <AgentConversations
       harness="Tester"
@@ -77,7 +90,11 @@ function setup(target: string, scope = "thread") {
       close={() => {}}
       opened={useOpenedSession(
         rows,
-        conversation,
+        // Goose looks in the channel too when a thread's session is gone.
+        conversation && {
+          channelId: conversation.channelId,
+          ...(conversation.rootId && { rootId: conversation.rootId }),
+        },
         async () => undefined,
         undefined,
         scope as "thread",
@@ -85,7 +102,7 @@ function setup(target: string, scope = "thread") {
       rows={rows}
       status={() => undefined}
       empty="None."
-      transcript={(row) => <p>Transcript of {row.key}</p>}
+      transcript={(row) => <Transcript of={row.key} />}
     />
   );
   const types = [
@@ -147,7 +164,7 @@ it.each(["shared", "timer", "channel", "threaded"])(
 
 it.each([
   [
-    "a thread without its own session",
+    "a thread whose session is gone while its channel's remains",
     { channelId: "alpha", rootId: "other" },
     "thread",
   ],
@@ -179,7 +196,8 @@ it("reads a community session again once its owner loses another channel", () =>
     transcriptTarget({ agent: pubkey }),
     "community",
   );
-  const before = screen.getByText(/^Transcript of/);
+  expect(screen.getByText("Message in beta")).toBeVisible();
   keepChannels("alpha");
-  expect(screen.getByText(/^Transcript of/)).not.toBe(before);
+  expect(screen.queryByText("Message in beta")).toBeNull();
+  expect(screen.getByText("Message in alpha")).toBeVisible();
 });

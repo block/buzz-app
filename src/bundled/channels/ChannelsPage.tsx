@@ -64,6 +64,7 @@ import {
   type InlineHost,
   placeIn,
   placeLinkedThread,
+  transcriptPanel,
 } from "./placement";
 import {
   openedFromSide,
@@ -2849,8 +2850,9 @@ function ChannelWorkspace({
   const closeInline = (rootId: string) => {
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
+    const entry = navigator?.snapshot().entry;
     const dismissal = inlineDismissal(
-      navigator?.snapshot().entry.target,
+      entry?.target,
       rootId,
       !!routedThread,
       (visits) =>
@@ -2859,7 +2861,19 @@ function ChannelWorkspace({
           inlineLinkNavigation ? [inlineLinkNavigation.entryId] : visits,
         )?.target,
     );
-    if (dismissal) dismissInline(dismissal);
+    if (!entry || !dismissal) return;
+    const { paneShown, side } = tabState.getSelection();
+    // The visit beneath may date from before the transcript moved beside it.
+    if (
+      paneShown &&
+      tabState
+        .getEntries()
+        .some(
+          (item) => panelTabId(item) === side && transcriptPanel(item.panel),
+        )
+    )
+      keepTabForReturn(entry.id, dismissal.fallback, side, "side", true);
+    dismissInline(dismissal);
   };
   // The sheet stays mounted while its address moves from the link's message
   // to the root it read, so the thread isn't read or drawn again.

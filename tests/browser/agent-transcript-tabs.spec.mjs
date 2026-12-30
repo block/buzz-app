@@ -124,6 +124,10 @@ test("a transcript moves beside its thread, and opens over it again once that pa
   await expect(selected(side(page))).toBeVisible();
   await expect(transcript(page)).toHaveCount(1);
 
+  // Closing the thread leaves it there too.
+  await closeThread(page);
+  await expect(thread(page)).toHaveCount(0);
+  await expect(selected(side(page))).toBeVisible();
   await page.goBack();
   await expect(side(page)).toBeHidden();
 
@@ -131,7 +135,6 @@ test("a transcript moves beside its thread, and opens over it again once that pa
   const roots = app.histories
     .get("primary/alpha")
     .filter((row) => row.content.startsWith("Thread root"));
-  await closeThread(page);
   await openThread(page, roots.at(-2));
   await expect(draft(page)).toHaveText("");
   await expect(side(page)).toBeHidden();

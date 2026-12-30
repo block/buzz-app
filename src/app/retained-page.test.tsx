@@ -18,12 +18,14 @@ const page = vi.hoisted(() => ({
   ensure: undefined as (() => (() => void) | undefined) | undefined,
   // The request the page last received, as the page itself holds it.
   navigation: undefined as PageNavigation | undefined,
+  renders: 0,
 }));
 function setGate(gate: boolean | "pending") {
   page.gate = gate;
   for (const listener of page.listeners) listener();
 }
 function Held({ navigation }: PageProps) {
+  page.renders++;
   useEffect(() => {
     page.navigation = navigation;
     if (page.answer) navigation?.complete({ status: "opened" });
@@ -86,6 +88,7 @@ beforeEach(() => {
   page.gate = true;
   page.ensure = undefined;
   page.navigation = undefined;
+  page.renders = 0;
   vi.stubGlobal("matchMedia", (media: string) => ({
     media,
     matches: false,
@@ -562,4 +565,64 @@ it("keeps a deep-linked plugin card visible on readiness and recovers a failed c
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
   expect(await screen.findByRole("button", { name: "Gated" })).toBeVisible();
+});
+
+it("keeps a covered workspace page still across Settings sections and renders it again on return", async () => {
+  const current = start({
+    version: 1,
+    kind: "page",
+    pluginId: "test.held",
+    pageId: "held",
+  });
+  expect(await screen.findByText("Held content")).toBeVisible();
+  await waitFor(() =>
+    expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+
+  act(
+    () =>
+      void current.navigation.open({
+        version: 1,
+        kind: "settings",
+        section: "appearance",
+      }),
+  );
+  expect(await screen.findByRole("dialog", { name: "Settings" })).toBeVisible();
+  await waitFor(() =>
+    expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+  const rendersWhileCovered = page.renders;
+
+  act(
+    () =>
+      void current.navigation.open({
+        version: 1,
+        kind: "settings",
+        section: "notifications",
+      }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+  expect(page.renders).toBe(rendersWhileCovered);
+
+  await act(async () => {
+    current.navigation.back();
+  });
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target).toMatchObject({
+      kind: "settings",
+      section: "appearance",
+    }),
+  );
+  await act(async () => {
+    current.navigation.back();
+  });
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target).toMatchObject({
+      kind: "page",
+      pageId: "held",
+    }),
+  );
+  expect(page.renders).toBeGreaterThan(rendersWhileCovered);
 });

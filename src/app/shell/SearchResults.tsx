@@ -3470,6 +3470,7 @@ export function SearchResults({
             !guideOpen &&
             !!query.trim() &&
             (messagesPending || directoryPending),
+          late: pluginPending,
           onMove: () => setMovedFor(searchKey),
           unsearched: guideOpen
             ? undefined

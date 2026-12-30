@@ -164,6 +164,9 @@ export type SearchPeek = {
   hints?: ReactNode;
   /** Results that may still arrive, so the list is busy. */
   busy?: boolean;
+  /** A slower source may still answer. The list isn't busy for it, but a
+   * reopened search waits for the row it was left on. */
+  late?: boolean;
   /** Groups whose source hasn't searched this text as typed (a last word
    * too short to search messages, say), so they may still come back, each
    * with the reason shown while it's chosen. */
@@ -400,6 +403,7 @@ export function SearchChoices({
     merged.splice(index < 0 ? merged.length : index, 0, group);
   }
   const place = views?.place;
+  const arriving = !!peek?.busy || !!peek?.late;
   // Peek: Top results, or one group whole.
   const [peekScope, setPeekScope] = useState(place?.scope);
   // Once the person moves, the groups shown keep their places for this text,
@@ -552,8 +556,8 @@ export function SearchChoices({
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
-    initialPending: !!peek?.busy,
-    ...(place?.key && (peek?.busy || keys.includes(place.key))
+    initialPending: arriving,
+    ...(place?.key && (arriving || keys.includes(place.key))
       ? { initial: place.key }
       : place?.top
         ? { initial: "" }
@@ -685,7 +689,7 @@ export function SearchChoices({
   };
   const finishRestore = (content: HTMLElement, target: number) => {
     // Rows still to come may land above these.
-    if (!peek?.busy && Math.abs(content.scrollTop - target) <= 1)
+    if (!arriving && Math.abs(content.scrollTop - target) <= 1)
       restore.current = 0;
   };
   /** Rows not drawn yet have guessed heights, so virtua holds the kept row in
@@ -731,12 +735,12 @@ export function SearchChoices({
     const target = restore.current;
     restoreScroll();
     restore.current = target;
-  }, [destinations.length, peek?.busy]);
+  }, [destinations.length, arriving]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useEffect(() => {
     restoreScroll();
     settle();
-  }, [destinations.length, peek?.busy]);
+  }, [destinations.length, arriving]);
   const shown = useRef(onRowsShown);
   shown.current = onRowsShown;
   const watching = !!onRowsShown;

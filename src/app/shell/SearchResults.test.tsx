@@ -57,7 +57,7 @@ import type {
   DecisionRequest,
   Decisions,
 } from "../../features/decisions/service";
-import type { SearchGroup } from "./SearchChoices";
+import type { SearchGroup, SearchPlace } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
 import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
@@ -14153,26 +14153,44 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
   };
   const open = vi.fn();
   const openAsk = vi.fn();
+  const place: SearchPlace = { top: 0, key: "" };
+  const doc = (id: string, label: string) => ({
+    id,
+    label,
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.docs",
+      pageId: id,
+      scope,
+    },
+  });
+  const docs = {
+    items: [doc("doc", "Zebra release"), doc("more", "Zebra notes")],
+  };
   try {
-    render(
-      <SearchResults
-        session={session}
-        query="zebra"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        supplements={{
-          entries: [entry],
-          scope,
-          pagePresentation: () => ({ icon: ChatCircleIcon }),
-          open,
-        }}
-        openNewMessage={vi.fn()}
-        openConversation={vi.fn()}
-        openAsk={openAsk}
-        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
-      />,
-    );
+    const search = () =>
+      render(
+        <SearchResults
+          session={session}
+          query="zebra"
+          onQueryChange={() => {}}
+          input={createRef()}
+          pages={[]}
+          supplements={{
+            entries: [entry],
+            scope,
+            pagePresentation: () => ({ icon: ChatCircleIcon }),
+            open,
+          }}
+          openNewMessage={vi.fn()}
+          openConversation={vi.fn()}
+          openAsk={openAsk}
+          views={{ resultsLabel: "Search results", place }}
+          sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+        />,
+      );
+    const first = search();
     await waitFor(() =>
       expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
         /No /,
@@ -14183,23 +14201,7 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
       key: "Enter",
     });
     expect(openAsk).not.toHaveBeenCalled();
-    await act(async () =>
-      answer({
-        items: [
-          {
-            id: "doc",
-            label: "Zebra release",
-            target: {
-              version: 1,
-              kind: "page",
-              pluginId: "example.docs",
-              pageId: "doc",
-              scope,
-            },
-          },
-        ],
-      }),
-    );
+    await act(async () => answer(docs));
     await screen.findByRole("group", { name: "Docs" });
     await afterShift();
     expect(open).not.toHaveBeenCalled();
@@ -14208,6 +14210,21 @@ it("offers no Ask while a plugin still answers, and opens its row only once show
     });
     expect(open).toHaveBeenCalledOnce();
     expect(openAsk).not.toHaveBeenCalled();
+
+    // Reopened on the second, it is still the one highlighted when the plugin
+    // answers after everything else.
+    fireEvent.click(screen.getByRole("option", { name: /Zebra notes/ }));
+    first.unmount();
+    search();
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    await act(async () => answer(docs));
+    expect(
+      await screen.findByRole("option", { name: /Zebra notes/ }),
+    ).toHaveAttribute("aria-selected", "true");
   } finally {
     cleanup();
     owner.dispose();

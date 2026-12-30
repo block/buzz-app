@@ -1,5 +1,5 @@
 import { FadingLabel } from "./FadingLabel";
-import { RowEnd, rowEndActions, rowEndHost } from "./RowEnd";
+import { RowEnd, type RowEndActions, rowEndHost } from "./RowEnd";
 import { sidebarHome } from "./sidebar-sections";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
 import {
@@ -68,7 +68,8 @@ export function ChannelSidebarRow({
   mark,
   menuAction,
   rowActionKind,
-  trailingActionCount = 1,
+  rowEndActions = "shift",
+  trailingActionCount,
   actionMenuOpen = false,
   onSelect,
   navigation,
@@ -116,7 +117,9 @@ export function ChannelSidebarRow({
   mark?: ReactNode;
   menuAction?: ReactNode;
   rowActionKind?: "channel" | "solo" | "card" | undefined;
-  /** Number of compact trailing action buttons revealed on hover. */
+  /** Whether the revealed controls move the badge over or take its place. */
+  rowEndActions?: RowEndActions | undefined;
+  /** Number of compact trailing action buttons revealed on hover for `card` rows. */
   trailingActionCount?: number | undefined;
   actionMenuOpen?: boolean;
   onSelect: (id: string) => void;
@@ -485,7 +488,7 @@ export function ChannelSidebarRow({
       data-selected={rowSelected || undefined}
       data-multiline={hasSubtitle || undefined}
       data-row-action={rowActionKind}
-      data-row-end-actions={rowActionKind && rowEndActions(trailingActionCount)}
+      data-row-end-actions={rowActionKind && rowEndActions}
       data-action-menu-open={actionMenuOpen || undefined}
       onPointerEnter={rowButtonsLent ? refresh : undefined}
       {...trackRowFocus}

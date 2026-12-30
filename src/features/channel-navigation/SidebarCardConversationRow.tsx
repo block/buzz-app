@@ -908,6 +908,7 @@ export function SidebarCardConversationRow({
         tooltip={dmAgentsLabel}
         menuAction={trailingActions}
         rowActionKind={trailingActionCount > 0 ? "card" : undefined}
+        rowEndActions={actions.length > 0 ? "swap" : "shift"}
         trailingActionCount={trailingActionCount}
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}

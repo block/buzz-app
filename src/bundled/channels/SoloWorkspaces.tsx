@@ -16,7 +16,7 @@ import { sidebarDropRowKinds } from "./sidebar-sections";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
-import { rowEndActions, rowEndHost } from "./RowEnd";
+import { type RowEndActions, rowEndHost } from "./RowEnd";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
 import { SoloChatName } from "./SoloChatName";
 import { canEditLifetime } from "../../features/solo/Lifetime";
@@ -1520,7 +1520,9 @@ function ChatActionsMenu({
           <div
             className={className}
             data-solo-menu-id={id}
-            data-row-end-actions={inRow ? rowEndActions(1) : undefined}
+            data-row-end-actions={
+              inRow ? ("shift" satisfies RowEndActions) : undefined
+            }
             data-action-menu-open={(inRow && overflowOpen) || undefined}
           />
         }

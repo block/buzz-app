@@ -356,8 +356,12 @@
   background: var(--surface-control);
 }
 
-.publisherPluginIcon:has(> img:not([hidden])) > :not(img) {
-  visibility: hidden;
+.publisherPluginIcon:has(> img:not([hidden])) {
+  --plugin-icon-fallback: hidden;
+}
+/* Unset, the variable leaves visibility inherited. */
+.publisherPluginIcon > :not(img) {
+  visibility: var(--plugin-icon-fallback);
 }
 
 .publisherPluginIcon img {

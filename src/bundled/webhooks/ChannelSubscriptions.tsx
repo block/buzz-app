@@ -110,6 +110,7 @@ type Channel = {
 type Directory = ReturnType<typeof useIntegrations> & {
   identity: ReturnType<typeof useIdentities>;
   subscriptions: Subscription[];
+  reusable: ReturnType<typeof useReusable>;
   archiveState:
     | ReturnType<NonNullable<Session["archives"]>["snapshot"]>
     | undefined;
@@ -163,6 +164,7 @@ function IntegrationPicker({
   error,
   retry,
   subscriptions,
+  reusable,
   identity,
   selected,
   archiveState,
@@ -179,10 +181,6 @@ function IntegrationPicker({
     void archives?.refresh();
   }, [archives]);
   const [showAll, setShowAll] = useState(false);
-  const reusable = useReusable(
-    session,
-    integrations?.map(({ agent }) => agent),
-  );
 
   const archiveError =
     archiveState?.status === "error" && archiveState.readAt === undefined;
@@ -621,6 +619,11 @@ function ChannelSubscriptions(channel: Channel) {
   // A refresh retains the last authority. Keep the actions mounted but disabled
   // until the new role is confirmed.
   const manager = members.available && roles.authority.canManage;
+  // Read before the dialog opens, so it can start on the picker.
+  const reusable = useReusable(
+    session,
+    manager ? directory.integrations?.map(({ agent }) => agent) : undefined,
+  );
   const canManage = manager && roles.status === "ready" && inventory;
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
@@ -750,7 +753,13 @@ function ChannelSubscriptions(channel: Channel) {
       {action && (
         <SubscriptionDialog
           {...channel}
-          directory={{ ...directory, subscriptions, identity, archiveState }}
+          directory={{
+            ...directory,
+            subscriptions,
+            reusable,
+            identity,
+            archiveState,
+          }}
           action={action}
           canManage={canManage}
           readOnly={readOnly}

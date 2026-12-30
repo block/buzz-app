@@ -346,7 +346,7 @@ function must<T>(value: T | null | undefined): T {
 const combobox = (name: string) => screen.getByRole("combobox", { name });
 async function optionsOf(name: string) {
   const user = userEvent.setup();
-  await user.click(combobox(name));
+  await user.click(await screen.findByRole("combobox", { name }));
   const found = (await screen.findAllByRole("option")).map(
     (option) => option.getAttribute("aria-label") ?? option.textContent,
   );
@@ -358,7 +358,7 @@ async function optionsOf(name: string) {
 }
 async function choose(name: string, option: string) {
   const user = userEvent.setup();
-  await user.click(combobox(name));
+  await user.click(await screen.findByRole("combobox", { name }));
   await user.click(await screen.findByRole("option", { name: option }));
 }
 

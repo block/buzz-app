@@ -594,20 +594,25 @@ function ChannelWorkspace({
   }, [queries, list.status]);
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [contentReadyChannel, setContentReadyChannel] = useState<string>();
+  const readyChannel = useRef<string>(undefined);
   const listedChannel = useRef<string>(undefined);
   const contentReadyDemand = useRef<{
     channelId: string | undefined;
+    hasNavigation: boolean;
     needsState: boolean;
     contextHolding: boolean;
   }>({
     channelId: undefined,
+    hasNavigation: false,
     needsState: false,
     contextHolding: false,
   });
   const handleContentReady = useCallback((channelId: string) => {
     const demand = contentReadyDemand.current;
     if (channelId !== demand.channelId) return;
-    if (!demand.contextHolding) listedChannel.current = channelId;
+    readyChannel.current = channelId;
+    if (demand.hasNavigation && !demand.contextHolding)
+      listedChannel.current = channelId;
     if (demand.needsState) setContentReadyChannel(channelId);
   }, []);
   const [composerFocus, setComposerFocus] = useState(0);
@@ -3736,7 +3741,7 @@ function ChannelWorkspace({
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
   const contentReady =
-    contentReadyChannel === currentId || listedChannel.current === currentId;
+    contentReadyChannel === currentId || readyChannel.current === currentId;
   const needsContentReady =
     channelNotice ||
     current?.viewerRole === "guest" ||
@@ -3745,15 +3750,27 @@ function ChannelWorkspace({
     secondary.items.length > 0 ||
     secondary.mainItems.length > 0;
   useLayoutEffect(() => {
+    if (readyChannel.current !== currentId) readyChannel.current = undefined;
     if (listedChannel.current !== currentId) listedChannel.current = undefined;
-    if (!contextHolding && contentReadyChannel === currentId)
+    if (
+      navigation &&
+      !contextHolding &&
+      (contentReadyChannel === currentId || readyChannel.current === currentId)
+    )
       listedChannel.current = currentId;
     contentReadyDemand.current = {
       channelId: currentId,
+      hasNavigation: !!navigation,
       needsState: needsContentReady,
       contextHolding,
     };
-  }, [currentId, contextHolding, contentReadyChannel, needsContentReady]);
+  }, [
+    currentId,
+    navigation,
+    contextHolding,
+    contentReadyChannel,
+    needsContentReady,
+  ]);
   const archivedMessage =
     current?.readOnly && !current.cached && current.viewerRole !== "guest"
       ? "This channel is archived and read-only."

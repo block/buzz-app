@@ -19,7 +19,7 @@ import {
   pendingAnswer,
   proposal,
   useCommands,
-  useProposed,
+  usePending,
   type Proposal,
 } from "./Approvals";
 import { LastWrite } from "./recovery";
@@ -124,7 +124,9 @@ export function Backfills() {
     if (outcome.ok) commands.reload();
     else commands.recheck(outcome.failure);
   });
-  const proposed = useProposed(commands.list, pendingAnswer(start.held));
+  const pending = usePending();
+  const answered = pendingAnswer(start.held);
+  const proposed = answered && pending.has(answered) ? answered : null;
   // Once the proposal is over, its result is on the backfill's row.
   const [shownProposal, setShownProposal] = useState(proposed);
   useEffect(() => {
@@ -134,15 +136,10 @@ export function Backfills() {
   }, [proposed, shownProposal, reload]);
   /** Backfills with a start awaiting approval, whoever proposed it. */
   const awaiting = new Set(
-    commands.list.state === "ok"
-      ? commands.list.value.commands.flatMap((command) =>
-          command.kind === "backfill_start"
-            ? [command.intent.id as string]
-            : [],
-        )
-      : [],
+    [...pending.values()].flatMap((command) =>
+      command.kind === "backfill_start" ? [command.intent.id as string] : [],
+    ),
   );
-  if (proposed) awaiting.add(startOf(start.held?.sent ?? null) ?? "");
   const refresh = () => {
     reload();
     commands.reload();

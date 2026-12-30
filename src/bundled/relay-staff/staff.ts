@@ -8,6 +8,7 @@ import type {
 } from "../../features/relay-staff/contract";
 import { unsupported } from "../../features/relay-staff/contract";
 import type { RoleAnswer } from "./role";
+import { createPending, type Pending } from "./pending";
 import { createWrites, type Writes } from "./writes";
 
 /** The selected community relay and the identity that would sign for it. */
@@ -43,6 +44,7 @@ export function createStaff(
   const listeners = new Set<() => void>();
   const access = new Map<string, Access>();
   const writes = new Map<string, Writes>();
+  const pending = new Map<string, Pending>();
   let discovery: Discovery | null = null;
   let retained = 0;
   let disposed = false;
@@ -263,6 +265,16 @@ export function createStaff(
         writes.set(id, held);
       }
       return held;
+    },
+    /** Pending commands for exactly this context; see `createPending`. */
+    pending(context: StaffContext) {
+      const id = key(context);
+      let known = pending.get(id);
+      if (!known) {
+        known = createPending();
+        pending.set(id, known);
+      }
+      return known;
     },
     access(context: StaffContext) {
       return access.get(key(context)) ?? null;

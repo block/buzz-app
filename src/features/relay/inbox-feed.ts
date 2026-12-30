@@ -424,11 +424,16 @@ export function createInboxFeed({
           deadlineMs: LARGE_READ_DEADLINE_MS,
         };
         const shown = new Set<string>();
+        /** Linked events the last `load` could not admit, and the first error. */
+        let refused: RelayEvent[] = [];
+        let refusal: unknown;
         /** Settles the page's mentions and admits them, leaving out those that
-         * fail; resolves to the first such error. */
+         * fail; resolves to the first error from settling. Events an earlier
+         * page had refused are tried again beside it: an update can name a
+         * mention on each page. */
         const load = async (
           page: readonly RelayEvent[],
-          viaGroup: boolean,
+          viaGroup: ReadonlySet<string>,
         ): Promise<unknown> => {
           const mentions = page
             .filter(
@@ -438,7 +443,7 @@ export function createInboxFeed({
           arrivals ??= { targets: new Set(), updates: new Map() };
           for (const event of mentions) arrivals.targets.add(event.id);
           const settled: RelayEvent[] = [];
-          let failure = await settle(
+          const failure = await settle(
             mentions,
             settled,
             owned.signal,
@@ -453,12 +458,13 @@ export function createInboxFeed({
               admit(
                 events,
                 owned.signal,
-                viaGroup ? events.filter(grouped).map((event) => event.id) : [],
+                events.flatMap(({ id }) => (viaGroup.has(id) ? [id] : [])),
               );
               for (const event of events) shown.add(event.id);
             } catch (error) {
               if (sets.length === 1) {
-                failure ??= error;
+                refusal ??= error;
+                refused.push(...events);
                 return;
               }
               const middle = Math.ceil(sets.length / 2);
@@ -466,6 +472,9 @@ export function createInboxFeed({
               admitSets(sets.slice(middle));
             }
           };
+          settled.push(...refused);
+          refused = [];
+          refusal = undefined;
           // In one pass, so Activity changes once.
           const late = arrived(settled.map((event) => event.id));
           for (const batch of admissionBatches([...settled, ...late]))
@@ -485,7 +494,7 @@ export function createInboxFeed({
           )
         ).filter(direct);
         if (!current()) return;
-        let failure = await load(page, false);
+        let failure = await load(page, new Set());
         if (!current()) return;
         // The viewer's own mentions are shown first, so no failure or retry of
         // the group read holds them back.
@@ -497,23 +506,23 @@ export function createInboxFeed({
               current,
             );
             if (!current()) return;
-            groupMentions.mark(
-              found
-                .filter((event) => grouped(event) && shown.has(event.id))
-                .map((event) => event.id),
+            const viaGroup = new Set(
+              found.filter(grouped).map((event) => event.id),
             );
+            groupMentions.mark([...viaGroup].filter((id) => shown.has(id)));
             // Admitting these can evict a direct mention with its edits, so
             // its copy here must not return without them.
             const own = new Set(page.map((event) => event.id));
             const groupFailure = await load(
               found.filter((event) => !own.has(event.id)),
-              true,
+              viaGroup,
             );
             failure ??= groupFailure;
           } catch (error) {
             failure ??= error;
           }
         if (!current()) return;
+        failure ??= refusal;
         if (failure) throw failure;
         publish({ status: "ready", error: undefined, transient: undefined });
       } catch (error) {

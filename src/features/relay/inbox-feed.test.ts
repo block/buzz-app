@@ -696,6 +696,55 @@ it("still reads group mentions when one direct mention's edits fail, and retries
   expect(h.session.inboxFeed.snapshot().status).toBe("ready");
   expect(rows(h)).toHaveLength(3);
 });
+it.each(["stored", "live"])(
+  "applies a %s deletion naming both a direct mention and a group mention",
+  async (when) => {
+    const direct: RelayEvent[] = [];
+    const h = answering(
+      () => direct,
+      () => [...direct, grouped],
+    );
+    const grouped = message(h.alice, "room", "@team look", 20, [
+      ["g", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    const mention = addressed(h, "deleted", 21);
+    const other = addressed(h, "kept", 22);
+    direct.push(other, mention);
+    const deletion = signed(h.alice, {
+      kind: 5,
+      content: "",
+      created_at: 23,
+      tags: [
+        ["h", "room"],
+        ["e", mention.id],
+        ["e", grouped.id],
+      ],
+    });
+    const answer = h.query.getMockImplementation();
+    let sent = false;
+    h.query.mockImplementation(async (filters) => {
+      const ids = filters[0]?.["#e"];
+      if (filters[0]?.["#t"])
+        // The unrelated mention is not held back.
+        expect(rows(h).map((row) => row.messageId)).toEqual([other.id]);
+      if (ids && when === "live" && !sent) {
+        sent = true;
+        h.live.receive([deletion]);
+      }
+      return when === "stored" &&
+        filters[0]?.until === undefined &&
+        ids?.some((id) => id === mention.id || id === grouped.id)
+        ? [deletion]
+        : (answer?.(filters) ?? []);
+    });
+    await h.session.inboxFeed.ensure();
+    expect(h.session.inboxFeed.snapshot()).toMatchObject({
+      status: "ready",
+      error: undefined,
+    });
+    expect(rows(h).map((row) => row.messageId)).toEqual([other.id]);
+  },
+);
 it("retries a group mention's failed edits apart from direct mentions, which it never holds back", async () => {
   const direct: RelayEvent[] = [];
   const h = answering(

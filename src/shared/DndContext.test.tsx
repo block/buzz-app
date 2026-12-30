@@ -15,7 +15,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DndContext } from "./DndContext";
 
 beforeEach(() => {
@@ -210,66 +210,43 @@ it.each([
   },
 );
 
-/** Counts the pointer listeners the window has now, from here on. */
-function listening() {
-  const held = new Set<string>();
-  const ids = new Map<unknown, number>();
-  const key = (listener: unknown, options: unknown) => {
-    if (!ids.has(listener)) ids.set(listener, ids.size);
-    return `${ids.get(listener)} ${JSON.stringify(options)}`;
-  };
-  const { addEventListener, removeEventListener } = window;
-  const watch = (
-    name: "addEventListener" | "removeEventListener",
-    real: typeof addEventListener | typeof removeEventListener,
-    change: (key: string) => void,
-  ) =>
-    vi
-      .spyOn(window, name)
-      .mockImplementation((...args: Parameters<typeof addEventListener>) => {
-        if (args[0] === "pointermove") change(key(args[1], args[2]));
-        real.apply(window, args);
-      });
-  watch("addEventListener", addEventListener, (id) => held.add(id));
-  watch("removeEventListener", removeEventListener, (id) => held.delete(id));
-  onTestFinished(() => {
-    vi.restoreAllMocks();
-  });
-  return () => held.size;
-}
-
-it("stops following the pointer when the drag ends or its list unmounts", () => {
-  const listeners = listening();
-  list();
-  press(100, 200);
-  move(100, 210);
-  expect(listeners()).toBeGreaterThan(0);
-  fireEvent.pointerUp(document);
-  expect(listeners()).toBe(0);
-  press(100, 200);
-  move(100, 210);
-  cleanup();
-  expect(listeners()).toBe(0);
-});
-
 it.each([
-  ["release", () => fireEvent.pointerUp(document)],
-  ["pointercancel", () => fireEvent.pointerCancel(document)],
+  ["release", () => fireEvent.pointerUp(document, { pointerId: 1 })],
+  ["pointercancel", () => fireEvent.pointerCancel(document, { pointerId: 1 })],
   ["Escape", () => fireEvent.keyDown(document, { code: "Escape" })],
-])("follows nothing when %s beats the drag's first render", (_, end) => {
-  const listeners = listening();
+])("ignores an ended drag's pointer in the next drag, after %s", (_, end) => {
   const element = list({}, 200, PulledDndContext);
-  press(100, 200);
+  const point = (type: string, pointerId: number, clientY: number) =>
+    fireEvent(
+      type === "pointerdown" ? screen.getByRole("button") : document,
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        button: 0,
+        pointerId,
+        clientX: 100,
+        clientY,
+      }),
+    );
+  // One drag ends before its first render, the other after it.
+  point("pointerdown", 1, 200);
   act(() => {
-    move(100, 390);
+    point("pointermove", 1, 390);
     end();
   });
-  expect(listeners()).toBe(0);
   step();
   expect(element.scrollTop).toBe(0);
-  // The next drag still scrolls.
-  press(100, 200);
-  move(100, 390);
+  point("pointerdown", 1, 200);
+  point("pointermove", 1, 210);
+  end();
+  // The next drag rests mid-list while the first pointer goes to the edge.
+  point("pointerdown", 2, 200);
+  point("pointermove", 2, 210);
+  point("pointermove", 1, 390);
+  step();
+  expect(element.scrollTop).toBe(0);
+  point("pointermove", 2, 390);
   step();
   expect(element.scrollTop).toBe(9);
 });

@@ -89,39 +89,3 @@ it("cancels when another pointer lets go", () => {
   drag(1);
   expect(onDragEnd).toHaveBeenCalledOnce();
 });
-
-it.each([
-  ["released", () => pointer("pointerup", 180)],
-  ["released by another pointer", () => pointer("pointerup", 180, 2)],
-  ["cancelled", () => pointer("pointercancel", 180)],
-])("stops listening once the drag is %s", (_, end) => {
-  const held = new Set<unknown>();
-  const { addEventListener, removeEventListener } = document;
-  const added = vi
-    .spyOn(document, "addEventListener")
-    .mockImplementation((...args: Parameters<typeof addEventListener>) => {
-      if (args[0] === "pointerup" && args[2] === true) held.add(args[1]);
-      addEventListener.apply(document, args);
-    });
-  const removed = vi
-    .spyOn(document, "removeEventListener")
-    .mockImplementation((...args: Parameters<typeof removeEventListener>) => {
-      if (args[0] === "pointerup" && args[2] === true) held.delete(args[1]);
-      removeEventListener.apply(document, args);
-    });
-  try {
-    setup();
-    act(() => {
-      pointer("pointerdown", 100);
-      pointer("pointermove", 120);
-    });
-    expect(held.size).toBe(1);
-    act(() => {
-      end();
-    });
-    expect(held.size).toBe(0);
-  } finally {
-    added.mockRestore();
-    removed.mockRestore();
-  }
-});

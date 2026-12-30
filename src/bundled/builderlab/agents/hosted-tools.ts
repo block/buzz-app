@@ -19,9 +19,11 @@ const IDLE_MS = 2000;
 const MAX_BACKOFF_MS = 30_000;
 /** How often a finished call looks for the lease of its next claim. */
 const LEASE_WAIT_MS = 250;
-/** How long an answer that a server has no tool calls for an agent holds.
- * Beekeeper can come to serve the agent without a new sign-in here. */
-const ABSENT_MS = 5 * 60_000;
+/** How long an agent is not asked after its server answered that it has no
+ * tool calls for it. Beekeeper answers so for a server without the routes,
+ * and also for one refused request of an agent it serves, so the answer is
+ * a reason to wait and not a lasting fact. */
+const ABSENT_MS = 30_000;
 /** How long Beekeeper keeps offering a call. A call made before this app
  * started or signed in is gone after this long, so an agent with no turn in
  * view is asked only until then. */

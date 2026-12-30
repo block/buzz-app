@@ -297,13 +297,13 @@ it("reports a tool failure, and leaves a call that sign-out stopped for a later 
   stop();
 });
 
-it("stops asking a server that has no tool call routes", async () => {
+it("stops asking, for a while, a server that has no tool call routes", async () => {
   const h = await fixture();
   h.claimToolCall.mockRejectedValue(
     Object.assign(new Error("missing"), { status: 404 }),
   );
   const stop = h.start();
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(20_000);
   expect(h.claimToolCall).toHaveBeenCalledTimes(1);
   // With no server left to ask, activity is no longer observed.
   expect(h.activate).toHaveBeenCalledTimes(1);
@@ -312,14 +312,14 @@ it("stops asking a server that has no tool call routes", async () => {
   expect(h.release).toHaveBeenCalledTimes(1);
 });
 
-it("asks a server without the routes again after a while and on a new connection", async () => {
+it("asks an agent that its server refused again after a while and on a new connection", async () => {
   const h = await fixture();
   h.claimToolCall.mockRejectedValue(
     Object.assign(new Error("missing"), { status: 404 }),
   );
   h.turns.push({ agent: agent.pubkey, state: "working", timestamp: 0 });
   const stop = h.start();
-  await vi.advanceTimersByTimeAsync(299_000);
+  await vi.advanceTimersByTimeAsync(29_000);
   expect(h.claimToolCall).toHaveBeenCalledTimes(1);
   // The answer is old: the agent's turn is reason to ask once more.
   await vi.advanceTimersByTimeAsync(1000);

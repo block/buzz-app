@@ -386,7 +386,9 @@ struct Command {
     executed_at: Option<String>,
     receipt: Option<Value>,
     status: CommandStatus,
-    signers_required: u8,
+    /// The relay may send null; the app never reads it.
+    #[allow(dead_code)]
+    signers_required: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +413,15 @@ impl TryFrom<u8> for Signers {
 /// A command answer for `id` in one of `statuses`.
 fn command(v: &Value, id: &str, statuses: &[CommandStatus]) -> Option<Command> {
     let command = Command::deserialize(v).ok()?;
+    // A start's receipt is the direct start route's answer, with its outcomes.
+    let receipt_ok = command.kind != "backfill_start"
+        || command.receipt.as_ref().is_none_or(|receipt| {
+            ControlEcho::deserialize(receipt)
+                .is_ok_and(|echo| settled(BackfillAction::Start, &echo.outcome))
+        });
+    if !receipt_ok {
+        return None;
+    }
     (uuid::Uuid::parse_str(id).ok() == Some(command.id) && statuses.contains(&command.status))
         .then_some(command)
 }
@@ -580,6 +591,15 @@ pub(super) fn rejection(
             ..
         })
     );
+    let command_route = matches!(
+        request,
+        Some(
+            StaffRequest::ListCommands {}
+                | StaffRequest::ProposeCommand { .. }
+                | StaffRequest::ApproveCommand { .. }
+                | StaffRequest::CancelCommand { .. }
+        )
+    );
     let ErrorBody { code, message, .. } = match serde_json::from_slice::<Envelope>(body) {
         Ok(envelope)
             if start && status == 409 && envelope.error.code == "dual_control_required" =>
@@ -595,7 +615,8 @@ pub(super) fn rejection(
     let well_formed = !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     let matches_status = match status {
         401 => challenge && code == "unauthorized",
-        403 => code == "forbidden",
+        // The command routes answer `not_operator` to a non-operator.
+        403 => code == "forbidden" || (command_route && code == "not_operator"),
         _ => true,
     };
     (well_formed && matches_status).then_some((code, message))

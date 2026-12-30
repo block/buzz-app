@@ -2117,6 +2117,16 @@ fn command_json(id: &str, kind: &str, intent: &str, status: &str) -> String {
     )
 }
 
+/// An executed `backfill_start` whose receipt answers `outcome`.
+fn start_executed(outcome: &str) -> String {
+    command_json(ID, "backfill_start", r#"{"id":"notes"}"#, "executed").replace(
+        r#""receipt":null"#,
+        &format!(
+            r#""receipt":{{"id":"notes","action":"start","requestId":"{ID}","outcome":"{outcome}","replayed":false,"detail":null}}"#
+        ),
+    )
+}
+
 fn propose(command: Value) -> StaffRequest {
     request(json!({ "route": "proposeCommand", "requestId": ID, "command": command }))
 }
@@ -2244,6 +2254,24 @@ async fn command_answers_settle_only_when_they_echo_the_request() {
             command_json(ID, "operator_remove", &remove, "executed"),
             false,
         ),
+        // The relay may send a null `signers_required`.
+        (
+            request(json!({ "route": "approveCommand", "id": ID })),
+            command_json(ID, "operator_remove", &remove, "executed")
+                .replace(r#""signers_required":2"#, r#""signers_required":null"#),
+            true,
+        ),
+        // A start's receipt must carry one of the start route's outcomes.
+        (
+            request(json!({ "route": "approveCommand", "id": ID })),
+            start_executed("applied"),
+            true,
+        ),
+        (
+            request(json!({ "route": "approveCommand", "id": ID })),
+            start_executed("exploded"),
+            false,
+        ),
     ];
     let fixture = fixture(
         cases
@@ -2294,11 +2322,36 @@ async fn command_refusals_and_dual_control_are_definite_rejections() {
             Category::Rejected,
             Some("cancelled"),
         ),
+        // The relay's answer when approving a start this build can't run.
         (
             &approve,
-            beta_error("409 Conflict", "backfill_conflict", false),
+            reply(
+                "409 Conflict",
+                "application/json",
+                &format!(
+                    r#"{{"error":{{"code":"backfill_not_in_build","message":"this relay build has no definition for the backfill","requestId":"{ID}"}}}}"#
+                ),
+            ),
             Category::Rejected,
-            Some("backfill_conflict"),
+            Some("backfill_not_in_build"),
+        ),
+        // A command route's non-operator answer is a refusal; a gateway's
+        // uncoded 403 is not the relay's.
+        (
+            &approve,
+            beta_error("403 Forbidden", "not_operator", false),
+            Category::Forbidden,
+            Some("not_operator"),
+        ),
+        (
+            &approve,
+            reply(
+                "403 Forbidden",
+                "application/json",
+                r#"{"gateway":"denied"}"#,
+            ),
+            Category::Ambiguous,
+            None,
         ),
         (
             &put,

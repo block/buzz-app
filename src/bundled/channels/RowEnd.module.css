@@ -3,9 +3,7 @@
 
    - A mark keeps the last spot. It never hides or moves, so who can see a
      chat stays in view. The revealed controls sit just before it.
-   - Without a mark, the revealed controls take the last spot. A list whose
-     rows may carry one leaves that spot empty while they show, so the controls
-     line up down the list. At rest nothing is held.
+   - Without a mark, the revealed controls take the last spot.
    - The row's one menu button: live status (working, clock, unread) moves over
      to make room.
    - A plugin's own actions: live status hides for them.
@@ -17,13 +15,8 @@
   --row-end-spot: calc(1rem + var(--space-2));
   /* Room the revealed controls take from the title and live status. */
   --row-action-reserve: 0px;
-  /* The last spot, before the controls: a mark's, or left empty to line up. */
+  /* A mark's room, after the revealed controls. */
   --row-end-mark-room: 0px;
-  --row-end-empty: 0px;
-}
-.host[data-row-end-mark-column] {
-  --row-end-mark-room: var(--row-end-spot);
-  --row-end-empty: var(--row-end-spot);
 }
 .end,
 .live {
@@ -40,7 +33,6 @@
 }
 .host:has([data-row-end-mark]) {
   --row-end-mark-room: var(--row-end-spot);
-  --row-end-empty: 0px;
 }
 /* The first control's box overhangs its glyph on both sides; each one after it
    adds a whole box. */
@@ -48,8 +40,7 @@
   --row-action-reserve: calc(
     var(--row-end-spot) +
     (var(--card-action-count, 1) - 1) *
-    var(--sidebar-row-action-size) +
-    var(--row-end-empty)
+    var(--sidebar-row-action-size)
   );
 }
 /* Beside a mark, each drawn status carries the gap after it, so the dot drops
@@ -148,7 +139,7 @@
   }
   /* Text that moves over in a narrow list would reach the row's icon. */
   @container (width <= 9.5rem) {
-    .host[data-row-end-mark-column] .live > [data-card-row-trailing] {
+    .host .live > [data-card-row-trailing] {
       opacity: calc(1 - var(--row-end-action, 0));
     }
   }
@@ -162,28 +153,17 @@
   }
 }
 
-/* Without hover the controls always show, in the same order: the title and live
-   status end before them. */
+/* Without hover the controls always show. In a plain row they follow it; beside
+   a mark they keep the same order, so the title and live status end first. */
 @media not all and (hover: hover) and (pointer: fine) {
-  .host[data-row-end-mark-column] [data-row-end-action] {
+  .host:has([data-row-end-mark]) [data-row-end-action] {
     position: absolute;
     inset-inline-end: calc(
       var(--sidebar-row-action-end) +
       var(--row-end-mark-room)
     );
   }
-  .host[data-row-end-mark-column] .live {
+  .end:has(> .mark) .live {
     margin-inline-end: var(--row-action-reserve);
-  }
-  /* They leave a narrow row no room for status, marked or not. */
-  @container (width <= 9.5rem) {
-    .host[data-row-end-mark-column] .live > * {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
   }
 }

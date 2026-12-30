@@ -66,7 +66,6 @@ export function ChannelSidebarRow({
   presenceDescription,
   sharedDescription,
   mark,
-  markColumn = false,
   menuAction,
   rowActionKind,
   rowEndActions = "shift",
@@ -116,9 +115,6 @@ export function ChannelSidebarRow({
   sharedDescription?: string | undefined;
   /** What the conversation is, in the row's last spot (see `RowEnd`). */
   mark?: ReactNode;
-  /** This list's rows may carry a mark, so the revealed controls sit before its
-   * spot on every row, marked or not. */
-  markColumn?: boolean | undefined;
   menuAction?: ReactNode;
   rowActionKind?: "channel" | "solo" | "card" | undefined;
   /** Whether the revealed controls move the badge over or take its place. */
@@ -493,7 +489,6 @@ export function ChannelSidebarRow({
       data-multiline={hasSubtitle || undefined}
       data-row-action={rowActionKind}
       data-row-end-actions={rowActionKind && rowEndActions}
-      data-row-end-mark-column={markColumn ? "" : undefined}
       data-action-menu-open={actionMenuOpen || undefined}
       onPointerEnter={rowButtonsLent ? refresh : undefined}
       {...trackRowFocus}

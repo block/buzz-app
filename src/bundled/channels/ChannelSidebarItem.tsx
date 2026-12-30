@@ -347,7 +347,6 @@ function ChannelSidebarItemCore({
       actionMenuOpen={actionsMenuOpen}
       sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
       mark={solo && <ChatSharedMark session={session} channel={channel} />}
-      markColumn={solo}
       ordinary={ordinary}
       muted={muted}
       dmVisualSpacing={channel.channelType === "dm"}

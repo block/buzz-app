@@ -913,7 +913,6 @@ export function SidebarCardConversationRow({
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
         mark={solo && <ChatSharedMark session={session} channel={channel} />}
-        markColumn={solo}
         ordinary={ordinary}
         muted={muted}
         dmVisualSpacing={icon === undefined && channel.channelType === "dm"}

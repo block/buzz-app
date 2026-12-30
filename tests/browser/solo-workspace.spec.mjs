@@ -163,9 +163,7 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
   await expect(badge).toBeVisible();
   await expectRevealed(badge);
 
-  // A private row's menu lines up with a shared row's. The spot after it is
-  // still the row: a click there opens the chat.
-  const menu = await action.boundingBox();
+  // A shared row's menu sits before its mark; a private row's takes that spot.
   const mark = await shared.boundingBox();
   const privateRow = page.locator(`[data-solo-destination-id="${other}"]`);
   const privateOuter = page
@@ -176,13 +174,10 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
   const privateAction = privateOuter.locator("[data-solo-row-action]");
   await expect(privateAction).toHaveCSS("opacity", "1");
   const privateMenu = await privateAction.boundingBox();
-  expect(privateMenu.x).toBeCloseTo(menu.x, 1);
-  await expect(privateRow).not.toHaveAttribute("aria-current", "page");
-  await page.mouse.click(
+  expect(privateMenu.x + privateMenu.width / 2).toBeCloseTo(
     mark.x + mark.width / 2,
-    privateMenu.y + privateMenu.height / 2,
+    0,
   );
-  await expect(privateRow).toHaveAttribute("aria-current", "page");
 });
 /** Each part has room and starts after the one before it ends. A title clipped
  * under the row's controls counts only as far as it is painted. */

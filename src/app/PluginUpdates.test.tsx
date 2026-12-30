@@ -2133,6 +2133,10 @@ it("gets a newer version before installing, and waits for another press", async 
   expect(r.review).toHaveTextContent("Publisher: Example publisher.");
   expect(r.f.installImport).not.toHaveBeenCalled();
   expect(r.update()).toHaveFocus();
+  // An auto-repeating Enter is stopped from pressing the refocused button.
+  expect(fireEvent.keyDown(r.update(), { key: "Enter", repeat: true })).toBe(
+    false,
+  );
   fireEvent.click(r.update());
   await waitFor(() => expect(r.status()).toBe("installed"));
   expect(r.f.installImport).toHaveBeenCalledWith(

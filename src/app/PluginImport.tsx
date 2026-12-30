@@ -1628,6 +1628,10 @@ export function PluginImport({
                       existing?.source === "bundled" ||
                       awaitingDeviceEnv
                     }
+                    // A held Enter must not confirm a preview that just took focus.
+                    onKeyDown={(event) => {
+                      if (event.repeat) event.preventDefault();
+                    }}
                     onClick={() => void installCandidate()}
                   >
                     {updating

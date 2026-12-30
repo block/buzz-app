@@ -734,12 +734,16 @@ describe("a newly selected channel", () => {
         config: { instructions: "local text", model: "m1" },
       },
     ]);
+    // The retry's read finds the channel discovery selected meanwhile.
+    const other = "1f0d1c52-3b5e-4c38-9d0b-5c1f8f1f6a7e";
+    f.ensure.mockResolvedValueOnce({ ...f.room, id: other });
     fail(new Error("offline"));
     await gained;
     warn.mockRestore();
     // The old binding kept from before the failure isn't enough.
-    expect(f.ensure).toHaveBeenCalledTimes(3);
-    expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("synced");
+    const settings = f.configs.binding(agent.pubkey)?.settings;
+    expect(settings?.mode).toBe("synced");
+    expect(settings?.subject.channel).toBe(other);
   });
 
   it("runs exclusive work between an agent's attaches", async () => {
@@ -2060,6 +2064,57 @@ describe("batched startup attach", () => {
         });
       }
     } finally {
+      f.dispose();
+    }
+  });
+
+  it("keeps an attach pending through the replacement a reconnect queues during its shared retry", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let shared = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = await relayFixture(2, {
+      onQuery(filters, _signal, fallback) {
+        const isShared = filters.some(
+          (flt) =>
+            flt.consistency === "strong" &&
+            flt.kinds?.includes(39000) &&
+            flt["#t"]?.includes("agent-config"),
+        );
+        if (!isShared) return fallback();
+        if (++shared === 1)
+          return Promise.reject(new Error("relay unavailable"));
+        // The replacement read, held open.
+        return held.then(fallback);
+      },
+    });
+    try {
+      let done = false;
+      const attached = f.configs.attach(f.agentList).then(() => {
+        done = true;
+      });
+      await vi.waitFor(() => expect(shared).toBe(1));
+      // Reconnects while the shared read waits to retry.
+      const reconnected = f.configs.reconnected();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shared).toBe(2);
+      expect(done).toBe(false);
+      release();
+      await vi.runAllTimersAsync();
+      await Promise.all([attached, reconnected]);
+      for (const item of f.agentList)
+        expect(f.configs.binding(item.pubkey)?.instructions?.mode).toBe(
+          "synced",
+        );
+      expect(f.agentList.map((item) => f.configs.failure(item.pubkey))).toEqual(
+        [undefined, undefined],
+      );
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
       f.dispose();
     }
   });

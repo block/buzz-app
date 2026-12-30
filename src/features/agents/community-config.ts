@@ -788,6 +788,17 @@ export function agentConfigs(
     return work;
   }
 
+  /** `work`, then any attach already queued after it while it failed: a
+   * reconnect cancels a shared read and queues its replacement, whose
+   * result is the agent's. Starts no read of its own. */
+  async function settledAfter(pubkey: string, work: Promise<void> | undefined) {
+    for (let last = work; last; ) {
+      await last;
+      const next = running.get(pubkey);
+      last = failed.has(pubkey) && next !== last ? next : undefined;
+    }
+  }
+
   /** Whether every side the agent's type syncs is bound and synced. */
   function settled(pubkey: string) {
     const agent = agents.get(pubkey);
@@ -821,8 +832,9 @@ export function agentConfigs(
           !queued.has(agent.pubkey),
       );
       for (const agent of list) agents.set(agent.pubkey, agent);
+      // A known failure means a full attach, with its reads.
       const unboundGained = gained.filter(
-        (agent) => !boundChannel(agent.pubkey),
+        (agent) => !boundChannel(agent.pubkey) || failed.has(agent.pubkey),
       );
       // Its last attach failed: try it again, sharing the wave's reads.
       const retried = list.filter(
@@ -840,13 +852,16 @@ export function agentConfigs(
       const owns = batchOwns(wavePubkeys);
       return Promise.all(
         list.map((agent) =>
-          added.includes(agent)
-            ? start(agent.pubkey, { group, lookup, owns })
-            : gained.includes(agent)
-              ? start(agent.pubkey, { lookup, owns, schemaOnly: true })
-              : retried.includes(agent)
-                ? start(agent.pubkey, { lookup, owns })
-                : running.get(agent.pubkey),
+          settledAfter(
+            agent.pubkey,
+            added.includes(agent)
+              ? start(agent.pubkey, { group, lookup, owns })
+              : gained.includes(agent)
+                ? start(agent.pubkey, { lookup, owns, schemaOnly: true })
+                : retried.includes(agent)
+                  ? start(agent.pubkey, { lookup, owns })
+                  : running.get(agent.pubkey),
+          ),
         ),
       );
     },

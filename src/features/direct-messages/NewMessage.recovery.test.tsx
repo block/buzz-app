@@ -1110,6 +1110,7 @@ async function failedForward(
   delivery: "failed" | "unknown" = "failed",
   served = true,
   added: string[][] = [],
+  note: Record<string, unknown> = {},
 ) {
   const source = forwardable(t, served);
   const event = message(viewer, channel, "Look at an older copy", Date.now(), [
@@ -1130,6 +1131,7 @@ async function failedForward(
           draft: {
             text: "",
             recipients: [],
+            ...note,
             firstForward: {
               version: 1,
               origin: "https://relay.example",
@@ -1461,6 +1463,51 @@ it("keeps a file added to a forward's kept draft when the forward only needs con
   );
   expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
   expect(readView(scope, key, null)).toMatchObject(draft);
+});
+
+it("keeps a note whose link changed when its forward only needs confirming", async () => {
+  const t = setup();
+  const linked = (href: string) => ({
+    text: "See the notes",
+    document: {
+      version: 1,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "See the notes",
+                marks: [{ type: "link", attrs: { href } }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const sent = await failedForward(
+    t,
+    "unknown",
+    true,
+    [],
+    linked("https://example.org/old"),
+  );
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  const draft = {
+    ...JSON.parse(saved?.recovery?.value ?? "{}").draft,
+    ...linked("https://example.org/new"),
+  };
+  writeView(scope, key, draft);
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(readView(scope, key, null)).toEqual(draft);
 });
 
 it("holds a failed forward whose added file can't be given back", async () => {

@@ -254,7 +254,12 @@ function othersDraft(
   if (!hasDraftContent(kept) && JSON.stringify(files) === JSON.stringify(own))
     return false;
   const attached = (draft: MentionDraft) =>
-    JSON.stringify([draft.chatCards ?? [], draft.gifs ?? []]);
+    // The document too: a link's target or formatting changes no text.
+    JSON.stringify([
+      draft.chatCards ?? [],
+      draft.gifs ?? [],
+      draft.document ?? null,
+    ]);
   return (
     kept.text !== held.draft.text ||
     kept.forward?.id !== held.draft.forward?.id ||

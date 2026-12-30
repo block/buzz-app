@@ -110,6 +110,22 @@ it("chooses nothing for an Enter held since before the results arrived", () => {
   }
 });
 
+it("highlights the first result to land after the pointer crossed a passed-over row", () => {
+  const props = {
+    query: "how",
+    onChoose: vi.fn(),
+    passOver: (key: string) => key === "ask",
+  };
+  const { rerender } = render(<Picker {...props} keys={["ask"]} />);
+  const ask = screen.getByRole("button", { name: "ask" });
+  fireEvent.pointerMove(ask, { clientX: 1, clientY: 1 });
+  fireEvent.pointerMove(ask, { clientX: 2, clientY: 2 });
+  fireEvent.pointerLeave(screen.getByTestId("rows"));
+  rerender(<Picker {...props} keys={["message", "ask"]} />);
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("message");
+});
+
 it("keeps the highlight on the first row as results land, until it is moved", () => {
   const onChoose = vi.fn();
   const props = { query: "lau", onChoose, followFirst: true };

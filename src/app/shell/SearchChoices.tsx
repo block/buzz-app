@@ -261,7 +261,6 @@ export function SearchChoices({
   groups: originalGroups,
   sort,
   lead,
-  leadPending = false,
   query,
   onQueryChange,
   chips,
@@ -297,10 +296,6 @@ export function SearchChoices({
   /** The group that order puts first, by `label`, while it has rows or may
    * still get them. */
   lead?: string | undefined;
-  /** The rows of `lead` are still to come, so where they would show, nothing
-   * is highlighted, and Enter does nothing, until they have or the person
-   * moves to a row. */
-  leadPending?: boolean;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
    * however long the list: a limit on what is searched and its recovery. */
@@ -408,12 +403,6 @@ export function SearchChoices({
     setSortedBy(sort);
     frozen.current = undefined;
     if (lead && peekScope !== lead) setPeekScope(undefined);
-  }
-  // A group that comes to lead, as on a retry, goes above the places kept.
-  const [ledBy, setLedBy] = useState(lead);
-  if (ledBy !== lead) {
-    setLedBy(lead);
-    if (lead) frozen.current = undefined;
   }
   const order = peek?.ranked ? frozen.current?.labels : undefined;
   if (order) {
@@ -532,8 +521,6 @@ export function SearchChoices({
       completes && !completes.lead ? destinations.map(({ key }) => key) : [],
     ),
   );
-  // Another group shown whole keeps its rows, so it never waits.
-  const awaitsLead = leadPending && (!scoped || scoped.label === lead);
   const highlight = useSearchHighlight({
     // A view over the results has a highlight of its own.
     query: onBack ? `\u0000${query}` : query,
@@ -546,8 +533,7 @@ export function SearchChoices({
     },
     open,
     guardShifts: true,
-    passOver: (key) =>
-      awaitsLead || passed.has(key) || (pending && !!isAction?.(key)),
+    passOver: (key) => passed.has(key) || (pending && !!isAction?.(key)),
     highlightEmpty,
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
@@ -559,7 +545,6 @@ export function SearchChoices({
         : {}),
   });
   const selected = highlight.active;
-  const nothingToOpen = awaitsLead && !selected;
   // Tab completes from Top results only. In a group's own view it steps on
   // to the next group, and Enter adds a suggestion there.
   const completion = scoped
@@ -1477,7 +1462,7 @@ export function SearchChoices({
               {(() => {
                 const row =
                   destinations.find(({ key }) => key === selected) ??
-                  (selected || nothingToOpen
+                  (selected
                     ? undefined
                     : destinations.find(({ key }) => !isAction?.(key)));
                 return preview(
@@ -1521,11 +1506,9 @@ export function SearchChoices({
               <kbd>Tab</kbd> Previous
             </span>
           )}
-          {!nothingToOpen && (
-            <span>
-              <kbd>↵</kbd> {onBack ? "Add" : "Open"}
-            </span>
-          )}
+          <span>
+            <kbd>↵</kbd> {onBack ? "Add" : "Open"}
+          </span>
           {conversationShortcut && (
             <span>
               <kbd>{formatBinding(conversationShortcut, apple).text}</kbd> This

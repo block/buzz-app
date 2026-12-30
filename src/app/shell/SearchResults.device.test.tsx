@@ -245,45 +245,31 @@ const groups = () =>
     .map((group) => group.getAttribute("aria-label"))
     .filter((label) => label === "Channels" || label === "Messages");
 
-/** ⌘K with a channel above one message, by relevance. */
-async function searchRollback(options: { deviceIndex?: undefined } = {}) {
+/** ⌘K with a channel above one message, then `before`, then Most recent,
+ * which the relay has not answered yet. */
+async function chooseMostRecent(before: () => void = () => {}) {
   const search = await deviceSearch({
     searchSort: true,
     channelName: "rollback",
   });
   const openConversation = vi.fn();
-  const onQueryChange = vi.fn();
-  const results = (query: string) => (
+  render(
     <SearchResults
       {...search.props}
-      {...options}
-      query={query}
-      onQueryChange={onQueryChange}
+      query="rollback"
       openConversation={openConversation}
-    />
+    />,
   );
-  const view = render(results("rollback"));
   await settle();
   await act(async () => search.wire.next().respond([search.known]));
   expect(groups()).toEqual(["Channels", "Messages"]);
-  return {
-    ...search,
-    openConversation,
-    onQueryChange,
-    edit: (query: string) => view.rerender(results(query)),
-  };
-}
-
-/** `searchRollback`, then `before`, then Most recent, which the relay has not
- * answered yet. */
-async function chooseMostRecent(before: () => void = () => {}) {
-  const search = await searchRollback();
   before();
   openGroup(/^Sort messages/);
   await settle();
   fireEvent.click(screen.getByRole("menuitemradio", { name: "Most recent" }));
   return {
     ...search,
+    openConversation,
     newest: message(search.viewer, "crew", "rollback runbook", 1700000100),
     async answer(
       hits: Parameters<ReturnType<typeof search.wire.next>["respond"]>[0],
@@ -322,14 +308,12 @@ it.each([
     shown: ["Messages"],
   },
 ])(
-  "leads with the newest messages, and Enter opens one only once shown, from $from",
+  "leads with the newest messages, and Enter opens one once it has shown a moment, from $from",
   async ({ before, shown = ["Messages", "Channels"] }) => {
     const { answer, known, newest, openConversation, dispose } =
       await chooseMostRecent(before);
     try {
       expect(groups()).toEqual(shown);
-      press("Enter");
-      expect(openConversation).not.toHaveBeenCalled();
       await answer([newest, known]);
       expect(groups()).toEqual(shown);
       // One that just landed doesn't take an Enter meant for what it replaced.
@@ -358,104 +342,14 @@ it("keeps the newest messages first when the highlight moves before they arrive"
   }
 });
 
-it("highlights the newest message once it arrives after the pointer came and went", async () => {
-  const { answer, known, newest, dispose } = await chooseMostRecent();
+it("calls Channels the best match again when no newest messages are found", async () => {
+  const { answer, dispose } = await chooseMostRecent();
+  const channels = () => screen.getByRole("button", { name: /^Channels/ });
   try {
-    const row = screen.getAllByRole("option")[0] as HTMLElement;
-    fireEvent.pointerMove(row, { clientX: 1, clientY: 1 });
-    fireEvent.pointerMove(row, { clientX: 2, clientY: 2 });
-    expect(row).toHaveAttribute("aria-selected", "true");
-    fireEvent.pointerLeave(screen.getByRole("listbox"));
-    expect(row).toHaveAttribute("aria-selected", "false");
-    await answer([newest, known]);
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
-      "rollback runbook",
-    );
-  } finally {
-    dispose();
-  }
-});
-
-it("ignores Enter while the newest messages load, even when none are found", async () => {
-  const { answer, openConversation, dispose } = await chooseMostRecent();
-  try {
-    // Nor does anything look ready to open.
-    expect(
-      screen.getByRole("button", { name: /^Channels/ }),
-    ).not.toHaveTextContent("Best match");
-    expect(
-      screen.getByRole("complementary", { name: "Preview" }),
-    ).not.toHaveTextContent("rollback");
-    press("Enter");
+    expect(channels()).not.toHaveTextContent("Best match");
     await answer([]);
     expect(groups()).toEqual(["Channels"]);
-    expect(
-      screen.getByRole("button", { name: /^Channels.*Best match/ }),
-    ).toBeVisible();
-    expect(openConversation).not.toHaveBeenCalled();
-  } finally {
-    dispose();
-  }
-});
-
-it("keeps a failed search's Enter and moved highlight off other results, and leads again on retry", async () => {
-  const { answer, wire, known, newest, openConversation, dispose } =
-    await chooseMostRecent();
-  const highlighted = () => screen.getByRole("option", { selected: true });
-  try {
-    press("Enter");
-    await settle();
-    await act(async () => wire.next().fail(new Error("relay down")));
-    expect(openConversation).not.toHaveBeenCalled();
-    press("ArrowDown");
-    const row = highlighted().textContent;
-    fireEvent.click(screen.getByRole("button", { name: /^Retry/ }));
-    await answer([newest, known]);
-    expect(groups()).toEqual(["Messages", "Channels"]);
-    expect(highlighted()).toHaveTextContent(row ?? "");
-  } finally {
-    dispose();
-  }
-});
-
-it.each(["rollback after:", "rollback bef"])(
-  "adds the filter suggested for %s at once while the newest messages load",
-  async (query) => {
-    const { edit, onQueryChange, dispose } = await chooseMostRecent();
-    try {
-      edit(query);
-      press("Enter");
-      expect(onQueryChange).toHaveBeenCalledOnce();
-    } finally {
-      dispose();
-    }
-  },
-);
-
-it("opens a channel from Channels shown whole while the newest messages load", async () => {
-  const { edit, openConversation, dispose } = await chooseMostRecent();
-  try {
-    openGroup(/^Channels/);
-    edit("rollbac");
-    press("Enter");
-    expect(openConversation).toHaveBeenCalledOnce();
-  } finally {
-    dispose();
-  }
-});
-
-it("keeps an early Enter in Messages off a channel when the search fails", async () => {
-  const { edit, wire, openConversation, dispose } = await searchRollback({
-    deviceIndex: undefined,
-  });
-  try {
-    openGroup(/^Messages/);
-    edit("rollbac");
-    press("Enter");
-    await settle();
-    await act(async () => wire.next().fail(new Error("relay down")));
-    expect(groups()).toContain("Channels");
-    expect(openConversation).not.toHaveBeenCalled();
+    expect(channels()).toHaveTextContent("Best match");
   } finally {
     dispose();
   }

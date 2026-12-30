@@ -3390,10 +3390,6 @@ export function SearchResults({
         groups={groups}
         sort={chosenSort}
         lead={lead}
-        // Suggestions don't depend on messages, so they never wait.
-        leadPending={
-          !!lead && messagesLeadPending && resultsShown && !typedFilter?.lead
-        }
         onCancelPendingChoice={() => {
           heldPick.current = undefined;
         }}

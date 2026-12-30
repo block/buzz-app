@@ -103,7 +103,8 @@ export function useHeaderChatSharing(session: RelaySession, channelId: string) {
     (channel) =>
       ownSolo(channel, viewer) &&
       channel?.visibility === "private" &&
-      !channel.metadataPending,
+      !channel.metadataPending &&
+      !channel.metadataCached,
   );
   return {
     sharing: sharingOf(community, company),

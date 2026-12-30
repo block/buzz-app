@@ -1467,13 +1467,17 @@ it("says the community can see an open chat, even with people in it or from cach
   if (!mark) throw new Error("Expected a sharing mark");
   await userEvent.hover(mark);
   expect(await screen.findByRole("tooltip")).toHaveTextContent(/community/i);
-  view.rerender(sharingView(t.session, { ...channel, cached: true }));
+  view.rerender(
+    sharingView(t.session, { ...channel, cached: true, metadataCached: true }),
+  );
   expect(row).toHaveAccessibleDescription(/community/i);
 });
 
 it.each<[string, (stranger: string) => Partial<ChannelSummary>]>([
   ["is unconfirmed", () => ({ visibility: "public", metadataPending: true })],
   ["is unknown", () => ({ visibility: undefined })],
+  // A dropped connection leaves a current roster beside a saved visibility.
+  ["was saved before a reconnect", () => ({ metadataCached: true })],
   ["has only a cached roster", () => ({ cached: true })],
   [
     "includes someone not identified yet",

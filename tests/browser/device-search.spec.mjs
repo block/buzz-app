@@ -83,36 +83,50 @@ test("search reopens on the message just opened, and stays there as more arrive"
     await expect(more).toBeVisible();
   }
   const before = await rows.allInnerTexts();
-  const [name] = before[13].match(/quartz note \d+/);
-  const opened = rows.filter({ hasText: new RegExp(`${name}(?!\\d)`) });
-  await opened.scrollIntoViewIfNeeded();
-  await opened.click();
-  await expect(input).toBeHidden();
-  await expect(
-    page
-      .locator("[data-message-id]")
-      .filter({ hasText: "quartz note" })
-      .first(),
-  ).toBeVisible();
-
-  let release;
-  held = new Promise((resolve) => {
-    release = resolve;
-  });
-  await search.click();
-  await expect(messages).toHaveAttribute("aria-pressed", "true");
-  await expect(opened).toHaveAttribute("aria-selected", "true");
-  await expect(opened).toBeInViewport();
-  expect((await rows.allInnerTexts()).slice(0, 20)).toEqual(
-    before.slice(0, 20),
-  );
-  const top = async () => (await opened.boundingBox())?.y;
-  const at = await top();
-
-  release();
-  // Every page read before is back, more than are drawn at once.
-  await expect(opened).toHaveAttribute("aria-setsize", /^[6-9]\d$/);
-  await expect(opened).toHaveAttribute("aria-selected", "true");
-  await expect.poll(async () => Math.abs((await top()) - at)).toBeLessThan(3);
-  await expect(opened).toHaveAttribute("aria-selected", "true");
+  const noteIn = (text) =>
+    rows.filter({
+      hasText: new RegExp(`${text.match(/quartz note \d+/)[0]}(?!\\d)`),
+    });
+  const top = async (row) => (await row.boundingBox())?.y;
+  /** Opens a message, and comes back to it before and after the relay's
+   * answer, touching nothing. */
+  const openAndReturn = async (opened) => {
+    await opened.scrollIntoViewIfNeeded();
+    const at = await top(opened);
+    const stays = async () => {
+      await expect(opened).toHaveAttribute("aria-selected", "true");
+      await expect
+        .poll(async () => Math.abs((await top(opened)) - at))
+        .toBeLessThan(3);
+    };
+    await opened.click();
+    await expect(input).toBeHidden();
+    await expect(
+      page
+        .locator("[data-message-id]")
+        .filter({ hasText: "quartz note" })
+        .first(),
+    ).toBeVisible();
+    let release;
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await search.click();
+    await expect(messages).toHaveAttribute("aria-pressed", "true");
+    await stays();
+    const local = await rows.allInnerTexts();
+    release();
+    // Every page read before is back, more than are drawn at once.
+    await expect(opened).toHaveAttribute("aria-setsize", /^[6-9]\d$/);
+    await stays();
+    return local;
+  };
+  const local = await openAndReturn(noteIn(before[13]));
+  expect(local.slice(0, 20)).toEqual(before.slice(0, 20));
+  // Again from the long list, whose rows above are not on this device.
+  await page.mouse.move(500, 500);
+  await page.mouse.wheel(0, 3000);
+  const deep = noteIn("quartz note 76");
+  await expect(deep).toBeInViewport();
+  await openAndReturn(deep);
 });

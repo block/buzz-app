@@ -180,7 +180,7 @@ it("keeps a highlight still in view at the kept place", () => {
   expect(run).toHaveBeenCalledWith(6);
 });
 
-it("reopens on the same rows when their order changed while closed", () => {
+it("reopens with the highlighted row where it was when the order changed while closed", () => {
   const place = { top: 0, key: "" };
   const first = render(choices(place));
   const field = screen.getByRole("combobox");
@@ -194,16 +194,15 @@ it("reopens on the same rows when their order changed while closed", () => {
   // row-10 tops the view; row-11, highlighted, is just below it.
   expect(place).toMatchObject({
     key: "row-11",
-    anchor: { key: "row-10", offset: 0 },
+    anchor: { key: "row-11", offset: -40 },
   });
   first.unmount();
-  // Reopened in reverse: row-10 now sits ninth, and row-11 above it.
+  // Reopened in reverse, where row-11 sits elsewhere in the list.
   render(choices(place, [...destinations].reverse()));
-  expect(scrollTop).toBe(360);
-  // The highlighted row is above the view now, so Enter picks nothing.
-  expect(screen.queryByRole("option", { selected: true })).toBeNull();
-  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-  expect(run).not.toHaveBeenCalled();
+  expect(scrollTop).toBe(280);
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    /11$/,
+  );
 });
 
 it("keeps a footer below the results, outside their scrollport, so it stays in view", () => {

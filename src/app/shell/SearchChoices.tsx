@@ -246,9 +246,9 @@ export type SearchViews = {
   place: SearchPlace;
 };
 
-/** A kept place in the results. `anchor` is the first row in view and how
- * far above the view's top it sat, so a list whose order changed while
- * closed reopens on the same rows rather than the same pixels. */
+/** A kept place in the results. `anchor` is the highlighted row, or the first
+ * in view, and how far above the view's top it sat, so a list that changed
+ * while closed reopens on the same rows rather than the same pixels. */
 export type SearchPlace = {
   top: number;
   key: string;
@@ -546,6 +546,7 @@ export function SearchChoices({
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();
       // A row clicked right after scrolling was never highlighted.
+      keepPlace(key);
       if (place) place.key = key;
       destinations.find((row) => row.key === key)?.run();
     },
@@ -625,26 +626,21 @@ export function SearchChoices({
       view.bottom - parseFloat(getComputedStyle(content).borderBottomWidth);
     return box.bottom > top && box.top < bottom;
   };
-  const keepPlace = () => {
+  /** Keeps where a row sits in the view: `key`'s, or the first in view. */
+  const keepPlace = (key: string) => {
     const content = resultsContent.current;
     if (!place || !content) return;
-    place.key = inView(selected) ? selected : "";
-    // Rows stack in order: find the first one reaching into the view.
+    const visible = inView(key);
+    place.key = visible ? key : "";
     const top = content.getBoundingClientRect().top;
-    let low = 0;
-    let high = keys.length - 1;
-    let anchor: SearchPlace["anchor"];
-    while (low <= high) {
-      const middle = (low + high) >> 1;
-      const key = keys[middle];
-      const box = key ? rowBox(key) : undefined;
-      if (!key || !box) break;
-      if (box.bottom > top) {
-        anchor = { key, offset: top - box.top };
-        high = middle - 1;
-      } else low = middle + 1;
-    }
-    place.anchor = anchor;
+    // A long list draws only some rows, so look among those.
+    const row = visible
+      ? key
+      : rowKeysOf([...content.querySelectorAll("[data-search-key]")]).find(
+          (drawn) => (rowBox(drawn)?.bottom ?? top) > top,
+        );
+    const box = row ? rowBox(row) : undefined;
+    place.anchor = row && box ? { key: row, offset: top - box.top } : undefined;
   };
   useEffect(() => {
     input.current?.focus();
@@ -723,12 +719,20 @@ export function SearchChoices({
     settling.current = false;
     if (selected && !inView(selected)) highlight.clear();
   };
-  // Growing past the limit swaps in a list that has measured no rows, so the
-  // view is put back as if reopened.
+  // Rows joining the same search can land above the view, and a list grown
+  // past the limit starts over with none measured. Either way the view is put
+  // back as if reopened, unless it is at the top, where new rows show.
+  const grownFrom = useRef(query);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Only rows arriving move the view.
   useLayoutEffect(() => {
-    if (virtual && !restore.current)
+    if (grownFrom.current !== query) {
+      // Other text is another list, with no place to go back to.
+      grownFrom.current = query;
+      restore.current = 0;
+      if (place) place.anchor = undefined;
+    } else if (place?.anchor && !restore.current)
       restore.current = resultsContent.current?.scrollTop ?? 0;
-  }, [virtual]);
+  }, [query, virtual, destinations.length]);
   // Before paint, and again after the highlight reveals its first row.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rows arriving give the kept position room.
   useLayoutEffect(() => {
@@ -877,7 +881,7 @@ export function SearchChoices({
         aria-selected={hasControls ? selected === key : undefined}
         tabIndex={hasControls ? -1 : undefined}
         data-search-result={hasControls ? "" : undefined}
-        data-search-key={watching ? key : undefined}
+        data-search-key={watching || place ? key : undefined}
         data-highlighted={(hasControls && selected === key) || undefined}
         onKeyDown={
           hasControls
@@ -1324,7 +1328,7 @@ export function SearchChoices({
                 if (selected && !inView(selected)) highlight.clear();
                 if (!place) return;
                 place.top = event.currentTarget.scrollTop;
-                keepPlace();
+                keepPlace(selected);
               }}
             >
               {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: Both grid and listbox support an accessible label. */}

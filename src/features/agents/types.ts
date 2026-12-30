@@ -1520,7 +1520,10 @@ export type RemoteAgentType = Readonly<{
     /** The names for one agent now, for a provider whose agents differ in
      * what they may call. When given, it replaces `names` for every agent:
      * one it answers no names for calls none. `community` is as `publish`
-     * gets it. It must answer at once, from what the provider already holds. */
+     * gets it. It must answer at once, from what the provider already holds.
+     * Buzz reads it when a call starts and before each post, and is not told
+     * when it changes: the provider ends a running call with the signal it
+     * gave `callHostedTool`. */
     namesFor?(
       agent: Readonly<{ pubkey: string; community: string }>,
     ): readonly string[];
@@ -2316,7 +2319,9 @@ export type Agents = {
    * names the tool, the tool sets `hosted`, the signed-in viewer owns the
    * agent, and the agent is in the call's channel; the tool's client stops
    * when any of that changes. A call repeated by `id` joins the first one
-   * while it runs, and rejects when it differs from it. */
+   * while it runs, and rejects when it differs from it. A provider with
+   * `namesFor` must pass `signal`, and aborts it when the agent loses the
+   * tool. */
   callHostedTool(call: HostedToolCall, signal?: AbortSignal): Promise<Reply>;
   /** The tool names a hosted agent's provider gives it now, which
    * `callHostedTool` checks a call's name against. Empty unless the agent is

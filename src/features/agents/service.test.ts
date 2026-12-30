@@ -21264,30 +21264,55 @@ it("checks a hosted tool call against the names its provider gives that agent", 
     community: "wss://relay.example.test",
   });
   expect(plugin.agents.hostedToolNames(sibling)).toEqual([]);
-  await expect(plugin.agents.callHostedTool(request)).resolves.toBe(
+  const live = new AbortController().signal;
+  await expect(plugin.agents.callHostedTool(request, live)).resolves.toBe(
     `noted as ${hostedKey}`,
   );
   expect(() =>
-    plugin.agents.callHostedTool({ ...request, id: "call-2", pubkey: sibling }),
+    plugin.agents.callHostedTool(
+      { ...request, id: "call-2", pubkey: sibling },
+      live,
+    ),
   ).toThrow(/cannot call/);
+  // Buzz cannot see the answer change, so the provider must be able to end
+  // the call.
+  expect(() =>
+    plugin.agents.callHostedTool({ ...request, id: "call-2" }),
+  ).toThrow(/signal/);
   expect(call).toHaveBeenCalledTimes(1);
-  // The answer can end. A call that runs then posts nothing more, and a new
-  // one is refused.
-  const gate = deferred<void>();
-  call.mockImplementationOnce(async (client) => {
-    await gate.promise;
-    await client.publish({ kind: 9, content: "late", tags: [] });
-    return "posted";
-  });
-  const running = plugin.agents.callHostedTool({ ...request, id: "call-3" });
+  const paused = (id: string, signal: AbortSignal) => {
+    const gate = deferred<void>();
+    call.mockImplementationOnce(async (client) => {
+      await gate.promise;
+      await client.publish({ kind: 9, content: "late", tags: [] });
+      return "posted";
+    });
+    const result = plugin.agents.callHostedTool({ ...request, id }, signal);
+    return { gate, result };
+  };
+  // The answer ends while a call runs: it posts nothing more.
+  const dropped = paused("call-3", live);
   eligible.clear();
-  gate.resolve();
-  await expect(running).rejects.toThrow(/unavailable/);
-  expect(publish).not.toHaveBeenCalled();
   expect(plugin.agents.hostedToolNames(hostedKey)).toEqual([]);
   expect(() =>
-    plugin.agents.callHostedTool({ ...request, id: "call-4" }),
+    plugin.agents.callHostedTool({ ...request, id: "call-4" }, live),
   ).toThrow(/cannot call/);
+  dropped.gate.resolve();
+  await expect(dropped.result).rejects.toThrow(/unavailable/);
+  // Taken away and given back while a call runs: the provider's signal ends
+  // the old call, and a new one runs.
+  eligible.add(hostedKey);
+  const grant = new AbortController();
+  const restored = paused("call-5", grant.signal);
+  eligible.clear();
+  grant.abort();
+  eligible.add(hostedKey);
+  restored.gate.resolve();
+  await expect(restored.result).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+  await expect(
+    plugin.agents.callHostedTool({ ...request, id: "call-6" }, live),
+  ).resolves.toBe(`noted as ${hostedKey}`);
   // A local agent, or one nobody has, has none.
   await service.create({ type: "example/echo", name: "Echo" });
   expect(plugin.agents.hostedToolNames(bot)).toEqual([]);

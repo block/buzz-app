@@ -102,6 +102,8 @@ const fieldOf = (agent: Agent, name: string) => {
 };
 
 type Side = keyof ConfigBase;
+/** The Select value that opens typed entry; never saved. */
+const CUSTOM = "\u0000custom";
 type Fields = Record<string, string>;
 
 /** A form over the agent's synced config, kept per side: an untouched side
@@ -210,6 +212,17 @@ function Identity({
   const set = (change: Fields) =>
     form.edit("settings", { ...values, ...change });
   const offered = suggestions(listed, values);
+  // A new model may not support the old thinking level.
+  const clearEffort = "effort" in schema ? { effort: "" } : {};
+  // A provider changes its models, so its model and effort start over.
+  const change = (name: string, value: string) =>
+    set(
+      name === "provider"
+        ? { provider: value, model: "", ...clearEffort }
+        : { [name]: value },
+    );
+  // String fields the owner chose to type, though the list offers choices.
+  const [typing, setTyping] = useState<ReadonlySet<string>>(new Set());
   const row = (name: string, rule: string | readonly string[]) => {
     const label = FIELD_LABELS[name] ?? name;
     const value = values[name] ?? "";
@@ -222,9 +235,9 @@ function Identity({
           models={offered.model}
           value={value}
           defaultLabel="Server default"
-          defaultDescription="Server default"
+          defaultDescription="Set on the server"
           disabled={locked}
-          onChange={(model) => set({ model })}
+          onChange={(model) => set({ model, ...clearEffort })}
         />
       );
     const choices =
@@ -237,11 +250,13 @@ function Identity({
             choice,
             CHOICE_LABELS[choice] ?? choice,
           ]);
-    if (choices?.length) {
+    if (choices?.length && !typing.has(name)) {
       const options = [["", "Server default"], ...choices];
       // A saved value the list lacks still shows, and is kept.
       if (value && !options.some(([id]) => id === value))
         options.push([value, value]);
+      // The list is a suggestion: a string field still takes any value.
+      if (rule === "string") options.push([CUSTOM, "Custom…"]);
       return (
         <Select
           key={name}
@@ -259,12 +274,9 @@ function Identity({
           ]}
           disabled={locked}
           onValueChange={(value: string) =>
-            // A new provider has its own models.
-            set(
-              name === "provider"
-                ? { provider: value, model: "" }
-                : { [name]: value },
-            )
+            value === CUSTOM
+              ? setTyping((prior) => new Set([...prior, name]))
+              : change(name, value)
           }
         />
       );
@@ -279,7 +291,7 @@ function Identity({
             placeholder="Server default"
             value={value}
             disabled={locked}
-            onChange={(event) => set({ [name]: event.target.value })}
+            onChange={(event) => change(name, event.target.value)}
           />
         }
       />
@@ -413,7 +425,9 @@ export function suggestions(
 ): Record<"provider" | "model" | "effort", { id: string; label: string }[]> {
   const all = listed?.models ?? [];
   const rows = all.filter(
-    (row) => !values.provider || row.provider === values.provider,
+    // With no provider chosen, only rows that name none: the server's
+    // default provider may not serve another's models.
+    (row) => row.provider === (values.provider || undefined),
   );
   const model = rows.find((row) => row.id === values.model);
   return {

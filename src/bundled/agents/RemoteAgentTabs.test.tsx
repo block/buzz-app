@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Agent, Agents } from "../../features/agents/types";
 import { useState } from "react";
+import userEvent from "@testing-library/user-event";
 import { selfHostedSections, suggestions } from "./RemoteAgentTabs";
 
 afterEach(cleanup);
@@ -421,4 +422,112 @@ it("shows Pi only its harness and instructions", () => {
   expect(screen.getByText("Pi")).toBeTruthy();
   expect(screen.queryByText("Model")).toBeNull();
   expect(screen.getByLabelText("Instructions")).toBeTruthy();
+});
+
+it("offers goose no models until a provider is chosen", () => {
+  const shared = {
+    ...listed,
+    models: [
+      { id: "same", label: "One", provider: "p1" },
+      { id: "same", label: "Two", provider: "p2" },
+    ],
+  };
+  expect(suggestions(shared, {}).model).toEqual([]);
+  expect(suggestions(shared, { provider: "p2" }).model).toEqual([
+    { id: "same", label: "Two" },
+  ]);
+  // Codex and Claude Code rows name no provider.
+  expect(
+    suggestions({ ...listed, models: [{ id: "c1", label: "C" }] }, {}).model,
+  ).toEqual([{ id: "c1", label: "C" }]);
+});
+
+it("clears the thinking level and model when the provider changes", async () => {
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => listed),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={synced({ provider: "p1", model: "m1", effort: "high" })}
+      type={goose}
+    />,
+  );
+  const user = userEvent.setup();
+  await screen.findByText(/models its server last reported/);
+  await user.click(screen.getByRole("combobox", { name: "Provider" }));
+  await user.click(await screen.findByRole("option", { name: "p2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() =>
+    expect(service.save).toHaveBeenCalledWith(
+      agent.key,
+      expect.objectContaining({
+        config: expect.objectContaining({ provider: "p2" }),
+      }),
+      expect.any(Function),
+    ),
+  );
+  const [, change] = (service.save as ReturnType<typeof vi.fn>).mock
+    .calls[0] as [string, { config: Record<string, unknown> }];
+  expect(change.config.model).toBeUndefined();
+  expect(change.config.effort).toBeUndefined();
+});
+
+it("types a provider the list lacks, resetting its model", async () => {
+  const user = userEvent.setup();
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => listed),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={synced({ provider: "p1", model: "m1", effort: "high" })}
+      type={goose}
+    />,
+  );
+  await screen.findByText(/models its server last reported/);
+  await user.click(screen.getByRole("combobox", { name: "Provider" }));
+  await user.click(await screen.findByRole("option", { name: "Custom…" }));
+  const typed = screen.getByRole("textbox", { name: "Provider" });
+  await user.clear(typed);
+  await user.type(typed, "p9");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(service.save).toHaveBeenCalled());
+  const [, change] = (service.save as ReturnType<typeof vi.fn>).mock
+    .calls[0] as [string, { config: Record<string, unknown> }];
+  expect(change.config).toMatchObject({ provider: "p9" });
+  expect(change.config.model).toBeUndefined();
+  expect(change.config.effort).toBeUndefined();
+});
+
+it("types a thinking level the model doesn't list, and keeps it on Save", async () => {
+  const user = userEvent.setup();
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => listed),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={synced({ provider: "p1", model: "m1", effort: "low" })}
+      type={goose}
+    />,
+  );
+  await screen.findByText(/models its server last reported/);
+  await user.click(screen.getByRole("combobox", { name: "Thinking" }));
+  await user.click(await screen.findByRole("option", { name: "Custom…" }));
+  const typed = screen.getByRole("textbox", { name: "Thinking" });
+  await user.clear(typed);
+  await user.type(typed, "max");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(service.save).toHaveBeenCalled());
+  const [, change] = (service.save as ReturnType<typeof vi.fn>).mock
+    .calls[0] as [string, { config: Record<string, unknown> }];
+  expect(change.config).toMatchObject({
+    provider: "p1",
+    model: "m1",
+    effort: "max",
+  });
 });

@@ -58,6 +58,8 @@ fn activity_api_routes_are_bounded_and_signed() {
     for path in [
         "/buzz/v1/me/activity?limit=500",
         "/buzz/v1/me/activity?limit=1",
+        "/buzz/v1/me/follows?after=0&limit=500",
+        "/buzz/v1/me/follows?after=9007199254740991&limit=1",
         "/buzz/v1/me/activity?before=MTc5Njc0MS4x-_&limit=20",
         "/buzz/v1/me/activity?since=0.1796741518774179",
         cursor.as_str(),
@@ -74,6 +76,12 @@ fn activity_api_routes_are_bounded_and_signed() {
         "/buzz/v1/me/activity",
         "/buzz/v1/me/activity?",
         "/buzz/v1/me/activity?limit=0",
+        "/buzz/v1/me/follows",
+        "/buzz/v1/me/follows?after=&limit=500",
+        "/buzz/v1/me/follows?after=-1&limit=500",
+        "/buzz/v1/me/follows?after=1&limit=501",
+        "/buzz/v1/me/follows?after=1&limit=5&limit=5",
+        "/buzz/v1/me/follows?after=1/../..&limit=5",
         "/buzz/v1/me/activity?limit=501",
         "/buzz/v1/me/activity?limit=0500",
         "/buzz/v1/me/activity?limit=5&limit=5",
@@ -103,10 +111,11 @@ fn activity_api_routes_are_bounded_and_signed() {
     let cancel = |method, path| cancellable_read(method, path);
     let cancels = (
         cancel("GET", "/buzz/v1/me/activity?limit=500"),
+        cancel("GET", "/buzz/v1/me/follows?after=0&limit=500"),
         cancel("POST", write),
         allowed("POST", "/buzz/v1/me/read-state?x=1"),
     );
-    assert_eq!(cancels, (true, false, false));
+    assert_eq!(cancels, (true, true, false, false));
 }
 
 #[test]
@@ -243,6 +252,16 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9031, "", &[p]),
         command(9032, "", &[p, &["role", "admin"]]),
         command(9032, "", &[p, &["role", "member"]]),
+        command(9034, "", &[p, &["grant", "maintainer", "true"]]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "3f902248-c3bd-4157-8ab1-26dd9411e032"],
+            ],
+        ),
     ] {
         assert!(validate_event("https://relay.test", &accepted).is_ok());
     }
@@ -263,6 +282,23 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9031, "", &[&["role", "member"], p]),
         command(9030, "", &[p, &["role", "member"], &["h", "channel"]]),
         command(9031, "", &[]),
+        // Grants name a known grant and an explicit state.
+        command(9034, "", &[p, &["grant", "owner", "true"]]),
+        command(9034, "", &[p, &["grant", "moderator", "false"]]),
+        command(9034, "", &[p, &["grant", "maintainer"]]),
+        command(9034, "", &[p, &["grant", "maintainer", "yes"]]),
+        command(9034, "", &[p]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "bad"],
+            ],
+        ),
+        // Kind 9037 is not a member command.
+        command(9037, "", &[&["channel_creation", "members"]]),
         // Workspace profile edits stay outside this surface.
         command(9033, "", &[]),
     ] {
@@ -2048,9 +2084,55 @@ fn js_signs_emoji_sets_but_never_blossom_tokens() {
     assert!(validate_event("https://relay.test", &blossom_shaped(24242)).is_err());
 }
 
-/// Answers each request with `status` for `.thumb.webp` and the JPEG
-/// otherwise, and records every requested path.
-fn thumbnail_server(status: &'static str) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+/// Answers requests for a variant (`.thumb.webp`, `.medium.webp` and so on)
+/// with each of `statuses` in turn, repeating the last, and a 200 there with
+/// a WebP. A 503 says the variant is building, with `Retry-After`. Other paths
+/// get the JPEG. Records every requested path.
+fn variant_server(
+    statuses: &'static [&'static str],
+) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut variant_reads = 0;
+    recording_server(move |path| {
+        let variant =
+            path.ends_with(".thumb.webp") || BUILT_VARIANTS.iter().any(|name| path.ends_with(name));
+        if !variant {
+            return http_response("200 OK", served_kind(path), "jpeg");
+        }
+        let status = statuses[variant_reads.min(statuses.len() - 1)];
+        variant_reads += 1;
+        let body = if status.starts_with("200") {
+            "webp"
+        } else {
+            ""
+        };
+        let response = http_response(status, "image/webp", body);
+        if status.starts_with("503") {
+            return response.replacen("\r\n", "\r\nRetry-After: 1\r\n", 1);
+        }
+        response
+    })
+}
+
+fn served_kind(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("mp4") => "video/mp4",
+        _ => "image/jpeg",
+    }
+}
+
+fn http_response(status: &str, kind: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Answers each request with `respond(path)` and records the paths in order.
+fn recording_server(
+    mut respond: impl FnMut(&str) -> String + Send + 'static,
+) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2070,17 +2152,7 @@ fn thumbnail_server(status: &'static str) -> (Url, std::sync::Arc<std::sync::Mut
                 .nth(1)
                 .unwrap()
                 .to_owned();
-            let response = if path.ends_with(".thumb.webp") {
-                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            } else {
-                let kind = match path.rsplit_once('.').map(|(_, ext)| ext) {
-                    Some("svg") => "image/svg+xml",
-                    Some("pdf") => "application/pdf",
-                    Some("mp4") => "video/mp4",
-                    _ => "image/jpeg",
-                };
-                format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: 4\r\nConnection: close\r\n\r\njpeg")
-            };
+            let response = respond(&path);
             seen.lock().unwrap().push(path);
             socket.write_all(response.as_bytes()).unwrap();
         }
@@ -2093,7 +2165,7 @@ async fn webp_thumbnails_fall_back_to_jpeg_only_when_missing() {
     let hash = "a".repeat(64);
     let webp = format!("/media/{hash}.thumb.webp");
     let jpeg = format!("/media/{hash}.thumb.jpg");
-    let (base, paths) = thumbnail_server("404 Not Found");
+    let (base, paths) = variant_server(&["404 Not Found"]);
     let (served, response) = serve_media(
         &IdentityHost::fixture(),
         None,
@@ -2106,7 +2178,7 @@ async fn webp_thumbnails_fall_back_to_jpeg_only_when_missing() {
     assert_eq!(served, base.join(&jpeg).unwrap());
     assert_eq!(*paths.lock().unwrap(), [webp.clone(), jpeg.clone()]);
 
-    let (base, paths) = thumbnail_server("401 Unauthorized");
+    let (base, paths) = variant_server(&["401 Unauthorized"]);
     let status = serve_media(
         &IdentityHost::fixture(),
         None,
@@ -2119,13 +2191,69 @@ async fn webp_thumbnails_fall_back_to_jpeg_only_when_missing() {
     assert_eq!(*paths.lock().unwrap(), [webp]);
 
     let png = Url::parse(&format!("https://relay.test/media/{hash}.png")).unwrap();
-    assert_eq!(jpeg_thumb(&png), None);
+    assert_eq!(fallback(&png), None);
+}
+
+#[tokio::test]
+async fn variants_a_relay_lacks_fall_back_to_the_original() {
+    let hash = "a".repeat(64);
+    let medium = format!("/media/{hash}.medium.webp");
+    let original = format!("/media/{hash}");
+    let (base, paths) = variant_server(&["404 Not Found"]);
+    let (served, response) = serve_media(
+        &IdentityHost::fixture(),
+        None,
+        base.join(&medium).unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.body(), b"jpeg");
+    assert_eq!(served, base.join(&original).unwrap());
+    assert_eq!(*paths.lock().unwrap(), [medium, original]);
+}
+
+#[tokio::test]
+async fn a_variant_being_built_is_read_again_instead_of_the_original() {
+    let emoji = format!("/media/{}.emoji.webp", "a".repeat(64));
+    let (base, paths) = variant_server(&["503 Service Unavailable", "200 OK"]);
+    let (served, response) = serve_media(
+        &IdentityHost::fixture(),
+        None,
+        base.join(&emoji).unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.body(), b"webp");
+    assert_eq!(served, base.join(&emoji).unwrap());
+    assert_eq!(*paths.lock().unwrap(), [emoji.clone(), emoji]);
+}
+
+#[tokio::test]
+async fn only_a_variant_being_built_is_read_again() {
+    let (base, paths) =
+        recording_server(|_| http_response("503 Service Unavailable", "text/plain", ""));
+    let hash = "a".repeat(64);
+    let reads = [
+        (format!("/media/{hash}.png"), None),
+        (format!("/media/{hash}.thumb.webp"), None),
+        (format!("/media/{hash}.emoji.webp"), None),
+        (format!("/media/{hash}.emoji.webp"), Some((0, 3))),
+    ];
+    for (path, range) in &reads {
+        let url = base.join(path).unwrap();
+        let read = serve_media(&IdentityHost::fixture(), None, url, *range).await;
+        assert_eq!(read.err(), Some(503));
+    }
+    let expected: Vec<_> = reads.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(*paths.lock().unwrap(), expected);
 }
 
 #[tokio::test]
 async fn saved_webp_thumbnails_fall_back_to_jpeg_under_its_name() {
     let hash = "a".repeat(64);
-    let (base, _) = thumbnail_server("404 Not Found");
+    let (base, _) = variant_server(&["404 Not Found"]);
     let dir = tempfile::tempdir().unwrap();
     let url = base.join(&format!("/media/{hash}.thumb.webp")).unwrap();
     let saved = save_media(
@@ -2149,6 +2277,8 @@ fn media_proxy_only_reaches_relay_blobs() {
         format!("https://relay.test/media/{hash}.png"),
         format!("https://relay.test:8443/media/{hash}.thumb.jpg"),
         format!("https://relay.test/media/{hash}.thumb.webp"),
+        format!("https://relay.test/media/{hash}.emoji.webp"),
+        format!("https://relay.test/media/{hash}.large.webp"),
     ] {
         assert!(media_url(&target).is_some(), "{target}");
     }
@@ -2162,6 +2292,7 @@ fn media_proxy_only_reaches_relay_blobs() {
         format!("https://relay.test/media/{hash}.png#buzz-anim=https%3A%2F%2Frelay.test%2Fmedia%2F{hash}.png"),
         format!("https://relay.test/media/{hash}.tar.gz"),
         format!("https://relay.test/media/{hash}.thumb.png"),
+        format!("https://relay.test/media/{hash}.medium.png"),
         format!("https://relay.test/upload/{hash}"),
         format!("https://relay.test/media/{}", "A".repeat(64)),
         format!("https://relay.test/media/{hash}/../../query"),
@@ -2213,6 +2344,42 @@ fn native_downloads_only_accept_authenticated_media_urls() {
     ] {
         assert!(download_target(&url).is_none(), "{url}");
     }
+}
+
+#[test]
+fn native_downloads_of_a_variant_take_the_original_it_names() {
+    let hash = "a".repeat(64);
+    let encode = |url: &str| {
+        percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let emoji = format!("https://relay.test/media/{hash}.emoji.webp");
+    let download = |original: &str| {
+        download_target(&format!(
+            "buzz-media://localhost/{}?channel=c&original={}",
+            encode(&emoji),
+            encode(original)
+        ))
+        .map(String::from)
+    };
+    let original = format!("https://relay.test/media/{hash}.gif");
+    assert_eq!(download(&original), Some(original.clone()));
+    assert_eq!(
+        download_target(&format!(
+            "buzz-media://localhost/{}?channel=c",
+            encode(&emoji)
+        ))
+        .map(String::from),
+        Some(emoji.clone())
+    );
+    assert_eq!(
+        download(&format!("https://other.test/media/{hash}.gif")),
+        None
+    );
+    assert_eq!(
+        download(&format!("https://relay.test/media/{}.gif", "b".repeat(64))),
+        None
+    );
+    assert_eq!(download("https://relay.test/query"), None);
 }
 
 #[test]
@@ -2534,18 +2701,29 @@ fn assert_strict(event: &serde_json::Value, verb: &str, server: &str) {
     assert_eq!(expiration, event["created_at"].as_u64().unwrap() + 60);
 }
 
+/// A whole, cacheable image read with no channel.
+fn image(url: Url, original: Option<Url>) -> MediaRequest {
+    MediaRequest {
+        url,
+        channel: None,
+        range: None,
+        cacheable: true,
+        original,
+    }
+}
+
 #[tokio::test]
 async fn saved_images_are_served_without_a_relay_read_until_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    let (base, paths) = thumbnail_server("404 Not Found");
+    let (base, paths) = variant_server(&["404 Not Found"]);
     let webp = base
         .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
         .unwrap();
-    let read = || cached_media(&cache, &host, None, webp.clone(), None);
+    let read = || cached_media(&cache, &host, None, image(webp.clone(), None));
     // Concurrent views fetch once; the second waits for the fallback to be
-    // saved under the requested URL.
+    // saved under the URL that served it, which reads look up next.
     let (first, second) = tokio::join!(read(), read());
     assert_eq!(first.unwrap().body(), b"jpeg");
     assert_eq!(second.unwrap().body(), b"jpeg");
@@ -2560,16 +2738,114 @@ async fn saved_images_are_served_without_a_relay_read_until_cleared() {
 }
 
 #[tokio::test]
+async fn an_unreachable_variant_shows_the_saved_original() {
+    // Released builds name every file `digest(url)`, with no `.original`.
+    for older_build in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(Some(dir.path().into()));
+        let host = IdentityHost::fixture();
+        let (online, _) = variant_server(&["200 OK"]);
+        let offline = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap()
+        };
+        let hash = "a".repeat(64);
+        for base in [&online, &offline] {
+            let original = base.join(&format!("/media/{hash}.gif")).unwrap();
+            cache
+                .put(
+                    &original,
+                    Some("c"),
+                    cache.ticket(),
+                    "image/gif",
+                    b"saved gif",
+                )
+                .unwrap();
+        }
+        for entry in files_under(dir.path()).into_iter().filter(|_| older_build) {
+            if let Some(plain) = entry.to_str().unwrap().strip_suffix(".original") {
+                std::fs::rename(&entry, plain).unwrap();
+            }
+        }
+        let read = |base: &Url| {
+            let request = MediaRequest {
+                channel: Some("c".into()),
+                ..image(
+                    base.join(&format!("/media/{hash}.emoji.webp")).unwrap(),
+                    Some(base.join(&format!("/media/{hash}.gif")).unwrap()),
+                )
+            };
+            cached_media(&cache, &host, None, request)
+        };
+        let response = read(&offline).await.unwrap();
+        assert_eq!(response.body(), b"saved gif", "older build: {older_build}");
+        assert_eq!(response.headers()["content-type"], "image/gif");
+        assert_eq!(read(&online).await.unwrap().body(), b"webp");
+    }
+}
+
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn media_requests_name_the_original_only_for_the_same_blob() {
+    let hash = "a".repeat(64);
+    let encode = |url: &str| {
+        percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let variant = encode(&format!("https://relay.test/media/{hash}.emoji.webp"));
+    let original = |url: &str| {
+        let request = tauri::http::Request::get(format!(
+            "buzz-media://localhost/{variant}?original={}",
+            encode(url)
+        ))
+        .body(Vec::new())
+        .unwrap();
+        media_request(&request)
+            .ok()
+            .unwrap()
+            .original
+            .map(String::from)
+    };
+    let gif = format!("https://relay.test/media/{hash}.gif");
+    assert_eq!(original(&gif).as_deref(), Some(gif.as_str()));
+    assert_eq!(
+        original(&format!("https://other.test/media/{hash}.gif")),
+        None
+    );
+    assert_eq!(
+        original(&format!("https://relay.test/media/{}.gif", "b".repeat(64))),
+        None
+    );
+}
+
+#[tokio::test]
 async fn a_read_waiting_through_a_purge_does_not_save_its_image() {
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    let (base, _) = thumbnail_server("200 OK");
+    let (base, _) = variant_server(&["200 OK"]);
     let photo = base
         .join(&format!("/media/{}.jpg", "a".repeat(64)))
         .unwrap();
     let held = cache.turn(&photo, None).await;
-    let mut waiting = std::pin::pin!(cached_media(&cache, &host, None, photo.clone(), None));
+    let mut waiting = std::pin::pin!(cached_media(
+        &cache,
+        &host,
+        None,
+        image(photo.clone(), None)
+    ));
     assert!(futures_util::poll!(waiting.as_mut()).is_pending());
     cache.clear(&base).unwrap();
     drop(held);
@@ -2589,12 +2865,59 @@ async fn a_saved_image_is_served_while_another_read_holds_its_turn() {
         .put(&photo, None, cache.ticket(), "image/jpeg", b"saved")
         .unwrap();
     let _stalled = cache.turn(&photo, None).await;
-    let read = cached_media(&cache, &host, None, photo, None);
+    let read = cached_media(&cache, &host, None, image(photo, None));
     let response = tokio::time::timeout(Duration::from_secs(1), read)
         .await
         .expect("a saved image waits for no turn")
         .unwrap();
     assert_eq!(response.body(), b"saved");
+}
+
+#[tokio::test]
+async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let webp = base
+        .join(&format!("/media/{}.webp", "d".repeat(64)))
+        .unwrap();
+    let request = |range| MediaRequest {
+        url: webp.clone(),
+        channel: Some("c".into()),
+        range,
+        cacheable: true,
+        original: None,
+    };
+    // A head probe holds part of the image, so nothing is saved yet.
+    let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))
+        .await
+        .unwrap();
+    assert_eq!(head.body(), &blob[..30]);
+    assert!(cache.get(&webp, Some("c")).is_none());
+    // The check's whole-file read is saved before it answers.
+    let check = serve_media_request(&cache, &host, None, request(Some((0, 99_999))))
+        .await
+        .unwrap();
+    assert_eq!(check.body(), &blob);
+    let fetched = ranges.lock().unwrap().len();
+    // The picture, and later checks, come from disk.
+    let picture = serve_media_request(&cache, &host, None, request(None))
+        .await
+        .unwrap();
+    assert_eq!(picture.body(), &blob);
+    let again = serve_media_request(&cache, &host, None, request(Some((10, 19))))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 206);
+    assert_eq!(again.body(), &blob[10..20]);
+    assert_eq!(again.headers()["content-range"], "bytes 10-19/3000");
+    let past = serve_media_request(&cache, &host, None, request(Some((3000, 3010))))
+        .await
+        .unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(ranges.lock().unwrap().len(), fetched);
 }
 
 #[test]
@@ -2617,7 +2940,7 @@ async fn draft_media_requests_bypass_the_disk_cache() {
     let dir = tempfile::tempdir().unwrap();
     let cache = MediaCache::new(Some(dir.path().into()));
     let host = IdentityHost::fixture();
-    let (base, paths) = thumbnail_server("404 Not Found");
+    let (base, paths) = variant_server(&["404 Not Found"]);
     let url = base
         .join(&format!("/media/{}.thumb.webp", "a".repeat(64)))
         .unwrap();
@@ -2645,7 +2968,7 @@ async fn draft_media_requests_bypass_the_disk_cache() {
 #[tokio::test]
 async fn only_whole_inline_images_that_fit_an_entry_are_saved() {
     let host = IdentityHost::fixture();
-    let (base, _) = thumbnail_server("404 Not Found");
+    let (base, _) = variant_server(&["404 Not Found"]);
     let served = |ext: &str| {
         let url = base
             .join(&format!("/media/{}.{ext}", "a".repeat(64)))
@@ -2720,6 +3043,11 @@ pub(super) fn ranged_media_server(
                 bytes.extend_from_slice(&buffer[..count]);
             }
             let headers = String::from_utf8_lossy(&bytes).into_owned();
+            let kind = if headers.split(' ').nth(1).unwrap().ends_with(".webp") {
+                "image/webp"
+            } else {
+                "video/mp4"
+            };
             let range = headers
                 .lines()
                 .find_map(|line| line.strip_prefix("range: bytes="))
@@ -2746,7 +3074,7 @@ pub(super) fn ranged_media_server(
             let last = last.parse::<usize>().unwrap().min(blob.len() - 1);
             let body = &blob[first..=last];
             let head = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 blob.len(),
                 body.len()
             );
@@ -2755,6 +3083,86 @@ pub(super) fn ranged_media_server(
         }
     });
     (base, ranges)
+}
+
+#[tokio::test]
+async fn a_cleared_community_reads_its_media_from_the_relay_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    // Serves the whole image once, then refuses: access was revoked.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let served = blob.clone();
+    std::thread::spawn(move || {
+        for (count, socket) in listener.incoming().enumerate() {
+            let mut socket = socket.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            if count > 0 {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                continue;
+            }
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: image/webp\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len() - 1,
+                served.len(),
+                served.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(&served).unwrap();
+        }
+    });
+    let url = base
+        .join(&format!("/media/{}.webp", "a".repeat(64)))
+        .unwrap();
+    let saved = || cache.read(std::slice::from_ref(&url), None);
+    let range = (0, blob.len() as u64 - 1);
+    let first = cached_media_range(&cache, &host, None, url.clone(), None, range)
+        .await
+        .unwrap();
+    assert_eq!(first.body(), &blob);
+    assert!(saved().await.is_some());
+    forget_media(&cache, &base, None).unwrap();
+    assert!(saved().await.is_none());
+    // Asks the relay, which now refuses, and saves nothing.
+    assert_eq!(
+        cached_media_range(&cache, &host, None, url.clone(), None, range)
+            .await
+            .unwrap_err(),
+        403
+    );
+    assert!(saved().await.is_none());
+}
+
+#[tokio::test]
+async fn a_video_plays_on_after_its_community_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let url = base
+        .join(&format!("/media/{}.mp4", "e".repeat(64)))
+        .unwrap();
+    let host = IdentityHost::fixture();
+    let read = || media_blocks::read(&host, None, &url, 0, 7, WHOLE_VIDEO_MAX);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 1);
+    forget_media(&cache, &base, None).unwrap();
+    // The next read fetches its block again, and the player carries on.
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 2);
 }
 
 pub(super) fn media_blob(length: u64) -> Vec<u8> {
@@ -3498,7 +3906,22 @@ async fn upload(
     let path = directory.path().join("source");
     std::fs::write(&path, bytes).unwrap();
     let hash = upload_spool::hash_file(&path)?;
-    upload_file(host, None, url, kind, path, hash, progress).await
+    upload_file(host, None, url, (kind, None), path, hash, progress).await
+}
+
+#[test]
+fn upload_auth_signs_only_a_known_usage() {
+    assert_eq!(
+        upload_tags("hash", Some("avatar")),
+        [vec!["x", "hash"], vec!["usage", "avatar"]]
+    );
+    for rejected in [None, Some("banner"), Some("Attachment"), Some("")] {
+        assert_eq!(
+            upload_tags("hash", rejected),
+            [vec!["x", "hash"]],
+            "{rejected:?}"
+        );
+    }
 }
 
 fn upload_descriptor(bytes: &[u8]) -> serde_json::Value {
@@ -4341,7 +4764,7 @@ async fn spool_processing_cleans_after_upstream_and_conversion_failures() {
             None,
             url,
             spool,
-            (None, preparation),
+            (None, preparation, None),
             None,
             &mut cancel,
         )
@@ -4371,7 +4794,7 @@ async fn cancelled_spool_processing_never_starts_upstream_and_cleans() {
         None,
         Url::parse("https://relay.test/upload").unwrap(),
         spool,
-        (None, None),
+        (None, None, None),
         None,
         &mut cancel
     )
@@ -4456,7 +4879,7 @@ async fn converted_spool_streams_signed_output_then_removes_both_files() {
         None,
         url,
         spool,
-        (None, Some("video:avi")),
+        (None, Some("video:avi"), None),
         None,
         &mut cancel,
     )
@@ -4505,7 +4928,15 @@ async fn running_upstream_cancellation_closes_request_and_cleans_spool() {
         socket.read(&mut block).unwrap()
     });
     let host = IdentityHost::fixture();
-    let work = process_spool(&host, None, url, spool, (None, None), None, &mut cancel);
+    let work = process_spool(
+        &host,
+        None,
+        url,
+        spool,
+        (None, None, None),
+        None,
+        &mut cancel,
+    );
     tokio::pin!(work);
     tokio::select! {
         _ = ready => uploads.cancel("running"),
@@ -4910,7 +5341,7 @@ mod federated_header {
             &community.host,
             Some(&community.fi),
             community.origin.join("/upload").unwrap(),
-            Some("image/png"),
+            (Some("image/png"), None),
             path,
             hash,
             None,
@@ -4963,7 +5394,7 @@ mod federated_header {
             &community.host,
             Some(&community.fi),
             community.origin.join("/upload").unwrap(),
-            Some("image/png"),
+            (Some("image/png"), None),
             path,
             hash,
             None,
@@ -5133,6 +5564,226 @@ async fn native_signature_checks_reject_tampered_and_malformed_claims() {
 }
 
 #[tokio::test]
+async fn parallel_native_signature_and_event_verification_preserve_order_and_reject_tampering() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let tricky_contents = [
+        "plain ascii",
+        "quotes \" and backslash \\ and newline \n and tab \t and cr \r",
+        "controls \x00 \x08 \x0c \x1f",
+        "unicode café 日本語 🚀",
+    ];
+    let mut events = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..96usize {
+        let content = tricky_contents[i % tricky_contents.len()];
+        let signed = EventBuilder::new(Kind::Custom(9), content)
+            .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + i as u64))
+            .tags([
+                Tag::parse(["h", &format!("channel-{}", i % 4)]).unwrap(),
+                Tag::parse(["t", "tag\"\\\n"]).unwrap(),
+            ])
+            .finalize(&keys)
+            .unwrap();
+        let value = serde_json::to_value(&signed).unwrap();
+        let mut claim: EventClaim = serde_json::from_value(value).unwrap();
+        let valid = match i % 7 {
+            1 => {
+                claim.content.push('!');
+                false
+            }
+            2 => {
+                claim.tags.push(vec!["x".into(), "tampered".into()]);
+                false
+            }
+            3 => {
+                claim.sig = "0".repeat(128);
+                false
+            }
+            4 => {
+                claim.id = claim.id.to_ascii_uppercase();
+                false
+            }
+            5 => {
+                claim.created_at += 1;
+                false
+            }
+            _ => true,
+        };
+        events.push(claim);
+        expected.push(valid);
+    }
+
+    let sig_claims: Vec<SignatureClaim> = events
+        .iter()
+        .map(|event| SignatureClaim {
+            id: event.id.clone(),
+            pubkey: event.pubkey.clone(),
+            sig: event.sig.clone(),
+        })
+        .collect();
+    let sig_results = relay_verify_signatures(sig_claims).await.unwrap();
+    let expected_sigs: Vec<bool> = (0..96).map(|i| i % 7 != 3).collect();
+    assert_eq!(sig_results, expected_sigs);
+
+    let event_results = relay_verify_events(events).await.unwrap();
+    assert_eq!(event_results, expected);
+}
+
+#[tokio::test]
+async fn verify_commands_handle_boundary_sizes_and_reject_oversized_batches() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let make_event = |index: usize, valid: bool| -> EventClaim {
+        let signed = EventBuilder::new(Kind::Custom(9), format!("msg-{index}"))
+            .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + index as u64))
+            .tags([Tag::parse(["h", "general"]).unwrap()])
+            .finalize(&keys)
+            .unwrap();
+        let mut claim: EventClaim =
+            serde_json::from_value(serde_json::to_value(&signed).unwrap()).unwrap();
+        if !valid {
+            claim.sig = "0".repeat(128);
+        }
+        claim
+    };
+
+    for count in [0usize, 15, 16, 17] {
+        let events: Vec<EventClaim> = (0..count).map(|i| make_event(i, i % 3 != 0)).collect();
+        let sigs: Vec<SignatureClaim> = events
+            .iter()
+            .map(|e| SignatureClaim {
+                id: e.id.clone(),
+                pubkey: e.pubkey.clone(),
+                sig: e.sig.clone(),
+            })
+            .collect();
+        let expected: Vec<bool> = (0..count).map(|i| i % 3 != 0).collect();
+        assert_eq!(relay_verify_signatures(sigs).await.unwrap(), expected);
+        assert_eq!(relay_verify_events(events).await.unwrap(), expected);
+    }
+
+    let sample_sig = SignatureClaim {
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+    };
+    let too_many_sigs: Vec<SignatureClaim> = (0..=MAX_VERIFY_CLAIMS)
+        .map(|_| SignatureClaim {
+            id: sample_sig.id.clone(),
+            pubkey: sample_sig.pubkey.clone(),
+            sig: sample_sig.sig.clone(),
+        })
+        .collect();
+    assert!(relay_verify_signatures(too_many_sigs).await.is_err());
+
+    let too_large_sig = vec![SignatureClaim {
+        id: "a".repeat(MAX_VERIFY_BYTES + 1),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+    }];
+    assert!(relay_verify_signatures(too_large_sig).await.is_err());
+
+    let too_many_events: Vec<EventClaim> = (0..=MAX_VERIFY_CLAIMS)
+        .map(|_| EventClaim {
+            id: "a".repeat(64),
+            pubkey: "b".repeat(64),
+            created_at: 1,
+            kind: 9,
+            tags: Vec::new(),
+            content: String::new(),
+            sig: "c".repeat(128),
+        })
+        .collect();
+    assert!(relay_verify_events(too_many_events).await.is_err());
+
+    let too_large_event = vec![EventClaim {
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        created_at: 1,
+        kind: 9,
+        tags: Vec::new(),
+        content: "x".repeat(MAX_VERIFY_BYTES + 1),
+        sig: "c".repeat(128),
+    }];
+    assert!(relay_verify_events(too_large_event).await.is_err());
+}
+
+#[test]
+#[ignore = "benchmark: run with cargo test --release bench_parallel_native_verification -- --ignored --nocapture"]
+fn bench_parallel_native_verification() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    for count in [512usize, 4096usize] {
+        let events: Vec<EventClaim> = (0..count)
+            .map(|i| {
+                let signed = EventBuilder::new(
+                    Kind::Custom(9),
+                    format!("benchmark message payload #{i} with some realistic chat content"),
+                )
+                .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + i as u64))
+                .tags([
+                    Tag::parse(["h", &format!("channel-{}", i % 8)]).unwrap(),
+                    Tag::parse(["p", &keys.public_key().to_hex()]).unwrap(),
+                ])
+                .finalize(&keys)
+                .unwrap();
+                serde_json::from_value(serde_json::to_value(&signed).unwrap()).unwrap()
+            })
+            .collect();
+        let sig_claims: Vec<SignatureClaim> = events
+            .iter()
+            .map(|e| SignatureClaim {
+                id: e.id.clone(),
+                pubkey: e.pubkey.clone(),
+                sig: e.sig.clone(),
+            })
+            .collect();
+
+        assert!(verify_parallel(&events[..16], verify_event_claim)
+            .iter()
+            .all(|v| *v));
+
+        let t0 = Instant::now();
+        let serial_events: Vec<bool> = events.iter().map(verify_event_claim).collect();
+        let serial_event_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(serial_events.iter().all(|v| *v));
+
+        let t1 = Instant::now();
+        let parallel_events = verify_parallel(&events, verify_event_claim);
+        let parallel_event_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(parallel_events, serial_events);
+
+        let t2 = Instant::now();
+        let serial_sigs: Vec<bool> = sig_claims.iter().map(signs).collect();
+        let serial_sig_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(serial_sigs.iter().all(|v| *v));
+
+        let t3 = Instant::now();
+        let parallel_sigs = verify_parallel(&sig_claims, signs);
+        let parallel_sig_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(parallel_sigs, serial_sigs);
+
+        eprintln!(
+            "[RUST BENCH cores={cores} N={count}] full(SHA256+BIP340): serial={serial_event_ms:.2}ms ({:.0} ev/s) parallel={parallel_event_ms:.2}ms ({:.0} ev/s) speedup={:.2}x | sig-only(BIP340): serial={serial_sig_ms:.2}ms parallel={parallel_sig_ms:.2}ms speedup={:.2}x",
+            count as f64 / (serial_event_ms / 1000.0),
+            count as f64 / (parallel_event_ms / 1000.0),
+            serial_event_ms / parallel_event_ms,
+            serial_sig_ms / parallel_sig_ms,
+        );
+    }
+}
+
+#[tokio::test]
 async fn finished_native_reads_release_their_cancel_slot() {
     // More completed reads than the registry holds, some failing: each frees its id.
     for read in 0..100 {
@@ -5150,6 +5801,74 @@ async fn finished_native_reads_release_their_cancel_slot() {
             Err(error) => assert_eq!(error.to_string(), "relay down"),
         }
     }
+}
+
+#[tokio::test]
+async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
+    // A disposed reader can cancel a whole burst before native registers it.
+    let overtaken: Vec<String> = (0..65)
+        .map(|read| format!("{read:08}-6666-4666-8666-666666666666"))
+        .collect();
+    for id in &overtaken {
+        relay_http_cancel(id.clone()).unwrap();
+    }
+    for id in &overtaken {
+        let response = cancellable(Some(id), "POST", "/query", async {
+            unreachable!("an already cancelled read must not be sent")
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status, CANCELLED_READ);
+    }
+
+    // The renderer no longer queues reads, so a burst exceeds the 64 upload slots.
+    let ids: Vec<String> = (0..65)
+        .map(|read| format!("{read:08}-5555-4555-8555-555555555555"))
+        .collect();
+    let reads: Vec<_> = ids
+        .iter()
+        .cloned()
+        .map(|id| {
+            tokio::spawn(async move {
+                cancellable(Some(&id), "POST", "/query", std::future::pending()).await
+            })
+        })
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ids
+            .iter()
+            .all(|id| read_cancels().lock().active.contains_key(id))
+        {
+            assert!(
+                reads.iter().all(|read| !read.is_finished()),
+                "a read failed to register"
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("all reads registered");
+    for id in &ids {
+        relay_http_cancel(id.clone()).unwrap();
+    }
+    for read in reads {
+        assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
+    }
+
+    // A read whose future is dropped, as on IPC teardown, releases its entry.
+    let dropped = "77777777-7777-4777-8777-777777777777";
+    let read = tokio::spawn(cancellable(
+        Some(dropped),
+        "POST",
+        "/query",
+        std::future::pending(),
+    ));
+    while !read_cancels().lock().active.contains_key(dropped) {
+        tokio::task::yield_now().await;
+    }
+    read.abort();
+    let _ = read.await;
+    assert!(!read_cancels().lock().active.contains_key(dropped));
 }
 
 #[test]

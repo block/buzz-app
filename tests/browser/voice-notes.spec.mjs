@@ -110,9 +110,6 @@ async function record(page, { stopWith = "keyboard" } = {}) {
     .poll(() => page.evaluate(() => window.voiceMic.context.currentTime))
     .toBeGreaterThan(0.6); // Real audio frames, not a timer-only fake.
   await expect(page.getByRole("textbox")).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("voice-recording.png"),
-  });
   await expect(
     page.getByRole("button", { name: "Stop recording", exact: true }),
   ).toBeFocused();
@@ -151,7 +148,6 @@ test("record, preview, send and play the chat card with speed and seeking", {
     "src",
     /^\/api\/relay\/media\?/,
   );
-  await page.screenshot({ path: test.info().outputPath("voice-cards.png") });
   await composer
     .getByRole("button", { name: "Play voice note", exact: true })
     .click();
@@ -330,9 +326,6 @@ test("install FFmpeg and retry the recorded note", {
   await record(page, { stopWith: "pointer" });
   const install = page.getByRole("button", { name: /^Install for / });
   await expect(install).toBeVisible();
-  await page.locator("[data-voice-draft]").screenshot({
-    path: test.info().outputPath("install-ffmpeg.png"),
-  });
   await install.click();
   await expect(page.getByText("Installation interrupted.")).toBeVisible();
   const retry = page.getByRole("button", { name: /^Try again for / });
@@ -523,7 +516,31 @@ test("rejects a full attachment draft before opening the microphone", async ({
   expect(uploaded.every((item) => !item.voice)).toBe(true);
 });
 
-test("a draft's link card leads its attachments, each in the small slot", async ({
+test("a lone sent voice note keeps its waveform at a smaller interface size", async ({
+  page,
+}) => {
+  const card = page.locator("[data-sent] > [data-rail-slot]").filter({
+    has: page.getByRole("group", { name: "Voice note", exact: true }),
+  });
+  await expect(card).toHaveCount(1);
+  const bars = () =>
+    card.evaluate((slot) => slot.querySelectorAll("[class*=bar]").length);
+  const before = await bars();
+  // The player picks its bar count from its width; a slot sized to its bars
+  // would feed back and drop a bar per frame.
+  const zoomAndSettle = (zoom) =>
+    page.evaluate(async (value) => {
+      document.documentElement.style.zoom = value;
+      for (let frame = 0; frame < 10; frame++)
+        await new Promise(requestAnimationFrame);
+    }, zoom);
+  await zoomAndSettle("0.8");
+  expect(await bars()).toBe(before);
+  await zoomAndSettle("");
+  expect(await bars()).toBe(before);
+});
+
+test("a draft's attachments lead its link card, each in the small slot", async ({
   page,
 }) => {
   const composer = page.getByRole("form", {
@@ -555,52 +572,58 @@ test("a draft's link card leads its attachments, each in the small slot", async 
     };
   });
   const chipBox = await chip.boundingBox();
-  // One row, the link card first, as the sent message will have it, and the
-  // chip the size of the card's slot.
-  expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(chipBox.x);
+  // One row, the chip first, as the sent message will have it, and the size
+  // of the card's slot.
+  expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(cardBox.x);
   expect(chipBox.y).toBe(cardBox.y);
   expect(chipBox.height).toBe(cardBox.height);
   expect(chipBox.width).toBe(cardBox.width);
-  await page.screenshot({ path: test.info().outputPath("draft-rail.png") });
 });
 
-test("link cards that draw after a draft's attachments leave the rail at its start", async ({
+test("a draft's newest attachment and link card each scroll into view", async ({
   page,
 }) => {
   const composer = page.getByRole("form", {
     name: "Send a message to general",
   });
-  await composer.getByLabel("Choose attachments").setInputFiles(
-    [1, 2, 3].map((n) => ({
-      name: `notes-${n}.txt`,
-      mimeType: "text/plain",
-      buffer: Buffer.from("notes"),
-    })),
-  );
-  await expect(
-    composer.getByRole("listitem").filter({ hasText: "notes-3.txt" }),
-  ).toContainText("Ready");
-  await composer.getByRole("textbox").click();
-  await page.keyboard.type(
-    "see https://pages.example/1 https://pages.example/2",
-  );
-  const card = composer
-    .locator("[data-rail-slot]")
-    .filter({ hasText: "Example page" })
-    .first();
-  await expect(card).toBeVisible();
   const rail = composer.getByRole("list");
-  // The cards lead the row, so the row has to start at the first of them.
-  await expect
-    .poll(async () => {
-      const [cardBox, railBox] = [
-        await card.boundingBox(),
-        await rail.boundingBox(),
-      ];
-      return cardBox.x >= railBox.x;
-    })
-    .toBe(true);
+  const attach = (...names) =>
+    composer.getByLabel("Choose attachments").setInputFiles(
+      names.map((name) => ({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("notes"),
+      })),
+    );
+  const inView = (item) =>
+    expect
+      .poll(async () => {
+        const [box, row] = [await item.boundingBox(), await rail.boundingBox()];
+        return box.x >= row.x && box.x + box.width <= row.x + row.width;
+      })
+      .toBe(true);
+  await attach("notes-1.txt", "notes-2.txt");
+  await expect(
+    composer.getByRole("listitem").filter({ hasText: "notes-2.txt" }),
+  ).toContainText("Ready");
+  await attach("late.txt");
+  const late = composer.getByRole("listitem").filter({ hasText: "late.txt" });
+  await expect(late).toContainText("Ready");
   expect(await rail.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
     true,
   );
+  await inView(late);
+  await composer.getByRole("textbox").click();
+  await page.keyboard.type("see https://pages.example/1");
+  const card = composer
+    .locator("[data-rail-slot]:not([hidden])")
+    .filter({ hasText: "Example page" });
+  await expect(card).toBeVisible();
+  await inView(card);
+  await page.keyboard.type(" and https://pages.example/2");
+  await expect(card).toHaveCount(2);
+  await inView(card.last());
+  // Attachments go before the link cards, behind the row's scrolled-past start.
+  await attach("later.txt");
+  await inView(composer.getByRole("listitem").filter({ hasText: "later.txt" }));
 });

@@ -17,6 +17,7 @@ import {
   verifiedProfileDiscovery,
 } from "./verified-profile";
 import { nativeSocket } from "./native-socket";
+import { RelayReadTooLarge } from "./errors";
 import { nativeIdentityEnabled } from "../identity/service";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -37,10 +38,13 @@ import {
   UPLOAD_MAX_BYTES,
   validateUploadResult,
   type UploadProgress,
+  type UploadUsage,
 } from "./attachments";
 import {
   createEventVerifier,
   eventDto,
+  eventPayloadBytes,
+  type FullEventVerifier,
   type RelayEvent,
   type SignatureVerifier,
 } from "./events";
@@ -51,6 +55,7 @@ import {
   type PrivateRecord,
 } from "../channel-templates/model";
 import { parseEvents, type RelayWriter } from "./transport";
+import { MEMBERSHIP_AUTHORITY_EXTENSION } from "./membership-authority";
 import type { ChannelMedia } from "./store";
 import { communityGitRepository } from "../repos/git";
 import { validateLifecycleTemplate } from "./channel-lifecycle-protocol";
@@ -71,6 +76,9 @@ import {
   ACTIVITY_API_BASE,
   activityApiSupported,
   activityFailure,
+  carryStateSupported,
+  followSyncSupported,
+  readStateSignalSupported,
   intentBody,
 } from "./activity-api";
 import {
@@ -98,11 +106,10 @@ import {
   acceptReadStatePublish,
   admitSignedRequest,
   connectSignedTransport,
-  admittedSignedWorkflowRead,
   type ReadTransport,
   type Signer,
 } from "./transport";
-import { nativeSidebar } from "./native-sidebar";
+import { sidebarHost } from "./native-sidebar";
 import { liveReplayLag } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
@@ -142,8 +149,11 @@ export const nativeWriteKinds = [
   ...WORKFLOW_KINDS,
 ] as const;
 
-/** The signed list read, which native also lets a caller cancel. */
-const ACTIVITY_READ = `${ACTIVITY_API_BASE}/me/activity?`;
+/** The signed list and follows reads, which native also lets a caller cancel. */
+const ACTIVITY_READS = [
+  `${ACTIVITY_API_BASE}/me/activity?`,
+  `${ACTIVITY_API_BASE}/me/follows?`,
+];
 /** Searches and reads native code may abandon. Mirrors `cancellable_read` in
  * `src-tauri/src/relay.rs`. */
 const CANCELLABLE_READS = new Set([
@@ -165,7 +175,8 @@ export async function nativeRelayRequest(
     AbortSignal.timeout(30_000),
   ]);
   bounded.throwIfAborted();
-  const activityRead = body === undefined && path.startsWith(ACTIVITY_READ);
+  const activityRead =
+    body === undefined && ACTIVITY_READS.some((read) => path.startsWith(read));
   const id =
     (body !== undefined && CANCELLABLE_READS.has(path)) || activityRead
       ? crypto.randomUUID()
@@ -197,6 +208,11 @@ export async function nativeRelayRequest(
     if (signed && (response.status === 401 || response.status === 403))
       await announceRefusal(community, response);
     return response;
+  } catch (error) {
+    bounded.throwIfAborted();
+    if (path === "/query" && error === "Relay response is too large")
+      throw new RelayReadTooLarge();
+    throw error;
   } finally {
     if (id) bounded.removeEventListener("abort", cancel);
   }
@@ -215,11 +231,20 @@ function nativeResponse(result: {
 
 /** Relay media through the native `buzz-media` scheme (`src-tauri/src/relay.rs`),
  * which signs each Blossom `get`, including every `Range` request. An image is
- * saved with its `channel`, which forgets it when the channel's messages go. */
-export function nativeMediaUrl(url: string, channel?: string | null): string {
-  const source = convertFileSrc(url, "buzz-media");
-  if (channel === null) return `${source}?cache=no-store`;
-  return channel ? `${source}?channel=${encodeURIComponent(channel)}` : source;
+ * saved with its `channel`, which forgets it when the channel's messages go.
+ * A variant names its `original`, so a copy an older build saved still shows
+ * offline. */
+export function nativeMediaUrl(
+  url: string,
+  channel?: string | null,
+  original?: string,
+): string {
+  const query = new URLSearchParams();
+  if (channel === null) query.set("cache", "no-store");
+  else if (channel) query.set("channel", channel);
+  if (original) query.set("original", original);
+  const search = query.toString();
+  return `${convertFileSrc(url, "buzz-media")}${search ? `?${search}` : ""}`;
 }
 
 /** Forgets the images the native `buzz-media` scheme saved for a community. */
@@ -260,6 +285,7 @@ async function nativeUpload(
   signal: AbortSignal,
   preparation?: string,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) {
   signal.throwIfAborted();
   const id = crypto.randomUUID();
@@ -306,6 +332,7 @@ async function nativeUpload(
             "x-buzz-community": origin,
             "x-buzz-content-type": file.type || "application/octet-stream",
             ...(preparation ? { "x-buzz-preparation": preparation } : {}),
+            ...(usage ? { "x-buzz-upload-usage": usage } : {}),
             ...(progress && {
               "x-buzz-upload-progress": new Channel<{
                 sent: number;
@@ -319,6 +346,14 @@ async function nativeUpload(
       );
     };
     const result = await Promise.race([send(), aborted]);
+    // Only the native host can set this marker. Relay bodies cannot request software changes.
+    const localError = result.headers["x-buzz-preparation-error"];
+    if (
+      preparation &&
+      result.status === 503 &&
+      (localError === "broken_ffmpeg" || localError === "ffmpeg")
+    )
+      throw new UploadError(localError);
     return new Response(result.body, {
       status: result.status,
       headers: result.headers,
@@ -342,6 +377,7 @@ async function nativeAttachmentUpload(
   file: File,
   signal: AbortSignal,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) {
   signal.throwIfAborted();
   if (!file.size || file.size > UPLOAD_MAX_BYTES) throw new UploadError("size");
@@ -355,7 +391,7 @@ async function nativeAttachmentUpload(
     if (voice || file.type.startsWith("video/")) throw new UploadError("video");
     return hostUpload(
       (item, bounded, report) =>
-        nativeUpload(origin, item, bounded, undefined, report),
+        nativeUpload(origin, item, bounded, undefined, report, usage),
       origin,
     )(file, signal, progress);
   }
@@ -371,6 +407,7 @@ async function nativeAttachmentUpload(
     bounded,
     `${heic ? "image" : voice ? "voice" : "video"}:${demuxer}`,
     progress,
+    usage,
   );
   bounded.throwIfAborted();
   const body = await readUploadResponse(response);
@@ -417,18 +454,87 @@ export function nativeRelaySigner(community: string): Signer {
         signal,
       );
     },
-    upload: (file, signal) => nativeUpload(origin, file, signal),
+    upload: (file, signal, progress, usage) =>
+      nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,
     verifySignatures: verifyNativeSignatures,
+    verifyEvents: verifyNativeEvents,
   };
 }
 
-export const verifyNativeSignatures: SignatureVerifier = (claims) =>
-  nativeReadInvoke<boolean[]>("relay_verify_signatures", { claims });
+const MAX_NATIVE_VERIFY_CLAIMS = 4096;
+const MAX_NATIVE_VERIFY_BYTES = 2 * 1024 * 1024;
+
+function signatureClaimBytes(claim: {
+  id: string;
+  pubkey: string;
+  sig: string;
+}): number {
+  return claim.id.length + claim.pubkey.length + claim.sig.length;
+}
+
+async function invokeChunkedVerify<T>(
+  command: string,
+  field: "claims" | "events",
+  items: readonly T[],
+  itemBytes: (item: T) => number,
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  if (!items.length) return [];
+  const results: boolean[] = [];
+  let batch: T[] = [];
+  let batchBytes = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    signal?.throwIfAborted();
+    const checked = await nativeReadInvoke<boolean[]>(command, {
+      [field]: batch,
+    });
+    signal?.throwIfAborted();
+    if (checked.length !== batch.length)
+      throw new Error("Native verification returned a mismatched result count");
+    results.push(...checked);
+    batch = [];
+    batchBytes = 0;
+  };
+  for (const item of items) {
+    const bytes = itemBytes(item);
+    if (
+      batch.length >= MAX_NATIVE_VERIFY_CLAIMS ||
+      (batch.length > 0 && batchBytes + bytes > MAX_NATIVE_VERIFY_BYTES)
+    )
+      await flush();
+    batch.push(item);
+    batchBytes += bytes;
+  }
+  await flush();
+  return results;
+}
+
+export const verifyNativeSignatures: SignatureVerifier = (claims, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_signatures",
+    "claims",
+    claims,
+    signatureClaimBytes,
+    signal,
+  );
+
+export const verifyNativeEvents: FullEventVerifier = (events, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_events",
+    "events",
+    events,
+    eventPayloadBytes,
+    signal,
+  );
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
+  return parseEvents(
+    values,
+    createEventVerifier(verifyNativeSignatures, undefined, verifyNativeEvents),
+  );
 }
 
 export const NOT_A_COMMUNITY_ERROR =
@@ -515,9 +621,18 @@ export async function connectNativeTransport(
   const channelIdentity =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-cl");
+  const membershipAuthority =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes(MEMBERSHIP_AUTHORITY_EXTENSION);
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const groups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-groups");
+  const mentionableGroups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-mentionable-groups");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -547,6 +662,9 @@ export async function connectNativeTransport(
   const writer = transport.writer;
   const readCommunity = readSnapshotCommunity(info.read_state_snapshot);
   const activityApi = activityApiSupported(info);
+  const activityCarryState = carryStateSupported(info);
+  const activityFollowSync = followSyncSupported(info);
+  const activityReadStateSignal = readStateSignalSupported(info);
   if (!writer) throw new Error("Native relay writer is unavailable");
   const commandWriter = (
     route:
@@ -602,10 +720,14 @@ export async function connectNativeTransport(
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
+    stableMedia: true,
     observeRefusal,
     ...(activityApi
       ? {
           activityApi: {
+            ...(activityCarryState ? { carryState: true } : {}),
+            ...(activityFollowSync ? { followSync: true } : {}),
+            ...(activityReadStateSignal ? { readStateSignal: true } : {}),
             request: (path: string, body: unknown, signal: AbortSignal) => {
               const signed = body === undefined ? undefined : intentBody(body);
               if (body !== undefined && !signed)
@@ -623,8 +745,8 @@ export async function connectNativeTransport(
                     signal,
                   ),
                 signal,
-                "background",
                 activityFailure,
+                signed ? "request" : "read",
               );
             },
           },
@@ -632,15 +754,15 @@ export async function connectNativeTransport(
       : {}),
     ...(artifactSummaryCapability(info)
       ? {
-          artifactSummaries: createArtifactSummaryReader(
-            (filter, signal, priority) =>
-              admitSignedRequest(
-                origin,
-                transport.viewer,
-                () => nativeRelayRequest(origin, "/query", [filter], signal),
-                signal,
-                priority,
-              ),
+          artifactSummaries: createArtifactSummaryReader((filter, signal) =>
+            admitSignedRequest(
+              origin,
+              transport.viewer,
+              () => nativeRelayRequest(origin, "/query", [filter], signal),
+              signal,
+              undefined,
+              "read",
+            ),
           ),
         }
       : {}),
@@ -651,11 +773,12 @@ export async function connectNativeTransport(
               admitSignedRequest(
                 origin,
                 transport.viewer,
-                () => nativeRelayRequest(origin, "/query", [filter]),
+                () => nativeRelayRequest(origin, "/query", [filter], signal),
                 signal,
-                "background",
                 artifactIncrementalFailure,
+                "read",
               ),
+            verifyNativeSignatures,
           ),
         }
       : {}),
@@ -663,7 +786,7 @@ export async function connectNativeTransport(
       if (route !== "workflow-runs") throw new Error("Invalid workflow read");
       workflowRunsPath(body);
       signal.throwIfAborted();
-      const response = await admittedSignedWorkflowRead(
+      const response = await admitSignedRequest(
         origin,
         transport.viewer,
         async () => {
@@ -681,6 +804,8 @@ export async function connectNativeTransport(
           return nativeResponse(result);
         },
         signal,
+        undefined,
+        "read",
       );
       signal.throwIfAborted();
       return response;
@@ -881,32 +1006,50 @@ export async function connectNativeTransport(
       let observerGeneration: number | null = null;
       let observerEpoch = 0;
       let listening = false;
+      let observerDelivery = Promise.resolve();
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) observerEpoch++;
+          if (listening && !next) {
+            observerEpoch++;
+            observerDelivery = Promise.resolve();
+          }
           listening = next;
           callbacks.state(snapshot);
         },
         telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
-          void invoke("relay_agent_observer", { community: origin, event })
-            .then((value) => {
-              if (
-                active &&
-                listening &&
-                observerEpoch === epoch &&
-                observerGeneration === generation
-              )
-                callbacks.observer?.(observerFrame(value), generation, stale);
-            })
-            .catch(() => {
-              /* Invalid encrypted telemetry is not chat traffic. */
-            });
+          const decoded = invoke("relay_agent_observer", {
+            community: origin,
+            event,
+          }).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          );
+          observerDelivery = observerDelivery.then(async () => {
+            const result = await decoded;
+            if (!result.ok) return;
+            if (
+              active &&
+              listening &&
+              observerEpoch === epoch &&
+              observerGeneration === generation
+            ) {
+              try {
+                callbacks.observer?.(
+                  observerFrame(result.value),
+                  generation,
+                  stale,
+                );
+              } catch {
+                /* Invalid encrypted telemetry is not chat traffic. */
+              }
+            }
+          });
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
@@ -915,11 +1058,13 @@ export async function connectNativeTransport(
         observe(generation) {
           observerEpoch++;
           observerGeneration = generation;
+          observerDelivery = Promise.resolve();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
           observerEpoch++;
+          observerDelivery = Promise.resolve();
           traffic.dispose();
         },
       };
@@ -1010,7 +1155,18 @@ export async function connectNativeTransport(
       });
       return { repository, token };
     },
-    ...nativeSidebar(transport),
+    ...sidebarHost(transport, {
+      decode: (events) =>
+        invoke<Record<string, unknown>>("relay_decode_sidebar", { events }),
+      sign: async (coordinate, payload, createdAt) =>
+        eventDto(
+          await invoke<unknown>("relay_sign_sidebar", {
+            coordinate,
+            payload,
+            createdAt,
+          }),
+        ),
+    }),
     ...(scheduledSendLimits
       ? {
           scheduledSends: {
@@ -1041,6 +1197,24 @@ export async function connectNativeTransport(
         signal.throwIfAborted();
         if (event.pubkey !== transport.viewer || event.kind !== 30300)
           throw new Error("Invalid reminder event");
+        return event;
+      },
+      async signDeletion(intent, signal) {
+        signal.throwIfAborted();
+        const event = eventDto(
+          await invoke<unknown>("relay_sign_reminder_deletion", { intent }),
+        );
+        signal.throwIfAborted();
+        const coordinate = `30300:${transport.viewer}:${intent.d}`;
+        const tagged = (name: string, value: string) =>
+          event.tags.some(([key, tag]) => key === name && tag === value);
+        if (
+          event.pubkey !== transport.viewer ||
+          event.kind !== 5 ||
+          !tagged("a", coordinate) ||
+          !tagged("k", "30300")
+        )
+          throw new Error("Invalid reminder deletion");
         return event;
       },
     },
@@ -1090,7 +1264,6 @@ export async function connectNativeTransport(
             return nativeResponse(result);
           },
           signal,
-          "foreground",
           readStateRefusal,
         );
         signal.throwIfAborted();
@@ -1133,7 +1306,6 @@ export async function connectNativeTransport(
             return nativeResponse(result);
           },
           signal,
-          "foreground",
           readStateRefusal,
         );
         signal.throwIfAborted();
@@ -1142,7 +1314,10 @@ export async function connectNativeTransport(
     },
     ...(readCommunity
       ? {
-          async readStateSnapshot(signal: AbortSignal, _requestId, priority) {
+          async readStateSnapshot(signal: AbortSignal) {
+            const verifyEvents = transport.verifyStored;
+            if (!verifyEvents)
+              throw new Error("Read-state snapshot verifier unavailable");
             const response = await admitSignedRequest(
               origin,
               transport.viewer,
@@ -1151,9 +1326,11 @@ export async function connectNativeTransport(
                   origin,
                   "/query",
                   readSnapshotFilter(transport.viewer),
+                  signal,
                 ),
               signal,
-              priority,
+              undefined,
+              "read",
             );
             signal.throwIfAborted();
             if (!response.ok)
@@ -1162,6 +1339,8 @@ export async function connectNativeTransport(
               JSON.parse(await readSnapshotText(response)),
               transport.viewer,
               readCommunity,
+              (events, verifySignal) =>
+                verifyEvents.call(transport, events, verifySignal),
               signal,
             );
           },
@@ -1185,9 +1364,12 @@ export async function connectNativeTransport(
         "background",
       );
     },
-    uploadAttachment: (file, signal, progress) =>
-      nativeAttachmentUpload(origin, file, signal, progress),
+    uploadAttachment: (file, signal, progress, usage) =>
+      nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
+    ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
+    ...(groups ? { groups: true as const } : {}),
+    ...(mentionableGroups ? { mentionableGroups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

@@ -30,10 +30,57 @@ import type { DraftAttachment } from "./attachment-draft";
 import styles from "./ComposerAttachments.module.css";
 import railStyles from "./LinkPreviews.module.css";
 import { useMediaElementSource } from "./use-media-element-source";
-import { LargeRailTarget } from "./LinkPreviews";
 
 /** Follows the relay's refusal of a file's type, which offers no Retry. */
 const UNSUPPORTED_GUIDANCE = " Remove it to send.";
+
+/** Scrolls the row just far enough to show `target` in full. */
+function reveal(row: Element, target: Element) {
+  const inset = parseFloat(getComputedStyle(row).paddingInlineEnd) || 0;
+  const bounds = row.getBoundingClientRect();
+  const box = target.getBoundingClientRect();
+  const left = box.left - inset - bounds.left;
+  const right = box.right + inset - bounds.right;
+  // An attachment lands before the link cards, so it can be past either edge.
+  const past = right > 0 ? Math.min(right, left) : Math.min(left, 0);
+  const instant =
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.hasAttribute("data-keyboard-navigation");
+  if (past)
+    row.scrollBy({ left: past, behavior: instant ? "instant" : "smooth" });
+}
+
+/** Keeps the newest attachment or link card in view as each one draws. It can
+ * land out of view, where nothing shows it was added. What the row mounts
+ * with, such as a returning draft's, stays put. */
+function revealNewest(row: HTMLElement | null) {
+  if (!row) return;
+  const items = () =>
+    [...row.children].flatMap((item) => {
+      // The rail's own cards, not what a plugin's card draws inside itself.
+      const cards = item.querySelectorAll(
+        ':scope > [role="group"] > [data-rail-item]',
+      );
+      return cards.length ? [...cards] : [item];
+    });
+  const seen = new WeakSet(items());
+  const observer = new MutationObserver(() => {
+    const fresh = items().filter(
+      (item) =>
+        !seen.has(item) && !item.closest("[hidden], [aria-hidden='true']"),
+    );
+    for (const item of fresh) seen.add(item);
+    const newest = fresh.pop();
+    if (newest) reveal(row, newest);
+  });
+  observer.observe(row, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden"],
+  });
+  return () => observer.disconnect();
+}
 
 /** A GIF staged with the draft. It sends as its Markdown, not as an upload. */
 export type ComposerGif = Readonly<{
@@ -64,7 +111,8 @@ export function ComposerAttachments({
   remove(id: string): void;
   /** Without it, failed uploads offer no Retry. */
   retry?: ((id: string) => void) | undefined;
-  /** The draft's link cards, which lead the row as a sent message's do. */
+  /** The draft's link cards, which follow its attachments as a sent
+   * message's do. */
   links?: ReactNode;
   /** Whether any of `links` draws; blank cards alone leave the section hidden. */
   linksDrawn?: boolean;
@@ -77,7 +125,6 @@ export function ComposerAttachments({
     return !image && !video;
   });
   const [selected, setSelected] = useState<string>();
-  const [largeRail, setLargeRail] = useState<HTMLDivElement | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const reducedMotion = useReducedMotion();
   const instant =
@@ -125,19 +172,12 @@ export function ComposerAttachments({
               ease: [0.23, 1, 0.32, 1],
             }}
           >
-            <div ref={setLargeRail} className={styles.largeRail} />
             <ScrollRow
+              ref={revealNewest}
               as="ul"
               className={`${railStyles.rail} ${styles.list}`}
               data-compact-media={mixed || !!links || undefined}
             >
-              {links && (
-                <li className={styles.links} hidden={!linksDrawn}>
-                  <LargeRailTarget.Provider value={largeRail}>
-                    {links}
-                  </LargeRailTarget.Provider>
-                </li>
-              )}
               <AnimatePresence initial={!instant && !restored} propagate>
                 {/* GIFs precede uploads in the sent message, so here as well. */}
                 {gifs.map((gif) => (
@@ -164,6 +204,11 @@ export function ComposerAttachments({
                   />
                 ))}
               </AnimatePresence>
+              {links && (
+                <li className={styles.links} hidden={!linksDrawn}>
+                  {links}
+                </li>
+              )}
             </ScrollRow>
           </motion.section>
         )}
@@ -206,7 +251,6 @@ function useItemAppearance() {
         ease: [0.23, 1, 0.32, 1] as const,
         opacity: { duration: instant ? 0 : 0.15 },
       },
-      inert: !present,
       "aria-hidden": !present || undefined,
     },
   };
@@ -309,14 +353,18 @@ function AttachmentItem({
       ? `${Math.max(1, Math.round(bytes / 1024))} KB`
       : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   const uploadFailed = item.status === "error";
+  const refocus = useRef(false);
+  function focusAfterRetry(button: HTMLButtonElement) {
+    refocus.current = true;
+    (previewButton.current ?? button.closest("li"))?.focus();
+  }
   const encoderInstall =
-    uploadFailed && item.missingEncoder ? (
+    uploadFailed && item.encoderIssue ? (
       <FfmpegInstall
+        repair={item.encoderIssue === "broken_ffmpeg"}
         file={item.file}
         disabled={disabled || !retry}
-        focusAttachment={(button) => {
-          (previewButton.current ?? button.closest("li"))?.focus();
-        }}
+        focusAttachment={focusAfterRetry}
         retry={() => retry?.(item.id)}
       />
     ) : undefined;
@@ -337,7 +385,6 @@ function AttachmentItem({
     !uploadFailed && !failed && !!source && type.startsWith("audio/");
   // A retried audio draft becomes its player, which replaces the file tile
   // that held focus; hand focus on to the player's play control.
-  const refocus = useRef(false);
   useLayoutEffect(() => {
     if (!player || !refocus.current) return;
     refocus.current = false;
@@ -537,8 +584,7 @@ function AttachmentItem({
                 onClick={(event) => {
                   // Retry replaces this control. Hand off only focus that it owns.
                   if (document.activeElement === event.currentTarget) {
-                    refocus.current = true;
-                    previewButton.current?.focus();
+                    focusAfterRetry(event.currentTarget);
                   }
                   retry?.(item.id);
                 }}

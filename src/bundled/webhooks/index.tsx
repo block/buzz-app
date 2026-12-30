@@ -1,13 +1,15 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { parseCardLayout } from "./card-layout";
 import { agentKeys } from "./agent-keys";
 import { channelSubscriptions } from "./ChannelSubscriptions";
 import { registerWhereGatewayAdvertised } from "./gated-page";
 import { createTrigger, requestCreate } from "./create-trigger";
-import { DatadogMessage, LayoutMessage, PagerDutyMessage } from "./Cards";
-import { parseMonitorMessage } from "./datadog";
-import { fromIntegrationSource } from "./message-data";
-import { parseIncidentMessage } from "./pagerduty";
+import { Card, type RunUserAction } from "./Cards";
+import {
+  CARD_SCHEMAS,
+  fromIntegrationSource,
+  messageCard,
+} from "./message-data";
+import { executeUserAction } from "./user-actions";
 import { webhookSettings } from "./WebhookSettings";
 
 export const inject = [
@@ -22,24 +24,32 @@ export const inject = [
 ];
 export function apply(ctx: Context) {
   const trusted = fromIntegrationSource(ctx.relay);
-  ctx.conversation.registerMessage({
-    id: "pagerduty-incident",
-    title: "PagerDuty incident",
-    matches: (message) => !!parseIncidentMessage(message) && trusted(message),
-    component: PagerDutyMessage,
-  });
-  ctx.conversation.registerMessage({
-    id: "datadog-monitor",
-    title: "Datadog monitor",
-    matches: (message) => !!parseMonitorMessage(message) && trusted(message),
-    component: DatadogMessage,
-  });
-  ctx.conversation.registerMessage({
-    id: "card-layout",
-    title: "Integration card",
-    matches: (message) => !!parseCardLayout(message) && trusted(message),
-    component: LayoutMessage,
-  });
+  const runAction: RunUserAction | undefined = ctx.federatedIdentity
+    .apiAvailable
+    ? (message, action) => {
+        const connection = ctx.relay.snapshot();
+        return (
+          trusted(message) &&
+          connection.status === "ready" &&
+          !!connection.origin &&
+          executeUserAction(ctx.federatedIdentity, connection.origin, action)
+        );
+      }
+    : undefined;
+  for (const { id, title } of CARD_SCHEMAS) {
+    ctx.conversation.registerMessage({
+      id,
+      title,
+      matches: (message) => messageCard(message)?.id === id && trusted(message),
+      component: ({ message }) => {
+        const card = messageCard(message);
+        return card?.id === id ? (
+          <Card layout={card.layout} delivery={{ message, run: runAction }} />
+        ) : null;
+      },
+      ownsSurface: true,
+    });
+  }
   const subscriptions = channelSubscriptions({
     relay: ctx.relay,
     host: ctx.host,

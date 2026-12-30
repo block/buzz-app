@@ -6,6 +6,10 @@ import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { profileTarget } from "../profiles/target";
 
+/** A profile URL needs `nostr`, possibly written with character references. */
+export const mayHaveIdentityLink = (text: string) =>
+  /nostr|&#?[a-zA-Z0-9]+;/.test(text);
+
 /** The username the relay verified for `profile` on a completed check. A
  * cached verification may be stale, so it names nobody ahead of others. */
 export const checkedHandle = (profile: Profile | undefined) =>
@@ -35,6 +39,21 @@ export function profileMentionNames(profile: Profile | undefined) {
     profile?.verified?.username,
   ];
 }
+
+/** Whether `row` names `key` without notifying them: its `p` tags, the
+ * recipients it notified, leave the key out. Decided when the message is
+ * drawn, so a draft and the message it sends agree, and an edit, which
+ * carries no tags, keeps its original recipients. A forward's names are
+ * display labels and a thread reply's channel copy keeps every name as a
+ * reference so it notifies nobody twice; neither says who was notified. */
+export const namedWithoutNotifying = (
+  row: Pick<ChannelMessage, "mentions" | "mentionLabels" | "sentFromThread">,
+  key: string | undefined,
+) =>
+  !!key &&
+  !row.mentionLabels &&
+  !row.sentFromThread &&
+  !row.mentions.includes(key);
 
 /** Whether `profileMentionParts` can bind a name in `row`. An edited body, or
  * one with no signed identities, binds none: its parts are its text. */

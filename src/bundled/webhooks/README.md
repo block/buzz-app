@@ -4,10 +4,31 @@ Shows messages posted by a community's integrations as cards, so an incident or 
 
 ## Getting started
 
-1. When an integration posts a PagerDuty incident or a Datadog monitor alert, it appears as a card with its status, title and details.
-2. Choose the card's title or one of its actions to open it at the source. Hover to see the destination.
+1. When an integration posts a PagerDuty incident, a Datadog monitor alert or a Buildkite completion, it appears as a card with its status, title and details.
+2. Choose a title or action marked ↗ to open it at the source. Hover to see the destination. When a simple alert's only action repeats the title link, its label appears in the title's hover hint.
 
 Other integrations can post their own cards by describing a layout of headers, text, fields and actions.
+
+## Action buttons
+
+A `card-layout` with `"version": "2"` can put a button in an `actions` block, next to its links. The item has a `label`, `"type": "button"` and an `action` with an `id` and an object `payload`:
+
+```json
+{
+  "type": "button",
+  "label": "Acknowledge",
+  "action": {
+    "id": "pagerduty.incident.acknowledge",
+    "payload": { "incidentId": "PABC123" }
+  }
+}
+```
+
+Buzz writes the button's text itself from the action, such as **Acknowledge**, and shows the button only when the card has a single header and its `reference` is the button's incident, so a card can't name one operation or incident and submit another. The `label` is not shown, and a button whose action Buzz can't describe is left out. Buzz describes `pagerduty.incident.acknowledge` and `pagerduty.incident.resolve`, each with a payload of only an `incidentId`.
+
+Choosing the button sends the action to the sign-in server of the community the card is in, as the person who chose it. The server decides whether that action is allowed and runs it with their own connection to the provider. The card shows whether it was applied, and links to where to connect an account when one is missing.
+
+The PagerDuty preset shows **Acknowledge** on a triggered incident and **Resolve** on an acknowledged one. A webhook created earlier keeps its message data expression; edit it to add the buttons. Buttons need Buzz desktop and a community whose own sign-in server offers actions; elsewhere they are shown disabled or report that actions aren't available. If Buzz can't tell whether an action was applied, it says so rather than suggesting another try.
 
 ## Which messages become cards
 
@@ -24,6 +45,14 @@ A PagerDuty integration can be filtered by event, service, team and urgency. Any
 ## Creating a webhook
 
 In the same communities, the Webhooks page creates a webhook for a provider such as PagerDuty or GitHub. Buzz registers a source agent that you own, then registers it with the gateway and shows the URL to paste into the provider. The page also lists the community's integrations and lets you delete your own.
+
+To offer Buildkite during creation, set `BUZZ_BUILDKITE_RELAYS` when building the app to a space- or comma-separated list of community origins (for example, `https://relay.example.org`). Add a community only after every gateway replica supports signed Buildkite deliveries. The default is an empty list. Existing integrations remain manageable. A future gateway capability response could replace this build-time list.
+
+For **Buildkite**, create the webhook and use its URL in a [Buildkite webhook notification](https://buildkite.com/docs/apis/webhooks/pipelines). Enable HMAC signatures, select only `build.finished` and choose the pipelines there. Save the webhook token as the signing secret in Buzz. To finish later, reopen the webhook and choose **Reset secret**.
+
+Verify delivery by completing a build in a pipeline that posts to a subscribed channel. A ping signed with the new token returns HTTP 401 before you save it and HTTP 400 afterward because the gateway accepts only `build.finished`. The preset posts one card per completion, even when no jobs ran. Select the pipeline title to open the build. Paused builds show **Blocked** even when their state is `passed`.
+
+Under **Advanced formatting**, enter a **Message data expression** to preview the card. Choose **Edit sample payload** to try your own JSON. For GitHub, enter the `X-GitHub-Event` header value in **GitHub event name**. The preview combines it with the payload’s `action` when present, so `pull_request` and `opened` give `event.type` the value `pull_request.opened`. The preview runs locally, keeps the sample out of the webhook settings and disables links and action buttons.
 
 Open a webhook you own and choose **Edit expressions** to change its message, message data, group ID, or caller-selected channel expression. Clear the message expression to use the gateway's default, or clear the group ID to post each delivery as a new message. The gateway sets the provider, delivery mode and group action at creation.
 

@@ -15,8 +15,10 @@ import type {
   LinkPreviewProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
+import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import { TargetOpenerProvider } from "../conversation/opener";
-import { LargeRailTarget, LinkPreviews, RailSlot } from "./LinkPreviews";
+import { issuedContribution } from "../../plugins/provenance";
+import { LinkPreviews } from "./LinkPreviews";
 
 afterEach(() => {
   cleanup();
@@ -75,31 +77,38 @@ it("lets the lowest order claim a link ahead of the default card", () => {
   expect(screen.queryByText("web https://special.example/")).toBeNull();
 });
 
-it("tells only cards whose renderer opts into the rail which slot they get", () => {
-  const sized = ({ url, size }: LinkPreviewProps) => (
-    <span>
-      {url} {size ?? "own size"}
-    </span>
-  );
+it("draws a card in the rail's slot without its renderer opting in", () => {
   render(
     <LinkPreviews
-      links={[
-        { url: "https://rail.example/" },
-        { url: "https://free.example/" },
-      ]}
+      links={[{ url: "https://free.example/" }]}
       messageId="m"
-      registry={reader([
-        {
-          ...entry("rail", (url) => url.includes("rail"), 0, sized),
-          rail: true,
-        },
-        entry("free", () => true, 100, sized),
-      ])}
+      registry={reader([entry("free", () => true, 100, sized)])}
       onOpenLink={() => true}
     />,
   );
-  expect(screen.getByText("https://rail.example/ small")).toBeTruthy();
-  expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
+  expect(screen.getByText("https://free.example/ small")).toBeTruthy();
+});
+
+it("lets a card that renders nothing suppress the generic card without leaving a slot", () => {
+  const nothing = () => null;
+  const draw = (...urls: string[]) => (
+    <LinkPreviews
+      links={urls.map((url) => ({ url }))}
+      messageId="m"
+      registry={reader([
+        entry("web", () => true, 100, card("web")),
+        entry("q", (u) => u.includes("q."), -1, nothing),
+      ])}
+      onOpenLink={() => true}
+    />
+  );
+  const { rerender } = render(draw("https://q.example/"));
+  const group = screen.getByRole("group", { name: "Link previews" });
+  expect(group.querySelector("[hidden]")).toBeTruthy();
+  expect(group.hasAttribute("data-drawn")).toBe(false);
+  rerender(draw("https://q.example/", "https://a.example/"));
+  expect(screen.getByText("web https://a.example/")).toBeTruthy();
+  expect(screen.queryByText("web https://q.example/")).toBeNull();
 });
 
 const sizedRenderer = (
@@ -109,7 +118,6 @@ const sizedRenderer = (
 ) =>
   ({
     ...entry(id, (url) => url.includes(id), 0, component),
-    rail: true,
     drafts: true,
     sizes,
   }) as Contribution<LinkPreviewRenderer>;
@@ -122,6 +130,7 @@ const rails = (within: ParentNode) =>
       (slot) => slot.textContent,
     ),
   ]);
+const file = { key: "file", kind: "attachment", slot: "small" } as const;
 // A large-only frame, a chart that can be either and prefers small, an issue
 // that is small only, and a file.
 const mixed = (component: LinkPreviewRenderer["component"]) => ({
@@ -137,7 +146,7 @@ const mixed = (component: LinkPreviewRenderer["component"]) => ({
     sizedRenderer("issue", component),
   ]),
   onOpenLink: () => true,
-  attachments: [<RailSlot key="file">notes.md</RailSlot>],
+  attachments: [{ ...file, render: () => "notes.md" }],
 });
 const sized = ({ url, size }: LinkPreviewProps) => (
   <span>{`${url} ${size}`}</span>
@@ -155,27 +164,60 @@ it("draws a message's large cards in a rail after the small one", () => {
   expect(rails(container)).toEqual([smallRail, largeRail]);
 });
 
-it("draws a draft's large cards in the host's target once it mounts, mounting each card once", () => {
-  const mounted = vi.fn();
-  const Mounting = (props: LinkPreviewProps) => {
-    useLayoutEffect(() => mounted(props.url), [props.url]);
-    return sized(props);
-  };
-  const props = mixed(Mounting);
-  const draw = (target: HTMLElement | null) => (
-    <LargeRailTarget.Provider value={target}>
-      <LinkPreviews {...props} />
-    </LargeRailTarget.Provider>
+it("draws a draft's cards small, and the host's own card for one that can only be large", () => {
+  const { container } = render(
+    <LinkPreviews
+      {...mixed(sized)}
+      registry={reader([
+        sizedRenderer("frame", sized, largeOnly),
+        sizedRenderer("chart", sized, () => ({
+          small: true,
+          large: { aspect: 1 },
+          prefer: "large",
+        })),
+        sizedRenderer("issue", sized),
+      ])}
+    />,
   );
-  const view = render(draw(null));
-  expect(rails(document.body)).toEqual([smallRail]);
-  const target = document.createElement("div");
-  document.body.append(target);
-  view.rerender(draw(target));
-  expect(rails(view.container)).toEqual([smallRail]);
-  expect(rails(target)).toEqual([largeRail]);
-  expect(mounted).toHaveBeenCalledTimes(3);
-  target.remove();
+  expect(rails(container)).toEqual([
+    [
+      "Link previews and attachments",
+      [
+        "notes.md",
+        "frame.exampleframe",
+        "https://chart.example/ small",
+        "https://issue.example/ small",
+      ],
+    ],
+  ]);
+});
+
+it("counts the host's card for a large-only draft link as found, titled by its renderer for a plugin link", () => {
+  const Empty = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(() => report?.("empty"), [report]);
+    return <span>{url}</span>;
+  };
+  const frame = sizedRenderer("frame", Empty, largeOnly);
+  issuedContribution(frame);
+  const { container } = render(
+    <LinkDismissContext.Provider value={async () => {}}>
+      <LinkPreviews
+        links={[
+          { url: "https://frame.example/" },
+          { url: "BUZZ://plugin?id=frame&page=board", at: 0 },
+          { url: "https://issue.example/" },
+        ]}
+        registry={reader([frame, sizedRenderer("issue", Empty)])}
+        onOpenLink={() => true}
+      />
+    </LinkDismissContext.Provider>,
+  );
+  expect(
+    [...container.querySelectorAll("[data-rail-slot]:not([hidden])")].map(
+      (slot) => slot.textContent,
+    ),
+  ).toEqual(["frame.exampleframe", "frame"]);
+  screen.getByRole("button", { name: "Remove preview of frame" });
 });
 
 it("tracks and quiets a large card's player with the row's attachments", () => {

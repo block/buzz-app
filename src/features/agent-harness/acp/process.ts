@@ -1,4 +1,5 @@
 import { writeJSON } from "../../agent-protection/json-stream";
+import { abortable } from "../../../shared/abortable";
 // One ACP harness process, driven over line-delimited JSON-RPC. Each
 // conversation is one ACP session in it. Each session gets its own loopback
 // HTTP MCP server for its agent's Buzz tools, which the app serves and
@@ -65,6 +66,40 @@ export const PROTECTED_ENV: Readonly<Record<string, null>> = {
 /** Exit codes for a program that cannot be found or run, as a launcher
  * script's shell or `env` reports them. */
 const MISSING_CODES = new Set([126, 127]);
+
+/** A way a harness offers to sign its user in. Without a `type`, or with
+ * "agent", the harness does it all itself; other types need input. */
+export type AuthMethod = Readonly<{
+  id: string;
+  name: string;
+  description?: string;
+  type?: string;
+}>;
+
+/** The well-formed sign-in methods in an `initialize` reply, each id once. */
+export function authMethodsOf(raw: unknown): AuthMethod[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const methods: AuthMethod[] = [];
+  for (const m of raw) {
+    if (typeof m !== "object" || m === null) continue;
+    const { id, name, description, type } = m as Record<string, unknown>;
+    if (typeof id !== "string" || !id || typeof name !== "string" || !name)
+      continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    methods.push({
+      id,
+      name,
+      ...(typeof description === "string" && { description }),
+      // A type that isn't text is unknown, never "agent".
+      ...(type !== undefined && {
+        type: typeof type === "string" ? type : "unknown",
+      }),
+    });
+  }
+  return methods;
+}
 
 type Wire = {
   jsonrpc?: string;
@@ -136,11 +171,22 @@ export class AcpProcess {
   private readonly loading = new Set<string>();
   private readonly calls = new Map<number, Pending>();
   private requests = 0;
-  private buffer = "";
+  private readonly parts: string[] = [];
+  private reading = false;
+  private nested: string[] | undefined;
   private stderr = "";
   private alive = true;
   private code: number | null | undefined;
   private capabilities: Readonly<Record<string, unknown>> = {};
+  /** The ways the harness offered to sign its user in, from `initialize`. */
+  authMethods: readonly AuthMethod[] = [];
+  /** Whether what the harness says of this session is its past: it replays
+   * one it loads before it answers. */
+  replays(sessionId: string) {
+    return (
+      this.loading.has(sessionId) || !!this.sessions.get(sessionId)?.replaying
+    );
+  }
   /** Updates for sessions read here without being opened: a transcript. */
   private readonly listeners = new Map<
     string,
@@ -184,6 +230,9 @@ export class AcpProcess {
       env?: Readonly<Record<string, string | null>>;
       serve?: ServeMcp;
       signal?: AbortSignal;
+      /** Set for a start someone waits on now, such as a turn's: at the
+       * host's process limit it asks other plugins to stop an idle process. */
+      makeRoom?: HostProcessOptions["makeRoom"];
       /** The one agent the harness runs: its tools get its Buzz credential. */
       agent?: Readonly<{ pubkey: string; relay: string }>;
       /** Given the harness as soon as it has started, before `initialize`, so
@@ -203,6 +252,7 @@ export class AcpProcess {
       env: { ...hooks.env, ...launch.env, ...PROTECTED_ENV },
       agentCredential: !!launch.agent,
       ...(launch.secrets && { secrets: launch.secrets }),
+      ...(launch.makeRoom && { makeRoom: launch.makeRoom }),
       ...(launch.secrets?.includes("agent-env") &&
         launch.agent && { envAgent: launch.agent.pubkey }),
       onStdout: (data) => (acp ? acp.read(data) : early.push(data)),
@@ -259,9 +309,11 @@ export class AcpProcess {
         agentCapabilities?: Record<string, unknown> & {
           mcpCapabilities?: { http?: boolean };
         };
+        authMethods?: unknown;
       };
       signal?.throwIfAborted();
       acp.capabilities = init.agentCapabilities ?? {};
+      acp.authMethods = authMethodsOf(init.authMethods);
       if (init.agentCapabilities?.mcpCapabilities?.http !== true)
         throw new Error(
           `This ${hooks.label} cannot reach Buzz tools (no HTTP MCP support)`,
@@ -671,6 +723,38 @@ export class AcpProcess {
     ]).finally(() => clearTimeout(timer));
   }
 
+  /** Signs the user in with `methodId`, which can wait as long as they take.
+   * Once `signal` aborts it asks the harness to cancel the request, gives
+   * that a moment to be delivered and answered, and rejects with the
+   * signal's reason, whatever the harness answers. */
+  async authenticate(methodId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const answer = this.request("authenticate", { methodId });
+    answer.catch(() => undefined);
+    // `request` numbers its call before it returns.
+    const requestId = this.requests;
+    try {
+      await abortable(answer, signal);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([
+          this.write({
+            jsonrpc: "2.0",
+            method: "$/cancel_request",
+            params: { requestId },
+          }),
+          answer,
+        ]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      throw signal.reason;
+    }
+  }
+
   /** Sends a request and resolves with its result. When the harness does not
    * answer within `timeout` ms it is stopped, which fails its sessions. */
   request(method: string, params: Record<string, unknown>, timeout?: number) {
@@ -717,12 +801,45 @@ export class AcpProcess {
     this.stderr = (this.stderr + data).slice(-STDERR_LIMIT);
   }
   private read(data: string) {
-    this.buffer += data;
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      newline = this.buffer.indexOf("\n");
+    // A notification can synchronously produce more stdout. Finish the
+    // current chunk (including its partial line) before consuming it.
+    if (this.reading) {
+      this.nested ??= [];
+      this.nested.push(data);
+      return;
+    }
+    this.reading = true;
+    try {
+      this.readChunk(data);
+      if (this.nested) for (const chunk of this.nested) this.readChunk(chunk);
+    } finally {
+      this.reading = false;
+      this.nested = undefined;
+    }
+  }
+  private readChunk(data: string) {
+    // A history export can span hundreds of chunks. Keep the pieces until
+    // the newline so each search and copy covers only new input.
+    let start = 0;
+    while (start < data.length) {
+      const newline = data.indexOf("\n", start);
+      if (newline < 0) {
+        const tail = data.slice(start);
+        // A slice can keep a whole export alive. JSON copies just the tail
+        // and preserves a surrogate pair split across chunks.
+        this.parts.push(
+          start > tail.length ? JSON.parse(JSON.stringify(tail)) : tail,
+        );
+        return;
+      }
+      let line = data.slice(start, newline);
+      start = newline + 1;
+      if (this.parts.length) {
+        this.parts.push(line);
+        line = this.parts.join("");
+        this.parts.length = 0;
+      }
+      line = line.trim();
       if (!line) continue;
       let message: Wire;
       try {
@@ -730,7 +847,16 @@ export class AcpProcess {
       } catch {
         continue;
       }
-      this.handle(message);
+      if (message === null) continue;
+      try {
+        this.handle(message);
+      } catch (error) {
+        // A failed callback must not discard later replies in this chunk.
+        console.error(
+          `${this.hooks.label} could not handle an ACP message`,
+          error,
+        );
+      }
     }
   }
   private handle(message: Wire) {
@@ -805,16 +931,16 @@ export class AcpProcess {
     const request = { id, method, params };
     const signal =
       session?.signal ?? AbortSignal.abort(new Error("The turn has ended"));
+    const current = session?.current();
     const context = session?.contextTokens;
-    const response = (await (pinned === undefined
-      ? tools(session?.conversation, request, signal, context)
-      : tools(
-          session?.conversation,
-          request,
-          signal,
-          context,
-          pinned,
-        ))) as Wire;
+    const response = (await tools(
+      session?.conversation,
+      request,
+      signal,
+      context,
+      pinned,
+      session?.normalCompletionReason,
+    )) as Wire;
     const call = (params ?? {}) as {
       name?: unknown;
       arguments?: { final?: unknown };
@@ -829,7 +955,10 @@ export class AcpProcess {
     // turn answered or finished.
     const caller = call._meta?.["agent-session-id"];
     const fromParent =
-      session !== undefined && (caller === undefined || caller === session.id);
+      session !== undefined &&
+      !signal.aborted &&
+      current?.() &&
+      (caller === undefined || caller === session.id);
     if (worked && fromParent && ANSWERS.has(String(call.name)))
       session.answered();
     // goose names the ACP tool call behind an MCP call in its `_meta`.

@@ -14,8 +14,6 @@ export type Held<R extends StaffRequest = StaffRequest, M = unknown> = {
   sending: boolean;
   /** An attempt may have reached the relay without a definite answer. */
   uncertain: boolean;
-  /** An attempt got the relay's answer; a later failed retry keeps this. */
-  answered: boolean;
   outcome: StaffOutcome<unknown> | null;
   /** The request the last finished attempt sent. */
   sent: R | null;
@@ -67,7 +65,6 @@ export function createWrites() {
         meta,
         sending: false,
         uncertain: false,
-        answered: false,
         outcome: null,
         sent: null,
         unseen: false,
@@ -119,7 +116,6 @@ export function createWrites() {
         meta: keep ? held.meta : undefined,
         sending: true,
         uncertain: keep ? held.uncertain : false,
-        answered: keep ? held.answered : false,
         outcome: null,
         sent: null,
         unseen: false,
@@ -134,7 +130,6 @@ export function createWrites() {
       }
       const done = {
         ...start,
-        answered: start.answered || outcome.ok,
         sending: false,
         outcome,
         sent: request,

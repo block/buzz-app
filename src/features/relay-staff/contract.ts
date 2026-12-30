@@ -489,8 +489,7 @@ const VALIDATION_RUNNING = "another validation of this backfill is running";
 /**
  * Also unresolved, so retried with the same request: a `pending` direct
  * action, a backfill validation answered `current_state` while it may
- * still be running, which the relay does not settle, and a started backup
- * verify, which a later read of that backup settles.
+ * still be running, which the relay does not settle.
  */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
@@ -502,7 +501,6 @@ export function unresolved(outcome: StaffOutcome<unknown>) {
   } | null;
   return (
     value?.state === "pending" ||
-    value?.outcome === "started" ||
     (value?.action === "validate" &&
       value.outcome === "current_state" &&
       value.detail === VALIDATION_RUNNING)

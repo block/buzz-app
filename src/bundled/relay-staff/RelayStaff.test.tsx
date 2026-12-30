@@ -4146,14 +4146,11 @@ it("Backups explains a relay without a backup folder instead of an empty list", 
   expect(screen.queryByText(/No backups yet/)).not.toBeInTheDocument();
 });
 
-it("a started verify is held until a fresh read of that backup shows it finished", async () => {
-  let verify: Record<string, unknown> = { state: "never" };
-  routes.listBackups = () => ok({ backups: [backupRow({ verify })] });
-  routes.getBackup = () => backupDetail(verify);
-  routes.verifyBackup = (request) => {
-    verify = { state: "running", requestId: requestIdOf(request) };
-    return verifyAnswer(request);
-  };
+it("a started verify settles at once and leaves Verify free for other backups", async () => {
+  const older = "20261228T224500Z";
+  routes.listBackups = () =>
+    ok({ backups: [backupRow(), backupRow({ id: older, location: older })] });
+  routes.verifyBackup = (request) => verifyAnswer(request);
   await openBackups();
   fireEvent.click(
     await screen.findByRole("button", { name: "Verify 20261229T224500Z" }),
@@ -4161,23 +4158,23 @@ it("a started verify is held until a fresh read of that backup shows it finished
   expect(
     await screen.findByText(/Verify 20261229T224500Z: started/),
   ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
   const [sentVerify] = sent("verifyBackup");
   expect(requestIdOf(sentVerify as StaffRequest)).toMatch(/^[0-9a-f-]{36}$/);
-  verify = { ...verify, state: "passed" };
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  expect(await screen.findByText("verified")).toBeInTheDocument();
   await waitFor(() =>
     expect(
-      screen.queryByRole("button", { name: "Send again" }),
-    ).not.toBeInTheDocument(),
+      screen.getByRole("button", { name: `Verify ${older}` }),
+    ).toBeEnabled(),
   );
 });
 
 it("an unconfirmed verify is sent again with the same request id and replays", async () => {
   let verify: Record<string, unknown> = { state: "never" };
   routes.listBackups = () => ok({ backups: [backupRow({ verify })] });
-  routes.getBackup = () => backupDetail(verify);
+  // No read confirms it, so only the replayed answer settles it.
+  routes.getBackup = () => backupDetail({ state: "never" });
   let first = true;
   routes.verifyBackup = (request) => {
     verify = { state: "running", requestId: requestIdOf(request) };
@@ -4193,6 +4190,9 @@ it("an unconfirmed verify is sent again with the same request id and replays", a
   expect(
     await screen.findByText(/started.*This repeats an earlier answer/),
   ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Send again" }),
+  ).not.toBeInTheDocument();
   const [a, b] = sent("verifyBackup");
   expect(a).toEqual(b);
 });
@@ -4219,41 +4219,85 @@ it("a lost verify reply settles once a read shows that run finished", async () =
   expect(sent("verifyBackup")).toHaveLength(1);
 });
 
-it("a started verify a newer run replaced is released, even after a failed resend", async () => {
+it("an unconfirmed verify settles only on a read showing its own request, even running", async () => {
   let verify: Record<string, unknown> = { state: "never" };
   routes.listBackups = () => ok({ backups: [backupRow({ verify })] });
   routes.getBackup = () => backupDetail(verify);
-  let first = true;
+  let accepted = "";
   routes.verifyBackup = (request) => {
-    if (!first)
-      return fail({ category: "ambiguous", status: 502, message: "" });
-    first = false;
-    verify = { state: "running", requestId: requestIdOf(request) };
-    return verifyAnswer(request);
+    accepted = requestIdOf(request);
+    return fail({ category: "ambiguous", status: 502, message: "" });
   };
   await openBackups();
   fireEvent.click(
     await screen.findByRole("button", { name: "Verify 20261229T224500Z" }),
   );
-  await screen.findByText(/Verify 20261229T224500Z: started/);
-  // A run with no request ID proves nothing about ours: still held.
-  verify = { state: "failed" };
-  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-  await screen.findByText(/did not confirm/);
+  await screen.findByRole("button", { name: "Send again" });
+  // Another request's run proves nothing about ours: still held.
+  verify = { state: "failed", requestId: crypto.randomUUID() };
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(sent("getBackup").length).toBeGreaterThan(1));
   expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
-  verify = { state: "failed", requestId: crypto.randomUUID() };
+  verify = { state: "running", requestId: accepted };
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
     expect(
       screen.queryByRole("button", { name: "Send again" }),
     ).not.toBeInTheDocument(),
   );
-  expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+  expect(sent("verifyBackup")).toHaveLength(1);
+});
+
+it("Refresh reloads open pages in place, keeping older pages and open details", async () => {
+  const older = "20261228T224500Z";
+  let state = "never";
+  routes.listBackups = (request) =>
+    "cursor" in request && request.cursor
+      ? ok({
+          backups: [
+            backupRow({ id: older, location: older, verify: { state } }),
+          ],
+        })
+      : ok({ backups: [backupRow({ verify: { state } })], cursor: "next" });
+  routes.getBackup = () => backupDetail({ state });
+  await openBackups();
+  fireEvent.click(await screen.findByRole("button", { name: "Show older" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: `Details for ${older}` }),
+  );
+  await screen.findByText(/Restore this backup/);
+  state = "passed";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(screen.getAllByText("verified")).toHaveLength(2));
+  expect(screen.getByText(/Restore this backup/)).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: `Details for ${older}` }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
+it("a backup's row shows Details' newer verify until the list answers again", async () => {
+  let listed: Record<string, unknown> = { state: "passed" };
+  routes.listBackups = () => ok({ backups: [backupRow({ verify: listed })] });
+  routes.getBackup = () =>
+    backupDetail({ state: "failed", error: "a pack is missing" });
+  await openBackups();
+  expect(await screen.findByText("verified")).toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Details for 20261229T224500Z" }),
+  );
+  expect(await screen.findByText("verify failed")).toBeInTheDocument();
+  expect(screen.getByText("a pack is missing")).toBeInTheDocument();
+  // Collapsing keeps it; a later list answer replaces it.
+  fireEvent.click(
+    screen.getByRole("button", { name: "Details for 20261229T224500Z" }),
+  );
+  expect(screen.getByText("verify failed")).toBeInTheDocument();
+  listed = { state: "running", requestId: crypto.randomUUID() };
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText("verifying")).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Verify 20261229T224500Z" }),
-  ).toBeEnabled();
+  ).toBeDisabled();
 });
 
 it("a backup's details show its manifest, findings and restore commands", async () => {

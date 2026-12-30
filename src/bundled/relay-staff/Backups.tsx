@@ -84,12 +84,12 @@ const bytes = (n: number) => {
  * The backups `buzz-admin backup create` wrote to the relay's backup folder,
  * with verify through the relay. Create and restore run offline with the
  * relay stopped, so this screen only shows their commands. A verify carries a
- * fresh request ID; an unconfirmed or still-running one is held, and Send
- * again repeats it with the same ID.
+ * fresh request ID; one the relay did not confirm is held, and Send again
+ * repeats it with the same ID.
  */
 export function Backups() {
   const { context } = useSession();
-  // Remounting the first page drops the older pages it opened.
+  // Each open page reloads in place when this moves.
   const [generation, setGeneration] = useState(0);
   const refresh = () => setGeneration((n) => n + 1);
   const write = useWrite<Verify>("backups", refresh);
@@ -112,48 +112,47 @@ export function Backups() {
           Refresh
         </Button>
       </div>
-      <Page key={`${context.origin}:${generation}`} write={write} />
+      <Page key={context.origin} write={write} generation={generation} />
     </div>
   );
 }
 
 /**
- * Ends a held verify once a fresh read of its backup, on whatever page it is,
- * shows the run is over: that run finished, even if the relay's reply to the
- * start was lost, or a newer run replaced a start the relay acknowledged,
- * even if a later Send again failed.
- * Releasing drops the held answer, so a newer run's result is never shown as
- * this one's.
+ * Ends a held verify, one the relay did not confirm, once a fresh read of its
+ * backup shows that exact request: the relay took it, even if its reply was
+ * lost. Another request's run proves nothing about this one.
  */
 function useSettle(write: VerifyWrite, generation: number) {
   const { context } = useSession();
-  const { frozen, busy, held, release } = write;
+  const { frozen, busy, release } = write;
   const watched = frozen && !busy ? frozen : null;
   const [current] = useRead(
     watched ? { route: "getBackup", id: watched.id } : null,
     [context, watched?.requestId, generation],
   );
   const verify = current.state === "ok" ? current.value.verify : null;
-  const over =
-    watched !== null &&
-    verify !== null &&
-    (verify.requestId === watched.requestId
-      ? verify.state !== "running"
-      : // Only a run that is present and different replaced one the relay
-        // answered; a failed Send again since then does not undo that.
-        typeof verify.requestId === "string" && held?.answered === true);
+  const over = watched !== null && verify?.requestId === watched.requestId;
   useEffect(() => {
     if (over && watched) release(watched.requestId);
   }, [over, watched, release]);
 }
 
 /** One page of backups, then a button that opens the next one. */
-function Page({ write, cursor }: { write: VerifyWrite; cursor?: string }) {
+function Page({
+  write,
+  generation,
+  cursor,
+}: {
+  write: VerifyWrite;
+  generation: number;
+  cursor?: string;
+}) {
   const { context } = useSession();
   const [list, reload] = useRead(
     cursor ? { route: "listBackups", cursor } : { route: "listBackups" },
     [context, cursor],
   );
+  useReloadOn(generation, reload);
   const [older, setOlder] = useState(false);
   const refused = list.state === "failed" && notAvailable(list.failure);
   if (refused)
@@ -177,13 +176,18 @@ function Page({ write, cursor }: { write: VerifyWrite; cursor?: string }) {
           ) : (
             <ul className="flex flex-col gap-4">
               {backups.map((backup) => (
-                <Backup key={backup.id} backup={backup} write={write} />
+                <Backup
+                  key={backup.id}
+                  backup={backup}
+                  listed={list.settled}
+                  write={write}
+                />
               ))}
             </ul>
           )}
           {next &&
             (older ? (
-              <Page write={write} cursor={next} />
+              <Page write={write} generation={generation} cursor={next} />
             ) : (
               <Button size="sm" onClick={() => setOlder(true)}>
                 Show older
@@ -193,6 +197,14 @@ function Page({ write, cursor }: { write: VerifyWrite; cursor?: string }) {
       )}
     </Loaded>
   );
+}
+
+/** Calls `reload` each time `key` moves after the first render. */
+function useReloadOn(key: number, reload: () => void) {
+  const first = useRef(key);
+  useEffect(() => {
+    if (key !== first.current) reload();
+  }, [key, reload]);
 }
 
 function notAvailable(failure: StaffFailure) {
@@ -253,13 +265,25 @@ function LastVerify({ write }: { write: VerifyWrite }) {
 }
 
 function Backup({
-  backup: b,
+  backup: listedBackup,
+  listed,
   write,
 }: {
   backup: BackupDto;
+  /** Moves with each list answer, so a detail read from before it is stale. */
+  listed: number;
   write: VerifyWrite;
 }) {
   const [open, setOpen] = useState(false);
+  // Details' verify, newer than the list's until the list answers again.
+  const [read, setRead] = useState<{
+    verify: BackupDto["verify"];
+    listed: number;
+  } | null>(null);
+  const b =
+    read?.listed === listed
+      ? { ...listedBackup, verify: read.verify }
+      : listedBackup;
   const { frozen, busy } = write;
   const verifying = busy && frozen?.id === b.id;
   return (
@@ -327,20 +351,41 @@ function Backup({
             subtitle={b.verify.error}
           />
         )}
-        {open && <Details backup={b} />}
+        {open && (
+          <Details
+            backup={b}
+            listed={listed}
+            onVerify={(verify) => setRead({ verify, listed })}
+          />
+        )}
       </SettingsGroup>
     </li>
   );
 }
 
 /** The manifest, the last verify's findings, and how to restore. */
-function Details({ backup }: { backup: BackupDto }) {
+function Details({
+  backup,
+  listed,
+  onVerify,
+}: {
+  backup: BackupDto;
+  listed: number;
+  onVerify: (verify: BackupDto["verify"]) => void;
+}) {
   const { context } = useSession();
   const [detail, reload] = useRead({ route: "getBackup", id: backup.id }, [
     context,
     backup.id,
-    backup.verify.finishedAt,
   ]);
+  // Reread after each list answer; the reload drops any older read in flight.
+  useReloadOn(listed, reload);
+  const verify = detail.state === "ok" ? detail.value.verify : null;
+  const report = useRef(onVerify);
+  report.current = onVerify;
+  useEffect(() => {
+    if (verify) report.current(verify);
+  }, [verify]);
   return (
     <div className="flex flex-col gap-4 py-3">
       <Loaded read={detail} onRetry={reload}>

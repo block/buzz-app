@@ -18,6 +18,7 @@ import type {
   RegisteredAgentType,
 } from "../../features/agents/service";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
+import { openAgentSettings } from "../agents/settings-testing";
 import { AgentTabs } from "../agents/AgentTabs";
 import { type Config, DEFAULT_CONFIG, type Place } from "./runtime";
 import { type Provider, type Providers, PiSetup } from "./setup";
@@ -69,6 +70,7 @@ function fakePi(
       key: true,
       signsIn: true,
       configured: "auth.json",
+      saved: "oauth",
     },
     { id: "openai", name: "OpenAI", key: true, signsIn: false },
     { id: "copilot", name: "GitHub Copilot", key: false, signsIn: true },
@@ -90,7 +92,23 @@ function fakePi(
           (item) => item.id === params.provider,
         );
         const found = providers[index];
-        if (found) providers[index] = { ...found, configured: "auth.json" };
+        if (found)
+          providers[index] = {
+            ...found,
+            configured: "auth.json",
+            saved: "api_key",
+          };
+        return {};
+      }
+      if (method === "logout") {
+        const index = providers.findIndex(
+          (item) => item.id === params.provider,
+        );
+        const found = providers[index];
+        if (found) {
+          const { saved, configured, ...rest } = found;
+          providers[index] = rest;
+        }
         return {};
       }
       if (method === "test")
@@ -262,7 +280,9 @@ const modelPicker = (within_: ReturnType<typeof within> = screen) =>
   within_.getByRole("button", { name: /^Model: / });
 
 const modelButton = () =>
-  screen.getByRole("button", { name: /^Model: (Pi default|Choose a|GPT X)/ });
+  screen.getByRole("button", {
+    name: /^Model: (Pi default|Choose a|Anthropic ·|OpenAI ·|databricks ·)/,
+  });
 
 /** Opens the provider dialog from the Model field. */
 async function openChoices() {
@@ -276,9 +296,7 @@ it.each([undefined, "glass-ghost"] as const)(
     created(fakePi(), appearance);
     expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
     await waitFor(() =>
-      expect(modelButton()).toHaveTextContent(
-        "Pi default (Anthropic · Claude X)",
-      ),
+      expect(modelButton()).toHaveTextContent("Anthropic · Claude X · Default"),
     );
     // Pi's mark, then the provider's.
     expect(modelButton().querySelectorAll("svg")).toHaveLength(2);
@@ -290,6 +308,75 @@ it.each([undefined, "glass-ghost"] as const)(
     expect(screen.getByLabelText("Instructions Optional")).toBeVisible();
   },
 );
+
+it("offers Pi's supported thinking levels in New agent without pinning the inherited model", async () => {
+  const { CreateThinking } = createTabs({
+    setup: new PiSetup(fakePi()),
+    runtime: fakeRuntime(),
+  });
+  const onChange = vi.fn();
+  render(
+    <CreateThinking
+      config={DEFAULT_CONFIG}
+      disabled={false}
+      onChange={onChange}
+    />,
+  );
+  const field = screen.getByRole("combobox", { name: "Thinking" });
+  await waitFor(() => expect(field).toHaveTextContent("High"));
+  await choose("Thinking", "Off");
+  expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_CONFIG, effort: "off" });
+});
+
+it("adds, changes and removes one connection without switching the agent or exposing keys", async () => {
+  const pi = fakePi();
+  const { ProviderDialogBody, CreateModel } = createTabs({
+    setup: new PiSetup(pi),
+    runtime: fakeRuntime(),
+  });
+  const onChange = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <>
+      <CreateModel
+        config={DEFAULT_CONFIG}
+        disabled={false}
+        onChange={onChange}
+      />
+      <ProviderDialogBody onClose={vi.fn()} />
+    </>,
+  );
+  await screen.findByRole("button", { name: "Change Anthropic" });
+  await user.click(screen.getByRole("combobox", { name: "Add provider" }));
+  await user.type(await screen.findByLabelText("Search"), "open");
+  await user.click(await screen.findByRole("option", { name: "OpenAI" }));
+  await user.type(await screen.findByLabelText("API key"), "sk-test{Enter}");
+  await user.click(
+    await screen.findByRole("button", { name: "Change OpenAI" }),
+  );
+  expect(await screen.findByLabelText("API key")).toHaveValue("");
+  await user.click(screen.getByRole("button", { name: "Back to providers" }));
+  const remove = screen.getByRole("button", { name: "Remove OpenAI" });
+  await user.click(remove);
+  const confirmation = await screen.findByRole("alertdialog");
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Cancel" }),
+  );
+  await user.click(remove);
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Remove",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Remove OpenAI" })).toBeNull(),
+  );
+  expect(
+    screen.getByRole("button", { name: "Change Anthropic" }),
+  ).toBeVisible();
+  expect(modelButton()).toHaveTextContent("Anthropic · Claude X");
+  expect(onChange).not.toHaveBeenCalled();
+});
 
 it("saves a provider's key with Pi's login, needs a model for it, and tests it", async () => {
   const { pi, changes } = created();
@@ -330,6 +417,7 @@ it("saves a provider's key with Pi's login, needs a model for it, and tests it",
     ),
   ).toBeVisible();
   await choose("Model", "GPT X");
+  await choose("Thinking", "Off");
   await user.click(
     within(dialog).getByRole("button", { name: "Test connection" }),
   );
@@ -343,11 +431,17 @@ it("saves a provider's key with Pi's login, needs a model for it, and tests it",
   // Nothing reaches the agent until the choice is used.
   expect(changes).toEqual([]);
   await user.click(use);
-  expect(changes.at(-1)).toMatchObject({ provider: "openai", model: "gpt-x" });
+  expect(changes.at(-1)).toMatchObject({
+    provider: "openai",
+    model: "gpt-x",
+    effort: "off",
+  });
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  await waitFor(() => expect(modelButton()).toHaveTextContent("GPT X"));
+  await waitFor(() =>
+    expect(modelButton()).toHaveTextContent("OpenAI · GPT X"),
+  );
   expect(modelButton().querySelectorAll("svg")).toHaveLength(2);
 });
 
@@ -549,15 +643,13 @@ it("reads Pi's providers again when the window gets focus, after a change in the
   const defaults = { provider: "anthropic", model: "claude-x" };
   created(fakePi({}, defaults));
   await waitFor(() =>
-    expect(modelButton()).toHaveTextContent(
-      "Pi default (Anthropic · Claude X)",
-    ),
+    expect(modelButton()).toHaveTextContent("Anthropic · Claude X · Default"),
   );
   // As /login and /model in the pi command leave Pi's files.
   Object.assign(defaults, { provider: "openai", model: "gpt-x" });
   fireEvent.focus(window);
   await waitFor(() =>
-    expect(modelButton()).toHaveTextContent("Pi default (OpenAI · GPT X)"),
+    expect(modelButton()).toHaveTextContent("OpenAI · GPT X · Default"),
   );
 });
 
@@ -615,6 +707,20 @@ it("keeps Try again's providers for what the dialog's Use allows", async () => {
     "aria-disabled",
     "true",
   );
+});
+
+it("leaves Pi settings without a discard prompt after a shared channel switch", async () => {
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(fakePi()),
+    runtime: fakeRuntime(),
+  });
+  const { user, toggle } = await openAgentSettings(SettingsTab);
+  await user.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  const memory = screen.getByRole("tab", { name: "Memory" });
+  await user.click(memory);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(memory).toHaveAttribute("aria-selected", "true");
 });
 
 it("guards an invalid Pi provider draft through an agent tab switch", async () => {
@@ -729,11 +835,14 @@ it("shows the provider, model and thinking level in Identity, and the provider's
   expect(screen.getByRole("button", { name: "Test connection" })).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Workspace" })).toBeVisible();
   await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenCalledWith({
-    ...DEFAULT_CONFIG,
-    model: "claude-x",
-    effort: "off",
-  });
+  expect(save).toHaveBeenCalledWith(
+    {
+      ...DEFAULT_CONFIG,
+      model: "claude-x",
+      effort: "off",
+    },
+    { base: {} },
+  );
 });
 
 it("saves a key on Enter without saving the agent's settings", async () => {
@@ -758,7 +867,7 @@ it("saves a key on Enter without saving the agent's settings", async () => {
   expect(save).not.toHaveBeenCalled();
 });
 
-it("settles a transcript request without opening it once Pi's late listing arrives", async () => {
+it("opens the requested transcript once Pi's late listing arrives", async () => {
   const runtime = fakeRuntime();
   const { ActivityTab } = createTabs({ setup: new PiSetup(fakePi()), runtime });
   const done = vi.fn();
@@ -769,15 +878,12 @@ it("settles a transcript request without opening it once Pi's late listing arriv
       initialTranscript={{ opening: 1, done }}
     />,
   );
-  expect(done).toHaveBeenCalled();
-  const here = await screen.findByRole("region", { name: "This thread" });
   expect(
-    within(here).getByRole("button", { name: /^View transcript/ }),
+    await screen.findByText("Hello from chan/root", {
+      selector: "summary span",
+    }),
   ).toBeVisible();
-  expect(runtime.transcript).not.toHaveBeenCalled();
-  expect(
-    screen.queryByText("Hello from chan/root", { selector: "summary span" }),
-  ).toBeNull();
+  expect(done).toHaveBeenCalled();
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {
@@ -988,5 +1094,6 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(submit);
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });

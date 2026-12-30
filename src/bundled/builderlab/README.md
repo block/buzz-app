@@ -87,11 +87,12 @@ Model and Thinking remain visible but disabled while signed out. The action
 starts the shared native sign-in and shows a clickable loading spinner that
 cancels browser sign-in, matching the agent pane. Account verification keeps
 the spinner without cancellation. Login errors stay in the form; failed or
-cancelled sign-in preserves the draft for retry. Confirmed deletion still
-starts sign-in when needed and continues after it succeeds. Both flows share
-an existing sign-in attempt. Deletion's wait has no cancellation control;
-disabling the plugin or closing Buzz also cancels it. Sign-out lives in
-Identity → Organization sign-in, because community sign-in shares the session.
+cancelled sign-in preserves the draft for retry. Confirmed deletion never
+starts a sign-in. It waits while a saved sign-in is still loading; signed out,
+it fails at once with "Sign in to Builderlab first", like Stop, and Agents
+offers Remove from Buzz anyway. To have the provider remove the agent, sign in
+and delete again. Sign-out lives in Identity → Organization sign-in, because
+community sign-in shares the session.
 
 `agents/hosted-tools.ts` runs a hosted agent's plugin tool calls in the
 owner's open app. Beekeeper holds each call until the signed-in owner's app
@@ -127,10 +128,13 @@ the plugin knows what an agent may call before its first call. The list is
 kept per agent and community and ends with the sign-in or connection that
 gave it, also when only the sign-in at the agent's own server ends. It is
 empty for an agent whose community is not selected, whose calls are not
-claimed; an agent Beekeeper does not serve is not asked again and has none. A running tool's post and its result are not sent
+claimed; an agent that Beekeeper refused has none. A running tool's post and its result are not sent
 after the call's deadline. A tool's image without text is reported as an
-error, because Beekeeper takes text only. A server without these routes is not asked
-again for that sign-in.
+error, because Beekeeper takes text only. An agent whose claim the server
+refused is asked again after 30 seconds or on a new connection. A result
+whose lease ran out waits for the lease of the call's next claim. A call
+starts only after plugins have finished starting. A running call ends when
+its agent loses the tool, and a tool that comes back is for a new claim.
 Beekeeper accepts an owner proof only from the Buzz key bound to the signed-in
 Builderlab account. After sign-in, and again before each activation, the plugin
 checks `/v1/buzz/nostr-identities/current` and binds an unbound account to this

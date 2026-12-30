@@ -5,7 +5,6 @@ import { openChannelDetails } from "./channel-details.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 
 test.use({
-  video: "on",
   productionBroker: true,
   readState: true,
   threadUnread: true,
@@ -453,25 +452,22 @@ test("both panes restore after a full browser restart", async ({
     .toEqual(expectedMain.slice(1));
   await close(restored.first()).click();
   await expect.poll(() => tabIds(restored)).toEqual(expectedSide.slice(1));
-  const toggle = reopened.getByRole("button", { name: "Toggle tab pane" });
-  await toggle.click();
-  // Hide is the last change. Reopen immediately with no storage poll or wait.
+  await reopened
+    .getByRole("button", { name: "Close all tabs in side pane" })
+    .click();
+  // Closing the pane's tabs is the last change. Reopen immediately with no storage poll or wait.
   const again = await disk.open();
   await again.goto(app.origin);
   await expect
     .poll(() => tabIds(mainThreads(again)))
     .toEqual(expectedMain.slice(1));
   await expect(conversation(again)).toHaveAttribute("aria-selected", "true");
-  const restoredToggle = again.getByRole("button", {
-    name: "Toggle tab pane",
-  });
-  await expect(restoredToggle).toHaveAttribute("aria-expanded", "false");
-  const againSide = again.getByRole("tablist", { name: "Panel tabs" });
-  await expect(againSide).toBeHidden();
-  await restoredToggle.click();
-  const againTabs = againSide.getByRole("tab");
-  await expect.poll(() => tabIds(againTabs)).toEqual(expectedSide.slice(1));
-  await expect(againTabs.last()).toHaveAttribute("aria-selected", "true");
+  await expect(again.getByRole("tablist", { name: "Panel tabs" })).toHaveCount(
+    0,
+  );
+  await expect(
+    again.getByRole("button", { name: "Toggle tab pane" }),
+  ).toHaveCount(0);
 });
 
 test("a cold thread closes to its own channel in place", async ({
@@ -566,6 +562,44 @@ test("closing the selected thread returns to its surviving neighbour and Back le
   await page.goForward();
   await expect.poll(async () => (await address()).entry.id).toBe(firstVisit);
   await expect(tabs).toHaveCount(1);
+});
+
+test("closing a main-pane thread keeps the side pane opened beside it", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("buzz-thread-placement.v1", "main"),
+  );
+  const { roots, address } = await start(page, app);
+  const channelVisit = (await address()).entry.id;
+  const main = page.locator("[data-main-workspace]");
+  const thread = main.locator('[role="tab"][data-tab-value^="thread:"]');
+  await activate(
+    page
+      .locator(
+        `[data-channel-timeline="alpha"] [data-message-id="${roots[0].id}"]`,
+      )
+      .getByRole("button", { name: /^View thread:/ }),
+  );
+  await expect(thread).toHaveCount(1);
+  await openChannelDetails(page);
+  const settings = page.getByRole("tab", {
+    name: "Channel settings",
+    exact: true,
+  });
+  await expect(settings).toBeVisible();
+  await thread
+    .locator("xpath=..")
+    .getByRole("button", { name: /^Close / })
+    .click();
+  // The history return lands after the close, on a visit left with no side pane.
+  await expect.poll(async () => (await address()).entry.id).toBe(channelVisit);
+  await expect(
+    main.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+  ).toBeVisible();
+  await expect(settings).toHaveAttribute("aria-selected", "true");
+  await expect(settings).toBeVisible();
 });
 
 async function openGitHub(page, app) {

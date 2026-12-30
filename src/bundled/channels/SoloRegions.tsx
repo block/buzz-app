@@ -19,6 +19,7 @@ import {
 } from "../../features/channel-navigation/SoloDestination";
 import {
   useContext,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -118,6 +119,7 @@ export function SoloRegions({
   const localPendingClick = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  useEffect(() => () => clearTimeout(localPendingClick.current), []);
   const pendingClick = sharedPendingClick ?? localPendingClick;
   const snapshot = useSoloNavigation(session);
   const service = soloNavigationFor(session);
@@ -553,10 +555,15 @@ function RegionFrame({
         </WorkspaceCompositionContext>
       ))
     : body;
+  // Until the plugin draws, the region's rows are the host's own.
+  const drawn = body !== unavailable;
   const bodyContainer = (
     /* Source-owned rows outside a host destination read the sidebar
         row measurements from the region, as destinations do. */
-    <div className={rowStyles.sidebarContents}>
+    <div
+      className={rowStyles.sidebarContents}
+      data-plugin-list={drawn || undefined}
+    >
       <RegionChannelGroups session={session}>
         <RegionWorkspaceHostContext
           value={source?.composeWorkspaces ? undefined : workspaceHost}

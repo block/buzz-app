@@ -49,7 +49,7 @@ export function VoiceNoteCard(props: Props) {
   );
 }
 
-/** Loads only after Play; metadata waveforms do not fetch or decode each chat clip. */
+/** Tagged clips need no media request before Play. */
 function Player({
   source,
   downloadSource,
@@ -76,8 +76,24 @@ function Player({
   const track = useRef<HTMLDivElement>(null);
   const progress = useRef<HTMLDivElement>(null);
   const attempt = useRef(0);
+  const playbackRequested = useRef(false);
   const [count, setCount] = useState(38);
-  const [duration, setDuration] = useState(taggedDuration);
+  const [measured, setDuration] = useState(0);
+  const duration = measured || taggedDuration;
+  const [probe, setProbe] = useState(false);
+  useEffect(() => {
+    const node = track.current;
+    if (!active || !node || duration || probe) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setProbe(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setProbe(true);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, duration, probe]);
   const [metadataReady, setMetadataReady] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -111,6 +127,7 @@ function Player({
   }, []);
   useEffect(() => {
     const element = audio.current;
+    playbackRequested.current = false;
     if (element && source) element.src = source;
     return () => {
       attempt.current++;
@@ -164,7 +181,8 @@ function Player({
       element.pause();
       setLoading(false);
     });
-    if (error) element.load();
+    playbackRequested.current = true;
+    if (error || element.error) element.load();
     setError(false);
     setLoading(true);
     try {
@@ -238,7 +256,11 @@ function Player({
             step={0.01}
             value={Math.min(time, duration || 1)}
             disabled={!duration || !metadataReady}
-            aria-valuetext={`${formatVoiceNoteDuration(time)} of ${formatVoiceNoteDuration(duration)}`}
+            aria-valuetext={
+              duration
+                ? `${formatVoiceNoteDuration(time)} of ${formatVoiceNoteDuration(duration)}`
+                : "Duration unknown"
+            }
             onChange={(event) => {
               const element = audio.current;
               if (!element || element.readyState === 0) return;
@@ -251,9 +273,11 @@ function Player({
       </div>
       <div className={styles.details}>
         <span className={`${styles.timer} ${styles.muted}`}>
-          {formatVoiceNoteDuration(
-            playing ? Math.max(0, duration - time) : duration,
-          )}
+          {duration
+            ? formatVoiceNoteDuration(
+                playing ? Math.max(0, duration - time) : duration,
+              )
+            : "–:––"}
         </span>
         <span className={styles.speed}>
           <Button
@@ -308,7 +332,7 @@ function Player({
       <audio
         ref={audio}
         src={source}
-        preload="none"
+        preload={active && probe ? "metadata" : "none"}
         onLoadedMetadata={(event) => {
           setMetadataReady(true);
           const value = event.currentTarget.duration;
@@ -319,6 +343,9 @@ function Player({
         onTimeUpdate={(event) => {
           setTime(event.currentTarget.currentTime);
           paintProgress(event.currentTarget.currentTime, duration);
+        }}
+        onPlay={() => {
+          playbackRequested.current = true;
         }}
         onPlaying={() => {
           setPlaying(true);
@@ -335,6 +362,11 @@ function Player({
           paintProgress(0, duration);
         }}
         onError={(event) => {
+          // A passive preload must never schedule a reload over the first Play.
+          if (!playbackRequested.current) {
+            setMetadataReady(false);
+            return;
+          }
           if (recoverMedia(event.currentTarget)) return;
           setMetadataReady(false);
           releaseAudio(event.currentTarget);

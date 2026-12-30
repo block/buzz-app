@@ -19,7 +19,7 @@ import {
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
 import { plainText } from "../../features/markdown/plain-text";
-import { rowProfileIds } from "../../features/relay/membership";
+import { rowsProfileIds } from "../../features/relay/membership";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
 import type { RelaySession } from "../../features/relay/session";
 import type {
@@ -140,7 +140,9 @@ export function createAttentionActivity(navigation: Context["navigation"]) {
     const profileGeneration = useProfileGeneration(queries);
     React.useEffect(() => {
       void profileGeneration;
-      void queries.ensure(rowProfileIds(row), "background").catch(() => {});
+      void queries
+        .ensure(rowsProfileIds([row], queries.limit?.()), "background")
+        .catch(() => {});
     }, [queries, row, profileGeneration]);
     const profiles = useRowProfiles(queries, [row]);
     const resolve = useChannelIdentityNames(session, channel);

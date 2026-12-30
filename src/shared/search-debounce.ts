@@ -21,6 +21,16 @@ export function prefixSearchable(text: string) {
   return [...last].length >= PREFIX_SEARCH_MIN_CHARS;
 }
 
+/** The part of typed `text` prefix search can answer: without last words that
+ * are still too short, so typing one keeps the results of the words before
+ * it. Empty when every word is too short. */
+export function prefixSearchText(text: string) {
+  let kept = text.trim();
+  while (kept && !prefixSearchable(kept))
+    kept = kept.replace(/\S+$/, "").trimEnd();
+  return kept;
+}
+
 /** Runs `search` once typing pauses. Call the returned cleanup from the
  * effect that owns the search, alongside aborting its request. */
 export function searchDebounce(search: () => void, ms = SEARCH_DEBOUNCE_MS) {

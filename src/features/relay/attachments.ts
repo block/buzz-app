@@ -24,6 +24,7 @@ export type UploadedAttachment = Readonly<{
   size: number;
   sha256: string;
   dim?: string;
+  duration?: number;
   voice?: Readonly<{ duration: number; waveform: readonly number[] }>;
 }>;
 /** A descriptor read back from device storage. */
@@ -55,6 +56,8 @@ export const UPLOAD_FAILURES = {
   unavailable: "Uploads are unavailable on this connection.",
   size: "File exceeds the supported limit: images 50 MiB, GIFs 10 MiB, documents 100 MiB, videos 500 MiB. The relay may enforce a lower limit.",
   image: "Image conversion failed. This HEIC/HEIF photo could not be prepared.",
+  broken_ffmpeg:
+    "FFmpeg could not start. Reinstall FFmpeg and retry the upload.",
   ffmpeg:
     "Media conversion requires ffmpeg on this computer (version 8 or newer for HEIC images). Install or update it, then restart the app.",
   io: "Media preparation could not access upload storage. Retry, or restart Buzz if it keeps failing.",
@@ -126,6 +129,14 @@ export function validateUploadResult(
     type: v.type.toLowerCase(),
     size,
     sha256: v.sha256,
+    // Only the packaged MP4 duration agrees with the relay's sidecar.
+    ...(v.type.toLowerCase() === "video/mp4" &&
+    name.toLowerCase().startsWith("voice-note-") &&
+    typeof v.duration === "number" &&
+    v.duration > 0 &&
+    v.duration <= 1800
+      ? { duration: v.duration }
+      : {}),
     // Optional layout metadata: a malformed value is dropped, not fatal.
     ...(typeof v.dim === "string" && IMETA_DIM.test(v.dim)
       ? { dim: v.dim }
@@ -322,7 +333,10 @@ export async function readUploadResponse(response: Response): Promise<unknown> {
       /* A relay error body is `{ error }` or plain text. */
     }
     throw new UploadError(
-      typeof code === "string" && Object.hasOwn(UPLOAD_FAILURES, code)
+      typeof code === "string" &&
+        code !== "broken_ffmpeg" &&
+        code !== "ffmpeg" &&
+        Object.hasOwn(UPLOAD_FAILURES, code)
         ? (code as UploadCode)
         : // The relay's own content rejections (the broker maps these the same way).
           [400, 415, 422].includes(response.status)
@@ -385,8 +399,7 @@ export function attachmentMessage(
       `x ${result.sha256}`,
       `filename ${name}`,
       ...(result.dim ? [`dim ${result.dim}`] : []),
-      // The relay rejects waveform imeta fields. Recorded duration is also
-      // not authoritative after conversion; playback reads the media duration.
+      ...(result.duration ? [`duration ${result.duration}`] : []),
     ]);
     return attachmentMarkdown(name, result);
   });
@@ -409,6 +422,7 @@ export function imetaAttachments(
         .find((entry) => entry.startsWith(`${key} `))
         ?.slice(key.length + 1);
     const dim = field("dim");
+    const duration = Number(field("duration"));
     const filename = field("filename");
     const attachment = {
       // A name that renders unsafely is not one attachmentMessage wrote.
@@ -418,6 +432,7 @@ export function imetaAttachments(
       size: Number(field("size")),
       sha256: field("x"),
       ...(dim ? { dim } : {}),
+      ...(duration > 0 && Number.isFinite(duration) ? { duration } : {}),
     };
     return isUploadedAttachment(attachment) ? [attachment] : [];
   });

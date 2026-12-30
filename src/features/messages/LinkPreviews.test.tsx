@@ -15,9 +15,10 @@ import type {
   LinkPreviewProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
+import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import { TargetOpenerProvider } from "../conversation/opener";
+import { issuedContribution } from "../../plugins/provenance";
 import { LinkPreviews } from "./LinkPreviews";
-import { LargeRailTarget } from "./PreviewRail";
 
 afterEach(() => {
   cleanup();
@@ -163,27 +164,60 @@ it("draws a message's large cards in a rail after the small one", () => {
   expect(rails(container)).toEqual([smallRail, largeRail]);
 });
 
-it("draws a draft's large cards in the host's target once it mounts, mounting each card once", () => {
-  const mounted = vi.fn();
-  const Mounting = (props: LinkPreviewProps) => {
-    useLayoutEffect(() => mounted(props.url), [props.url]);
-    return sized(props);
-  };
-  const props = mixed(Mounting);
-  const draw = (target: HTMLElement | null) => (
-    <LargeRailTarget.Provider value={target}>
-      <LinkPreviews {...props} />
-    </LargeRailTarget.Provider>
+it("draws a draft's cards small, and the host's own card for one that can only be large", () => {
+  const { container } = render(
+    <LinkPreviews
+      {...mixed(sized)}
+      registry={reader([
+        sizedRenderer("frame", sized, largeOnly),
+        sizedRenderer("chart", sized, () => ({
+          small: true,
+          large: { aspect: 1 },
+          prefer: "large",
+        })),
+        sizedRenderer("issue", sized),
+      ])}
+    />,
   );
-  const view = render(draw(null));
-  expect(rails(document.body)).toEqual([smallRail]);
-  const target = document.createElement("div");
-  document.body.append(target);
-  view.rerender(draw(target));
-  expect(rails(view.container)).toEqual([smallRail]);
-  expect(rails(target)).toEqual([largeRail]);
-  expect(mounted).toHaveBeenCalledTimes(3);
-  target.remove();
+  expect(rails(container)).toEqual([
+    [
+      "Link previews and attachments",
+      [
+        "notes.md",
+        "frame.exampleframe",
+        "https://chart.example/ small",
+        "https://issue.example/ small",
+      ],
+    ],
+  ]);
+});
+
+it("counts the host's card for a large-only draft link as found, titled by its renderer for a plugin link", () => {
+  const Empty = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(() => report?.("empty"), [report]);
+    return <span>{url}</span>;
+  };
+  const frame = sizedRenderer("frame", Empty, largeOnly);
+  issuedContribution(frame);
+  const { container } = render(
+    <LinkDismissContext.Provider value={async () => {}}>
+      <LinkPreviews
+        links={[
+          { url: "https://frame.example/" },
+          { url: "BUZZ://plugin?id=frame&page=board", at: 0 },
+          { url: "https://issue.example/" },
+        ]}
+        registry={reader([frame, sizedRenderer("issue", Empty)])}
+        onOpenLink={() => true}
+      />
+    </LinkDismissContext.Provider>,
+  );
+  expect(
+    [...container.querySelectorAll("[data-rail-slot]:not([hidden])")].map(
+      (slot) => slot.textContent,
+    ),
+  ).toEqual(["frame.exampleframe", "frame"]);
+  screen.getByRole("button", { name: "Remove preview of frame" });
 });
 
 it("tracks and quiets a large card's player with the row's attachments", () => {

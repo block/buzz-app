@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
-import type { ReadFilter } from "../../features/relay/events";
+import type { EventData, ReadFilter } from "../../features/relay/events";
 import { MatchedLabel } from "../../features/search/MatchedLabel";
 import {
   type PreviewMentions,
@@ -20,6 +20,7 @@ import { formatItemTimestamp } from "../../shared/datetime";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { MessageRow } from "../../features/messages/MessageRow";
 import type { SearchDestination, SearchTone } from "./SearchChoices";
+import { readLatestEdits } from "../../features/relay/latest-edits";
 import { SEARCH_KINDS, eventMentions, searchText } from "./useSearchMessages";
 
 /** What the preview beside a highlighted row reads to show it. */
@@ -78,16 +79,8 @@ const keyOf = (target: PeekTarget) =>
       ? `c:${target.channelId}`
       : `p:${target.pubkey}`;
 
-function linesOf(events: readonly { [key: string]: unknown }[]): Line[] {
-  return events.flatMap((raw) => {
-    const event = raw as {
-      id: string;
-      kind: number;
-      pubkey: string;
-      created_at: number;
-      content: string;
-      tags: readonly (readonly string[])[];
-    };
+function linesOf(events: readonly EventData[]): Line[] {
+  return events.flatMap((event) => {
     const channelId = event.tags.find(([name]) => name === "h")?.[1];
     if (!channelId || !SEARCH_KINDS.includes(event.kind)) return [];
     const root = threadReference(event)?.rootId;
@@ -110,15 +103,24 @@ async function readLines(
   target: PeekTarget,
   signal: AbortSignal,
 ): Promise<readonly Line[]> {
-  const read = async (filter: ReadFilter) =>
-    linesOf(
-      (
-        await session.readPage([filter], {
-          signal,
-          priority: "foreground",
-        })
-      ).events as never,
+  const options = { signal, priority: "foreground" } as const;
+  const originals = new Map<string, EventData>();
+  const read = async (filter: ReadFilter) => {
+    const { events } = await session.readPage([filter], options);
+    for (const event of events) originals.set(event.id, event);
+    return linesOf(events);
+  };
+  /** The lines to show, with their messages' latest edits: one read, for
+   * only the lines kept. */
+  const current = async (lines: readonly Line[]) => {
+    const edited = await readLatestEdits(
+      session,
+      lines.flatMap(({ id }) => originals.get(id) ?? []),
+      options,
     );
+    const byId = new Map(linesOf(edited).map((line) => [line.id, line]));
+    return lines.map((line) => byId.get(line.id) ?? line);
+  };
   if (target.kind === "message") {
     const where = { kinds: SEARCH_KINDS, "#h": [target.channelId] };
     // Both reads include the hit's second; each keeps its own side of the
@@ -150,7 +152,10 @@ async function readLines(
     ]);
     const earlier = side(before, false).sort(chronological).slice(-2);
     const later = after.sort(chronological).slice(0, 2);
-    return [
+    // The before read returns the hit too, but its row already has its
+    // latest text.
+    originals.delete(target.messageId);
+    return current([
       ...earlier,
       {
         id: target.messageId,
@@ -162,17 +167,19 @@ async function readLines(
         threadRootId: target.threadRootId,
       },
       ...later,
-    ];
+    ]);
   }
   const latest = await read(
     target.kind === "channel"
       ? { kinds: SEARCH_KINDS, "#h": [target.channelId], limit: 3 }
       : { kinds: SEARCH_KINDS, authors: [target.pubkey], limit: 6 },
   );
-  return latest
-    .filter(({ channelId }) => !!session.channels.get?.(channelId))
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, 3);
+  return current(
+    latest
+      .filter(({ channelId }) => !!session.channels.get?.(channelId))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 3),
+  );
 }
 
 function useLines(
@@ -230,6 +237,25 @@ function useLines(
 const when = (createdAt: number) =>
   formatItemTimestamp(createdAt, { withTime: true });
 
+/** Where a preview scrolls for its hit: only as far as the hit's bottom
+ * needs, and no further than the hit's top less its scroll margin, so a hit
+ * taller than the view starts at its own top with the last line of the one
+ * before it above. A hit first in its lines sits just below the heading. */
+function hitScroll(view: HTMLElement) {
+  const hit = view.querySelector<HTMLElement>("[data-hit]");
+  if (!hit?.previousElementSibling) return 0;
+  const rect = hit.getBoundingClientRect();
+  const top =
+    rect.top -
+    view.getBoundingClientRect().top -
+    view.clientTop +
+    view.scrollTop;
+  const pad = Number.parseFloat(getComputedStyle(view).paddingBottom) || 0;
+  const sliver = Number.parseFloat(getComputedStyle(hit).scrollMarginTop) || 0;
+  const reveal = top + rect.height + pad - view.clientHeight;
+  return Math.max(0, Math.min(reveal, top - sliver));
+}
+
 /** A short look at the highlighted row: enough to tell it is the right one
  * without opening it. */
 export function SearchPreview({
@@ -266,26 +292,41 @@ export function SearchPreview({
   const lines = read.lines?.filter(readable);
   const { failed } = read;
   const card = useRef<HTMLDivElement>(null);
-  // Each row's preview opens at its top, then scrolls only as far as the hit
-  // needs: a hit taller than the view starts at its own top, the last line of
-  // the one before it above.
+  // Lines keep settling after they first lay out: chips bind, names and
+  // pictures arrive. While a line rebinds the content is briefly shorter, and
+  // a layout then clamps the scroll without any size change left to observe,
+  // so a scroll the viewer didn't make puts the hit back too. The hit keeps
+  // its place until the viewer scrolls or focuses the preview.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Re-anchor when the row or its lines change.
   useLayoutEffect(() => {
-    const view = card.current?.parentElement;
-    if (!view) return;
-    view.scrollTop = 0;
-    const hit = view.querySelector<HTMLElement>("[data-hit]");
-    // A hit first in its lines already sits just below the heading.
-    if (!hit?.previousElementSibling) return;
-    const box = view.getBoundingClientRect();
-    const rect = hit.getBoundingClientRect();
-    const pad = Number.parseFloat(getComputedStyle(view).paddingBottom) || 0;
-    const sliver =
-      Number.parseFloat(getComputedStyle(hit).scrollMarginTop) || 0;
-    const edge = view.clientTop;
-    const past = rect.bottom + pad + edge - box.bottom;
-    if (past > 0)
-      view.scrollTop = Math.min(past, rect.top - box.top - edge - sliver);
+    const content = card.current;
+    const view = content?.parentElement;
+    if (!content || !view) return;
+    const place = () => {
+      view.scrollTop = hitScroll(view);
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(view);
+    observer.observe(content);
+    view.addEventListener("scroll", place, { passive: true });
+    // Keys release before they scroll, and focus before it scrolls a control
+    // into view.
+    const inputs = [
+      "wheel",
+      "touchstart",
+      "pointerdown",
+      "keydown",
+      "focusin",
+    ] as const;
+    const release = () => {
+      observer.disconnect();
+      view.removeEventListener("scroll", place);
+      for (const input of inputs) view.removeEventListener(input, release);
+    };
+    for (const input of inputs)
+      view.addEventListener(input, release, { passive: true, once: true });
+    return release;
   }, [target && keyOf(target), read.lines, failed]);
   if (!row) return <p className="search-peek-empty">Nothing highlighted</p>;
   const message = target?.kind === "message" ? target : undefined;

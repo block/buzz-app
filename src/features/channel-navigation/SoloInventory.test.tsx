@@ -464,6 +464,71 @@ it.each(["unavailable", "cached", "readOnly"])(
   },
 );
 
+function narrowRenamableFixture(combined = false) {
+  const f = fixture(combined);
+  Object.assign(f.session, {
+    channelDetails: { ...f.session.channelDetails, available: true },
+  });
+  f.replaceSession();
+  if (combined) {
+    f.roster((channels) =>
+      channels.map((channel) => {
+        if (channel.id !== id) return channel;
+        const { cached: _cached, ...liveChannel } = channel;
+        return liveChannel;
+      }),
+    );
+  }
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 650px)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  return f;
+}
+
+async function withFakeTimers(run: () => Promise<void> | void) {
+  vi.useFakeTimers();
+  try {
+    await run();
+  } finally {
+    cleanup();
+    await vi.runOnlyPendingTimersAsync();
+    vi.useRealTimers();
+  }
+}
+
+it("does not open a pending narrow chat after another navigation attempt starts", async () => {
+  await withFakeTimers(async () => {
+    const f = narrowRenamableFixture();
+    fireEvent.click(screen.getByRole("button", { name: /^Planning/ }), {
+      detail: 1,
+    });
+    f.navigateWithin(conversationTarget(scope, other));
+
+    await act(() => vi.advanceTimersByTimeAsync(500));
+
+    expect(f.open).not.toHaveBeenCalled();
+  });
+});
+
+it.each([false, true])(
+  "clears a pending click when the whole %s host goes away",
+  async (combined) => {
+    await withFakeTimers(async () => {
+      const f = narrowRenamableFixture(combined);
+      fireEvent.click(screen.getByRole("button", { name: /^Planning/ }), {
+        detail: 1,
+      });
+      cleanup();
+
+      await act(() => vi.advanceTimersByTimeAsync(500));
+
+      expect(f.open).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it("opens the chat if rename admission changes before the double-click completes", () => {
   const f = fixture();
   const details = { ...f.session.channelDetails, available: true };
@@ -543,13 +608,17 @@ it("offers unread thread navigation and mark-read through the shared activity po
       name: "Mark thread from Owned Agent as read",
     }),
   );
-  expect(f.markThrough).toHaveBeenCalledWith(
-    { kind: "thread", channelId: id, rootId: root },
-    "e".repeat(64),
-  );
+  expect(f.markReadThrough).toHaveBeenCalledWith([
+    {
+      target: { kind: "thread", channelId: id, rootId: root },
+      messageId: "e".repeat(64),
+      wholeItem: true,
+    },
+  ]);
   await user.click(
     within(popup).getByRole("button", {
-      name: "Open unread thread from Owned Agent: Needs review",
+      name: "Open unread thread from Owned Agent",
+      description: "Needs review",
     }),
   );
   expect(f.open).toHaveBeenLastCalledWith(
@@ -585,7 +654,8 @@ it("opens an unread mention from the shared activity popover at its message, wit
     within(
       screen.getByRole("dialog", { name: "Activity in Planning" }),
     ).getByRole("button", {
-      name: "Open unread mention from Owned Agent: Can you sign off?",
+      name: "Open unread mention from Owned Agent",
+      description: "Can you sign off?",
     }),
   );
   expect(f.open).toHaveBeenLastCalledWith(

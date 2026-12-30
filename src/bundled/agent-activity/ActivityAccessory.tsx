@@ -2,6 +2,7 @@ import {
   useChannelActivitySnapshot,
   useChannelActivitySubscription,
 } from "../../features/agents/use-channel-agent-activity";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import {
   useEndCueAgents,
@@ -280,15 +281,48 @@ function MessageWork(
     hasWork && !!places?.size,
   );
   const following = props.followingAgents;
+  const snapshot = useChannelActivitySnapshot(
+    hasWork ? session.agentActivity : undefined,
+    channelId,
+  );
+  // In a flat conversation (DM or Solo), when another live request for the
+  // same agent is queued or active alongside this row, let the end-of-chat cue
+  // own the single live indicator once it shows the agent.
+  const sharedFlat = useMemo(() => {
+    if (conversation || !messageId || !snapshot) return undefined;
+    const agents = new Set<string>();
+    for (const row of snapshot.local ?? [])
+      if (
+        row.channelId === channelId &&
+        row.sourceRootId === null &&
+        row.messageId !== messageId &&
+        (row.state === "working" || row.state === "waiting")
+      )
+        agents.add(row.agent);
+    for (const turn of snapshot.turns)
+      if (
+        turn.state === "working" &&
+        !turn.ambiguous &&
+        turn.channelId === channelId &&
+        turn.flat &&
+        !turn.threadRootId &&
+        (turn.requests?.some(
+          (request) =>
+            request.threadRootId === request.messageId &&
+            request.messageId !== messageId,
+        ) ||
+          (!turn.requests?.length &&
+            !!turn.pendingTrigger &&
+            turn.pendingTrigger !== messageId))
+      )
+        agents.add(turn.agent);
+    return agents.size ? agents : undefined;
+  }, [conversation, messageId, snapshot, channelId]);
   const cued = useEndCueAgents(
     session,
     channelId,
     conversation,
-    hasWork && !!following?.length,
-  );
-  const snapshot = useChannelActivitySnapshot(
-    hasWork ? session.agentActivity : undefined,
-    channelId,
+    hasWork && (!!following?.length || !!sharedFlat?.size),
   );
   const work = useMemo(
     () =>
@@ -309,10 +343,7 @@ function MessageWork(
     hasWork ? session.profiles.subscribe : noSubscribe,
     session.profiles.snapshot,
   );
-  const choices = useSyncExternalStore(
-    hasWork ? session.agentChoices.subscribe : noSubscribe,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session, hasWork);
   const resolveName = useChannelIdentityNames(session, channelId);
   const keys = entries.map((entry) => entry.agent);
   const identityKeys = keys.join(":");
@@ -329,7 +360,7 @@ function MessageWork(
     resolveName(
       key,
       profiles.get(key)?.name ??
-        choices.identities.find((row) => row.pubkey === key)?.name ??
+        identities.find((row) => row.pubkey === key)?.name ??
         suffixes.get(key) ??
         "Agent",
     ),
@@ -417,15 +448,14 @@ function MessageWork(
         !props.released &&
         !handed.includes(entry) &&
         !(
-          entry.state === "working" &&
-          following?.includes(entry.agent) &&
-          cued.has(entry.agent)
+          cued.has(entry.agent) &&
+          ((entry.state === "working" && following?.includes(entry.agent)) ||
+            ((entry.state === "working" || entry.state === "waiting") &&
+              sharedFlat?.has(entry.agent)))
         ),
     )
     .map((entry) => {
-      const choice = choices.identities.find(
-        (row) => row.pubkey === entry.agent,
-      );
+      const choice = identities.find((row) => row.pubkey === entry.agent);
       return {
         agent: entry.agent,
         name: named(entry.agent),
@@ -1110,8 +1140,9 @@ function ActivityBubble({
     >
       <div
         ref={controlsRoot}
-        className={`${messageStyles.activityBubbleControls} ${singleControl ? styles.overlayControls : ""}`}
+        className={messageStyles.activityBubbleControls}
         data-activity-controls=""
+        data-stopping={singleStopping || undefined}
       >
         <PopoverTrigger
           openOnHover={!single && interactive && "preview"}
@@ -1142,7 +1173,7 @@ function ActivityBubble({
               aria-label={activityLabel}
             >
               {singleControl ? (
-                <span className={styles.overlayContent}>
+                <span className={messageStyles.inlineStopContent}>
                   {singleStopping ? (
                     <ShimmerText active>Stopping…</ShimmerText>
                   ) : (
@@ -1158,8 +1189,7 @@ function ActivityBubble({
         {single && singleControl && (
           <span
             ref={restoreFocusOnRemoval}
-            className={styles.inlineStop}
-            data-stopping={singleStopping || undefined}
+            className={messageStyles.inlineStop}
             data-focus-handoff-skip
           >
             {stopAction(single)}

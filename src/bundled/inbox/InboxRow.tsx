@@ -10,13 +10,14 @@ import { channelText } from "../../features/channels/channel-icon";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import {
   hasUnread,
+  rowPreviewMentions,
   senderKey,
   type InboxItem,
   type InboxSender,
 } from "../../features/relay/inbox";
-import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
+import { useMessagePreviewText } from "../../features/conversation/MessagePreviewContent";
 import { messagePreview } from "../../features/notifications/content";
 import { ByteLru } from "../../features/relay/budget";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -29,7 +30,11 @@ import { dmLabel } from "./dm-label";
 import styles from "./Inbox.module.css";
 import rowStyles from "../../features/messages/MessageListRow.module.css";
 import { MessageListRow } from "../../features/messages/MessageListRow";
-import { PreviewText } from "../../features/messages/PreviewText";
+import {
+  type PreviewMentions,
+  PreviewText,
+} from "../../features/messages/PreviewText";
+import type { MessagePreviewSource } from "../../features/conversation/contracts";
 
 type ResolveName = (
   key: string,
@@ -46,7 +51,7 @@ const previews = new ByteLru<string>(500, 1024 * 1024);
 // links (~225-260 chars in UUID channels) to reach `PreviewText` intact so they
 // resolve to channel chips instead of raw truncated URLs.
 const ROW_PREVIEW_LIMIT = 512;
-const rowPreview = (content: string) => {
+export const rowPreview = (content: string) => {
   let text = previews.get(content);
   if (text === undefined) {
     text = messagePreview(content, { limit: ROW_PREVIEW_LIMIT });
@@ -55,19 +60,33 @@ const rowPreview = (content: string) => {
   return text;
 };
 
-export { hasUnread };
+/** A row's message text, or a plugin's text for it. A plugin's text is plain:
+ * the message's mentions, teams and emoji don't belong to it. */
+export function RowPreviewText({
+  message,
+  mentions,
+  session,
+}: {
+  message: Omit<MessagePreviewSource, "scope">;
+  mentions: PreviewMentions;
+  session: RelaySession;
+}) {
+  const pluginText = useMessagePreviewText()({
+    ...message,
+    scope: session.scope,
+  });
+  if (pluginText !== undefined) return rowPreview(pluginText);
+  return (
+    <PreviewText
+      text={rowPreview(message.content)}
+      mentions={mentions}
+      session={session}
+      channelId={message.channelId}
+    />
+  );
+}
 
-/** What a preview shows instead of a body whose stored edits or deletions are
- * not settled yet, or undefined when none of `ids` is incomplete. */
-export const incompletePreview = (
-  feed: InboxFeedSnapshot,
-  ids: readonly (string | undefined)[],
-) =>
-  ids.some((id) => id !== undefined && feed.incomplete.includes(id))
-    ? feed.status === "error"
-      ? "Preview unavailable. Retry activity."
-      : "Preview updating…"
-    : undefined;
+export { hasUnread };
 
 /** Where a DM row's message is: plain "DM" when `sender`, whom the row
  * already names, is the DM's only other member; otherwise "DM", `join` and
@@ -217,7 +236,6 @@ export const InboxRowButton = memo(function InboxRowButton({
   item,
   identity: { sender, context, profile, more },
   session,
-  feed,
   time,
   previewId,
   ...props
@@ -225,7 +243,6 @@ export const InboxRowButton = memo(function InboxRowButton({
   item: InboxItem;
   identity: RowIdentity;
   session: RelaySession;
-  feed: InboxFeedSnapshot;
   time: ReactNode;
   previewId?: string | undefined;
 } & Omit<
@@ -300,17 +317,16 @@ export const InboxRowButton = memo(function InboxRowButton({
       unread={unread}
       previewId={previewId}
       preview={
-        incompletePreview(feed, [
-          item.previewMessageId,
-          ...item.messageIds,
-        ]) ?? (
-          <PreviewText
-            text={rowPreview(item.preview)}
-            mentions={item.previewMentions}
-            session={session}
-            channelId={item.channelId}
-          />
-        )
+        <RowPreviewText
+          message={{
+            messageId: item.previewMessageId ?? item.messageId,
+            channelId: item.channelId,
+            authorId: item.authorId,
+            content: item.preview,
+          }}
+          mentions={item.previewMentions}
+          session={session}
+        />
       }
     />
   );
@@ -367,7 +383,6 @@ function ReactionRow({
         ? channelText(channel)
         : "Conversation";
   const reactions = groupReactions(item.events);
-  const preview = rowPreview(item.message.content);
   const emojiNames = reactions
     .map((reaction) =>
       reaction.emoji
@@ -433,11 +448,15 @@ function ReactionRow({
             id={previewId}
             className={`text-body text-subtle ${styles.reactionPreview}`}
           >
-            <PreviewText
-              text={preview}
-              mentions={item.message}
+            <RowPreviewText
+              message={{
+                messageId: item.message.id,
+                channelId: item.message.channelId,
+                authorId: item.message.authorId,
+                content: item.message.content,
+              }}
+              mentions={rowPreviewMentions(item.message)}
               session={session}
-              channelId={item.message.channelId}
             />
           </span>
           <span className={`text-caption ${rowStyles.source}`}>

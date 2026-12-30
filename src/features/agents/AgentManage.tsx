@@ -1,6 +1,6 @@
 // Owner actions on an agent that every surface showing it offers: the
 // Agents Build view and the profile panel.
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -32,6 +32,10 @@ export const sameAgent = (many = false) =>
   many
     ? `${sharedAgentSettings} A change to them applies in every community. Their pictures and what they pay attention to are their own in each. Memory is kept per community, so anything they saved here before comes back, and so do their conversations here.`
     : `${sharedAgentSettings} A change to them applies in every community. Its picture and what it pays attention to are its own in each. Memory is kept per community, so anything it saved here before comes back, and so do its conversations here.`;
+
+/** What becomes of a channel only the agent owns: see `removeAgentFromChannels`. */
+const takesOver =
+  "You'll become the owner of channels only it owns where you're a member or admin.";
 
 /** Delete, after a confirmation that says what it does. One that cannot
  * finish keeps the dialog open with what is left; the agent stays listed.
@@ -65,6 +69,34 @@ export function AgentDelete({
   const unreachable = memberships.filter(
     (membership) => membership.deleting && !membership.connected,
   );
+  // Channels whose last owner it is, where Delete makes the person owner:
+  // checked on each open, before Delete can be confirmed.
+  const [promotions, setPromotions] = useState<
+    Awaited<ReturnType<Agents["promotions"]>> | "checking"
+  >("checking");
+  useEffect(() => {
+    if (!confirming || agent.place !== "here") return;
+    let current = true;
+    setPromotions("checking");
+    agents.promotions(agent.pubkey).then(
+      (result) => current && setPromotions(result),
+      () => current && setPromotions({ count: 0, complete: false }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [agents, agent.pubkey, agent.place, confirming]);
+  const checking = agent.place === "here" && promotions === "checking";
+  // Any failed Delete can still give up here.
+  const abandonable = !!error && agent.place === "here";
+  // Once a Delete failed, until the dialog closes, even while retrying: its
+  // error says what is left, not what Delete would do.
+  const [hadError, setHadError] = useState(false);
+  useEffect(
+    () => setHadError((had) => confirming && (had || !!error)),
+    [confirming, error],
+  );
+  const failed = hadError || !!error;
   const remove = async () => {
     setRemoving(true);
     setError("");
@@ -115,6 +147,27 @@ export function AgentDelete({
       setRemoving(false);
     }
   };
+  const removeAnyway = async () => {
+    setRemoving(true);
+    setError("");
+    try {
+      await agents.removeFromDevice(agent.pubkey);
+      setConfirming(false);
+      onRemoved();
+    } catch (reason) {
+      setError(message(reason));
+      setRemoving(false);
+    }
+  };
+  const known = typeof promotions === "object" ? promotions : undefined;
+  // The count once it is known; otherwise what Delete does in general.
+  const promoted = failed
+    ? ""
+    : known?.count
+      ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} only it owns.`
+      : known?.complete
+        ? ""
+        : ` ${takesOver}`;
   return (
     <>
       {trigger ? (
@@ -141,8 +194,8 @@ export function AgentDelete({
           agent.place === "hosted"
             ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
             : several
-              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device. This can't be undone.`
-              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can't be undone.`
+              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device.${promoted} This can't be undone.`
+              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device.${promoted} This can't be undone.`
         }
         preventClose={busy}
         actions={
@@ -159,16 +212,20 @@ export function AgentDelete({
             </Button>
             <Button
               variant="destructive"
-              loading={removing}
+              loading={removing || checking}
               disabled={dropping}
               onClick={() => void remove()}
             >
-              Delete
+              {error ? "Retry" : "Delete"}
             </Button>
           </>
         }
       >
-        {several || alert || unreachable.length || forgot ? (
+        {several ||
+        alert ||
+        unreachable.length ||
+        forgot ||
+        (!failed && known?.complete === false) ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -201,6 +258,12 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
+            {!failed && known?.complete === false && (
+              <p className="m-0 text-body-sm text-secondary">
+                Buzz couldn't check every channel, so you may also become the
+                owner of channels it owns.
+              </p>
+            )}
             {alert ? (
               <p role="alert" className="m-0 text-body-sm text-danger">
                 {alert}
@@ -221,6 +284,25 @@ export function AgentDelete({
                     onClick={() => void removeFromBuzz()}
                   >
                     Remove from Buzz anyway
+                  </Button>
+                </div>
+              </>
+            )}
+            {abandonable && (
+              <>
+                <p className="m-0 text-body-sm text-secondary">
+                  Remove from this device anyway deletes its key here for good.
+                  It may still be a member of channels, and its records may
+                  remain in its communities.
+                </p>
+                <div>
+                  <Button
+                    size="compact"
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => void removeAnyway()}
+                  >
+                    Remove from this device anyway
                   </Button>
                 </div>
               </>
@@ -299,7 +381,7 @@ export function AgentRemoveHere({
         initialFocus={cancel}
         onOpenChange={setConfirming}
         title={`Remove ${agent.name} from ${place}?`}
-        description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
+        description={`It stops here, leaves this community's channels and is archived here. ${takesOver} It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't.`}
         preventClose={removing}
         actions={
           <>

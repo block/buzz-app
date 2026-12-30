@@ -19,8 +19,7 @@ import {
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import {
   ComposerScopeProvider,
-  composerHost,
-  useComposerDock,
+  useComposerHost,
   useComposerScope,
 } from "../../features/messages/composer-overlay";
 import { ComposerSheet } from "../../features/messages/ComposerSheet";
@@ -36,6 +35,7 @@ import { holdsMessageLinkOffer } from "../../features/messages/use-message-link-
 import { MessageManagementStatus } from "../../features/messages/MessageManagement";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
 import type { ThreadPanelProps } from "../../features/messages/ThreadPanel";
+import { usePendingRequest } from "../../features/messages/use-pending-request";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -129,6 +129,7 @@ export function InlineThreadSheet({
   close,
   leavesFocus,
   moveToTab,
+  handover,
   onResolvedRoot,
 }: {
   session: RelaySession;
@@ -164,12 +165,13 @@ export function InlineThreadSheet({
   leavesFocus?: (() => boolean) | undefined;
   /** Moves the thread to a side-pane tab. */
   moveToTab(): void;
+  handover?: ThreadPanelProps["handover"];
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
 }) {
   const view = useComposerScope();
-  const dock = useComposerDock(view?.handle);
+  const host = useComposerHost(view?.handle);
   // Decided once per thread opening; a thread closed mid-intro shows it again.
   const [intro, setIntro] = useState<InlineThreadIntroStep | undefined>(() =>
     introducesInlineThreads(seen) ? 1 : undefined,
@@ -182,6 +184,13 @@ export function InlineThreadSheet({
   revealFocus.current = revealsFocus;
   const openedBy = useRef(opening);
   openedBy.current = opening;
+  // The same sheet can outlive its opening or have none. Later input
+  // cancels this sheet's default even if navigation changes before reveal.
+  const pendingFocus = usePendingRequest(1);
+  const [openingFocus] = useState(() => document.activeElement);
+  const [openedFromPopup] = useState(() =>
+    Boolean(document.activeElement?.closest('[role="menu"], [role="dialog"]')),
+  );
   // A visit a page may claim is offered before the sheet draws: the view
   // beneath stays as it is until no page takes it, so a claimed thread opens
   // straight to its page.
@@ -216,7 +225,6 @@ export function InlineThreadSheet({
         onSettled={release}
       />
     );
-  const host = dock ? composerHost(view?.handle) : null;
   if (!host) return null;
   return (
     <>
@@ -247,7 +255,18 @@ export function InlineThreadSheet({
         quick={{
           placeholder,
           onReveal: () => {
-            if (revealFocus.current && !openedBy.current?.interrupted)
+            const focused = document.activeElement;
+            // A channel's automatic composer handoff may finish during reveal;
+            // another control's focus belongs to its owner.
+            if (
+              revealFocus.current &&
+              !openedBy.current?.interrupted &&
+              pendingFocus &&
+              (openedFromPopup ||
+                focused === openingFocus ||
+                focused === document.body ||
+                host.composer.contains(focused))
+            )
               setFocusRequest(1);
           },
         }}
@@ -278,6 +297,7 @@ export function InlineThreadSheet({
                     composerOpening={composerOpening}
                     opening={opening}
                     focusRequest={focusRequest}
+                    handover={handover}
                     onResolvedRoot={onResolvedRoot}
                     threadRootId={rootId}
                   />

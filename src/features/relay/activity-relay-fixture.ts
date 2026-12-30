@@ -8,6 +8,7 @@ import {
   type ActivityStoreOptions,
 } from "./activity-store";
 import type { ActivityFlagStorage, ActivityStorage } from "./activity-storage";
+import type { SeenRows } from "./unread";
 
 export const CHANNEL = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
 export const DM = "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -15,6 +16,14 @@ export const ROOT = "d".repeat(64);
 export const OTHER = "6".repeat(64);
 export const ME = "8".repeat(64);
 export const hex = (digit: string) => digit.repeat(64);
+
+/** Channel rows that have seen nothing. */
+export const nothingSeen: SeenRows = {
+  has: () => false,
+  marked: () => false,
+  revision: () => 0,
+  subscribe: () => () => {},
+};
 
 type WireRow = Record<string, unknown>;
 
@@ -42,6 +51,10 @@ export function conversationRow(
     },
     unread: fields.unread ?? true,
     state: fields.muted ? "muted" : "default",
+    read_through: {
+      id: fields.unread === false ? (fields.preview ?? hex("a")) : null,
+      at: 1796742805,
+    },
   };
 }
 
@@ -63,6 +76,10 @@ export function threadRow(
     },
     unread: fields.unread ?? true,
     state: "default",
+    read_through: {
+      id: fields.unread === false ? (fields.preview ?? hex("b")) : null,
+      at: 1796742805,
+    },
   };
 }
 
@@ -81,10 +98,19 @@ export type Sent = Readonly<{ path: string; body: unknown }>;
 
 /** Answers each request with the next scripted answer for its kind (`read`
  * or `write`); a missing answer is a 500. `sent` logs every request. */
-export function scriptedRelay() {
+export function scriptedRelay(
+  options: {
+    carryState?: boolean | undefined;
+    followSync?: boolean | undefined;
+    readStateSignal?: boolean | undefined;
+  } = {},
+) {
   const sent: Sent[] = [];
   const answers = { read: [] as Answer[], write: [] as Answer[] };
   const host: ActivityApiHost = {
+    ...(options.carryState ? { carryState: true } : {}),
+    ...(options.followSync ? { followSync: true } : {}),
+    ...(options.readStateSignal ? { readStateSignal: true } : {}),
     async request(path, body) {
       sent.push({ path, body });
       const answer = answers[body === undefined ? "read" : "write"].shift();

@@ -83,7 +83,8 @@ export function Operators() {
       if (!outcome.ok) {
         if (!held) setError(`${what(change)}: ${describe(outcome.failure)}`);
         commands.recheck(outcome.failure);
-        if (change.route === "proposeCommand") reload();
+        // Shows whether an unconfirmed first attempt landed.
+        reload();
         return;
       }
       const adds =
@@ -289,7 +290,13 @@ export function Operators() {
                   removing.pubkey === context.signer
                     ? "You are removing your own staff access. You may not be able to undo this."
                     : `${names.text(removing.pubkey)} (${removing.effectiveRole}) loses relay staff access.`
-                }${commands.dual ? " A second operator must approve it in Approvals first." : ""}`}
+                }${
+                  commands.unknown
+                    ? " If this relay requires a second operator, this waits for their approval in Approvals; otherwise it takes effect right away."
+                    : commands.dual
+                      ? " A second operator must approve it in Approvals first."
+                      : ""
+                }`}
                 onClose={() => setRemoving(null)}
                 actions={
                   <>
@@ -303,7 +310,11 @@ export function Operators() {
                         after({ route: "deleteOperator", pubkey: target });
                       }}
                     >
-                      {commands.dual ? "Propose" : "Remove"}
+                      {commands.unknown
+                        ? "Submit"
+                        : commands.dual
+                          ? "Propose"
+                          : "Remove"}
                     </Button>
                   </>
                 }

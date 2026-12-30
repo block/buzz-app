@@ -2034,6 +2034,32 @@ describe("deletion approvals", () => {
     await waitFor(() => expect(sent("approveCommand")).toHaveLength(1));
   });
 
+  it("an IPv6 community host is a valid target", async () => {
+    await open(
+      deletion("community_deletion_approve", {
+        community_id: "4c8e1b5a-6f4d-4fab-8d76-5e9a3a4b2d44",
+        community_host: "[::1]:8443",
+      }),
+    );
+    expect(await screen.findByText("[::1]:8443")).toBeVisible();
+  });
+
+  it("an unconfirmed deletion approval names its target", async () => {
+    await open(deletion("user_deletion_approve", { pubkey: member }));
+    routes.approveCommand = () =>
+      fail({ category: "ambiguous", status: 502, message: "" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve / }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Approve",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `deleting ${formatPublicKey(member)}`,
+    );
+    expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
+  });
+
   it("a user deletion names the user with a short key in the row and the confirmation", async () => {
     await open(deletion("user_deletion_approve", { pubkey: member }));
     const short = formatPublicKey(member) as string;
@@ -4862,6 +4888,40 @@ describe("operator commands", () => {
     expect(sent("proposeCommand")).toHaveLength(0);
   });
 
+  it("with the signer mode unknown, Remove explains both outcomes and submits", async () => {
+    routes.proposeCommand = () =>
+      ok(
+        pendingCommand({ kind: "operator_remove", intent: { pubkey: other } }),
+      );
+    await staffWithCommands(() =>
+      fail({ category: "rejected", status: 409, message: "down" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      /If this relay requires a second operator.*otherwise it takes effect right away/,
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+  });
+
+  it("a failed direct staff write reloads the roster", async () => {
+    routes.probe = () => probe({ role: "operator", canStaff: true });
+    routes.listOperators = () => ok([]);
+    routes.listCommands = () => routeMissing;
+    routes.putOperator = () =>
+      fail({ category: "ambiguous", status: 502, message: "" });
+    mount();
+    fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+    await screen.findByText("No staff configured.");
+    const reads = sent("listOperators").length;
+    await add();
+    await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(sent("listOperators").length).toBeGreaterThan(reads),
+    );
+  });
+
   it("Remove under the command API proposes the removal", async () => {
     routes.proposeCommand = () =>
       ok(
@@ -5065,6 +5125,21 @@ describe("operator commands", () => {
       }
       expect(screen.getByRole("button", { name: "Start a" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Start b" })).toBeDisabled();
+    });
+
+    it("with the signer mode unknown, Start explains both outcomes and submits a proposal", async () => {
+      routes.listBackfills = row;
+      routes.listCommands = () =>
+        fail({ category: "rejected", status: 409, message: "down" });
+      routes.proposeCommand = () => ok(started());
+      await openBackfills();
+      fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent(
+        /If this relay requires a second operator.*Otherwise the relay captures them now/,
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Submit" }));
+      await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
     });
 
     it("a held start offers Send again, which keeps focus while it resends", async () => {

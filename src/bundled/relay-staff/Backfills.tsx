@@ -284,9 +284,11 @@ export function Backfills() {
               <AlertDialog
                 title={`Start ${starting}?`}
                 description={
-                  commands.dual
-                    ? "A second operator must approve this start in Approvals. The relay captures the rows to change at that approval and starts writing them. You can pause it later, but not undo it."
-                    : "The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                  commands.unknown
+                    ? "If this relay requires a second operator, this start waits for their approval in Approvals and the rows to change are captured then. Otherwise the relay captures them now and starts writing them. You can pause it later, but not undo it."
+                    : commands.dual
+                      ? "A second operator must approve this start in Approvals. The relay captures the rows to change at that approval and starts writing them. You can pause it later, but not undo it."
+                      : "The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
                 }
                 onClose={() => setStarting(null)}
                 actions={
@@ -308,7 +310,11 @@ export function Backfills() {
                         else run(id, "start");
                       }}
                     >
-                      {commands.dual ? "Propose" : "Start"}
+                      {commands.unknown
+                        ? "Submit"
+                        : commands.dual
+                          ? "Propose"
+                          : "Start"}
                     </Button>
                   </>
                 }

@@ -283,7 +283,7 @@ export type CommandDto = {
 
 const DELETIONS = ["community_deletion_approve", "user_deletion_approve"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HOST = /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/i;
+const HOST = /^[a-z0-9.:[\]-]{1,261}$/i;
 
 /** A deletion command's kind: its intent holds only a request ID and digest. */
 export const isDeletion = (kind: string) => DELETIONS.includes(kind);

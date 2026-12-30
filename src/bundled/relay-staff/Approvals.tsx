@@ -96,7 +96,18 @@ export function useCommands() {
   };
   /** Proposals wait for a second operator's approval. */
   const dual = list.state === "ok" && list.value.signers === 2;
-  return { list, reload, recheck, viaCommands, dual, refused, resolving };
+  /** Proposing, but a failed read left the signer mode unknown. */
+  const unknown = viaCommands && list.state === "failed";
+  return {
+    list,
+    reload,
+    recheck,
+    viaCommands,
+    dual,
+    unknown,
+    refused,
+    resolving,
+  };
 }
 
 /** The commands known to be pending in this context, as they change. */
@@ -166,9 +177,17 @@ export function Approvals() {
   const names = usePeople(keys);
   const decide = (route: Decision["route"], command: CommandDto) => {
     setResult(undefined);
+    // A deletion's intent names only a request; the saved summary names
+    // what it deletes, so Send again and the result line do too.
+    const target = deletionTarget(command);
+    const deletes = !target
+      ? ""
+      : "pubkey" in target
+        ? `, deleting ${names.text(target.pubkey)}`
+        : `, deleting community ${target.community_host}`;
     write.freeze(
       { route, id: command.id },
-      commandSummary(command, names.name),
+      `${commandSummary(command, names.name)}${deletes}`,
     );
     write.run();
   };

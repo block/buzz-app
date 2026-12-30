@@ -7944,57 +7944,66 @@ export class AgentsService extends Service implements Agents {
     };
     const unbound: AddedAgent[] = [];
     const unjoined: string[] = [];
-    // A few at a time: each listing starts its agent's config channel, and a
-    // whole batch at once trips the relay's rate limit.
-    for (let at = 0; at < added.length; at += REMOTE_BATCH) {
-      let left = added.slice(at, at + REMOTE_BATCH);
-      for (const { pubkey, name, tool } of left)
-        await retrying(() =>
-          this.writeListing(binding.origin, binding, {
-            pubkey,
-            name,
-            runtime: tool,
-            selfHosted: true,
-            prior: { content: {}, tags: [[...SELF_HOSTED]] },
-          }),
-        );
-      // Its config channel is made and joined before this returns, so a
-      // failure there comes back for Retry.
-      for (let attempt = 0; ; attempt++) {
-        await config.attach(
-          left.flatMap(({ pubkey }) => {
-            const identity = this.selfHostedIdentity(pubkey);
-            return identity ? [this.configAgent(identity, {})] : [];
-          }),
-        );
-        left = left.filter(({ pubkey }) => !config.binding(pubkey));
-        const limited = left
-          .map(({ pubkey }) => config.failure(pubkey))
-          .filter(rateLimited);
-        if (!limited.length || attempt >= REMOTE_RETRIES) break;
-        await pause(
-          Math.max(
-            1000 * 2 ** attempt,
-            ...limited.map((error) => retryAfter(error) ?? 0),
-          ),
-          signal,
-        );
+    try {
+      // A few at a time: each listing starts its agent's config channel, and a
+      // whole batch at once trips the relay's rate limit.
+      for (let at = 0; at < added.length; at += REMOTE_BATCH) {
+        let left = added.slice(at, at + REMOTE_BATCH);
+        for (const { pubkey, name, tool } of left)
+          await retrying(() =>
+            this.writeListing(binding.origin, binding, {
+              pubkey,
+              name,
+              runtime: tool,
+              selfHosted: true,
+              prior: { content: {}, tags: [[...SELF_HOSTED]] },
+            }),
+          );
+        // Its config channel is made and joined before this returns, so a
+        // failure there comes back for Retry.
+        for (let attempt = 0; ; attempt++) {
+          await config.attach(
+            left.flatMap(({ pubkey }) => {
+              const identity = this.selfHostedIdentity(pubkey);
+              return identity ? [this.configAgent(identity, {})] : [];
+            }),
+          );
+          left = left.filter(({ pubkey }) => !config.binding(pubkey));
+          const limited = left
+            .map(({ pubkey }) => config.failure(pubkey))
+            .filter(rateLimited);
+          if (!limited.length || attempt >= REMOTE_RETRIES) break;
+          await pause(
+            Math.max(
+              1000 * 2 ** attempt,
+              ...limited.map((error) => retryAfter(error) ?? 0),
+            ),
+            signal,
+          );
+        }
+        unbound.push(...left);
+        // Its server runs its attention from this channel, which only its
+        // owner can make (NIP-AP).
+        // One that can't join doesn't hold up the rest; Retry names it.
+        for (const { pubkey, name } of added.slice(at, at + REMOTE_BATCH))
+          if (!left.some((agent) => agent.pubkey === pubkey))
+            try {
+              await retrying(() =>
+                this.joinAttention(binding, pubkey, name, signal),
+              );
+            } catch (error) {
+              signal.throwIfAborted();
+              console.warn(`${name} did not join its attention channel`, error);
+              unjoined.push(name);
+            }
       }
-      unbound.push(...left);
-      // Its server runs its attention from this channel, which only its
-      // owner can make (NIP-AP).
-      // One that can't join doesn't hold up the rest; Retry names it.
-      for (const { pubkey, name } of added.slice(at, at + REMOTE_BATCH))
-        if (!left.some((agent) => agent.pubkey === pubkey))
-          try {
-            await retrying(() =>
-              this.joinAttention(binding, pubkey, name, signal),
-            );
-          } catch (error) {
-            signal.throwIfAborted();
-            console.warn(`${name} did not join its attention channel`, error);
-            unjoined.push(name);
-          }
+    } finally {
+      // New Solo chat lists from this, even when only some were listed.
+      await binding.session.agentChoices
+        .refresh(true, { fresh: true })
+        .catch((error: unknown) =>
+          console.warn("Agent choices did not refresh after an add", error),
+        );
     }
     const problems = [
       ...(unbound.length

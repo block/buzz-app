@@ -40283,6 +40283,61 @@ it("keeps a self-hosted agent listed when its record isn't deleted", async () =>
   }
 });
 
+it("refreshes the loaded agent choices once self-hosted agents are added", async () => {
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    vi.mocked(session.agentChoices.refresh).mockClear();
+    await service.addRemoteAgents([
+      { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+    ]);
+    expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
+      fresh: true,
+    });
+    expect(
+      vi.mocked(session.agentChoices.refresh).mock.invocationCallOrder[0],
+    ).toBeGreaterThan(records.publish.mock.invocationCallOrder.at(-1) ?? 0);
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("refreshes agent choices for the agents listed before a later listing fails", async () => {
+  const second = "2".padStart(64, "0");
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    vi.mocked(session.agentChoices.refresh).mockClear();
+    vi.mocked(session.agentChoices.refresh).mockRejectedValueOnce(
+      new Error("choices offline"),
+    );
+    const publish = records.publish.getMockImplementation();
+    records.publish.mockImplementation(async (session, entry, ...rest) => {
+      if (entry.pubkey === second) throw new Error("refused");
+      return publish?.(session, entry, ...rest);
+    });
+    await expect(
+      service.addRemoteAgents([
+        { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+        { pubkey: second, name: "Second", tool: "buzz.goose/goose" },
+      ]),
+    ).rejects.toThrow("refused");
+    expect(records.publish).toHaveBeenCalledWith(
+      session,
+      expect.objectContaining({ pubkey: sibling }),
+      expect.any(AbortSignal),
+    );
+    expect(service.find(sibling)?.selfHosted).toBe(true);
+    expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
+      fresh: true,
+    });
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
 it("lists agents a server took over pairing with the self-hosted tag", async () => {
   fakeCoordinator();
   try {

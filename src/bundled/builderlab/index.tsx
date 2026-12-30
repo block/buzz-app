@@ -68,6 +68,7 @@ export const inject = [
   "decisions",
   "speech",
   "navigation",
+  "pluginStatus",
   ...(nativeBuilderlab() ? ["federatedIdentity"] : []),
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
@@ -268,6 +269,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           relay: ctx.relay,
           session: agentSession,
           type: "block.builderlab/builderlab",
+          plugins: ctx.pluginStatus,
         }),
       );
     // Native validation stays in place; the dev transport uses a public

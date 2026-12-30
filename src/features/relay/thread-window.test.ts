@@ -277,6 +277,26 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
 });
+it("a refresh reads back to the place a reader returns to, unless it is held already", async () => {
+  const rows = Array.from({ length: 303 }, (_, n) => reply(n));
+  const place = (n: number) => ({
+    id: reply(n).id,
+    createdAt: reply(n).created_at,
+  });
+  const limits = async (h: Awaited<ReturnType<typeof setup>>, n: number) => {
+    const before = h.requests.length;
+    await h.view.refresh(undefined, place(n));
+    expect(h.view.snapshot().status).toBe("ready");
+    expect(h.view.snapshot().replies.map((row) => row.id)).toContain(
+      place(n).id,
+    );
+    return h.requests
+      .slice(before)
+      .flatMap(([f]) => (f?.thread_window ? [f.limit] : []));
+  };
+  expect(await limits(await setup(serving(rows)), 200)).toEqual([10, 50, 50]);
+  expect(await limits(await setup(serving(rows)), 300)).toEqual([10]);
+});
 it("reads larger pages only while the frontier is before the root, and refreshes the same range", async () => {
   const relay = serving(Array.from({ length: 303 }, (_, n) => reply(n)));
   let frontier = 0;

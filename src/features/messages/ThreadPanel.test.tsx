@@ -4364,6 +4364,48 @@ it.each([
   ).toBe(true);
 });
 
+it.each(["thread", "inline-thread"])(
+  "Back waits for the first read to reach a place the remembered rows lack (%s)",
+  (key) => {
+    const { places, visit } = visitPlaces();
+    const place = { ...threadReply("f", row.id), createdAt: 1 };
+    const parent = threadReply("d", row.id);
+    places.set(`thread-visit:${key}`, {
+      anchor: {
+        id: place.id,
+        top: -100,
+        ancestors: [parent.id],
+        createdAt: place.createdAt,
+      },
+    });
+    layOutRows([row.id, place.id, parent.id]);
+    const back = visit("thread-visit", true);
+    const routed = key === "thread";
+    const h = messagesHarness(routed ? back : undefined);
+    if (!routed) Object.assign(h.props, { opening: back });
+    h.snapshot.direction = "older";
+    h.snapshot.canLoadMore = true;
+    h.snapshot.resumed = true;
+    h.snapshot.replies = [parent];
+    h.render();
+    expect(h.view.refresh).toHaveBeenCalledWith(undefined, {
+      id: place.id,
+      createdAt: place.createdAt,
+    });
+    expect(h.element).toHaveAttribute("data-positioning");
+    h.snapshot.resumed = undefined;
+    h.snapshot.replies = [place, parent];
+    h.render();
+    expect(h.element).not.toHaveAttribute("data-positioning");
+    expect(h.element.scrollTop).toBe(2100);
+    places.clear();
+    h.unmount();
+    expect(places.get(`thread-visit:${key}`)).toMatchObject({
+      anchor: { id: place.id, top: -100, createdAt: place.createdAt },
+    });
+  },
+);
+
 it("Back to a place at a root still held reveals its linked reply", async () => {
   const { places, linked } = visitPlaces();
   const reply = threadReply("d", row.id);

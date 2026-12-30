@@ -353,11 +353,25 @@ type SelectionFailure = {
 };
 /** Where the reader left a routed visit: a row's offset, or else the end. */
 type ThreadPlace = {
-  anchor?: { id: string; top: number; ancestors: readonly string[] };
+  anchor?: {
+    id: string;
+    top: number;
+    ancestors: readonly string[];
+    createdAt?: number;
+  };
 };
 const THREAD_PLACE = "thread";
 // A visit can hold an inline thread beside a routed one: each keeps its place.
 const INLINE_PLACE = "inline-thread";
+/** The reply a returning `visit` was left at, for its first read to reach. */
+function placeToRead(visit: PageNavigation | undefined, key: string) {
+  const { anchor } =
+    (visit?.traversal && (visit.position(key) as ThreadPlace | undefined)) ||
+    {};
+  return anchor?.createdAt === undefined
+    ? undefined
+    : { id: anchor.id, createdAt: anchor.createdAt };
+}
 /** What a reader has on screen, for the one that takes its place. */
 type ThreadReading = Readonly<{
   /** The move navigates to the thread's new address. */
@@ -698,7 +712,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         current.current = next;
         setOpening(next);
         settle();
-        if (!localOnly) void view.refresh();
+        if (!localOnly)
+          void view.refresh(undefined, placeToRead(navigation, THREAD_PLACE));
       } catch (error) {
         // An existing thread stays usable; its notice owns the retry.
         if (prior) settle({ unavailable: false });
@@ -864,7 +879,13 @@ function OwnedThreadPanel({
       navigation?.signal.addEventListener("abort", cancel, { once: true });
       if (!localOnly) {
         if (subthreadId) void owned.refresh({ messageId, sourceThreadId });
-        else void owned.refresh();
+        else
+          void owned.refresh(
+            undefined,
+            navigation
+              ? placeToRead(navigation, THREAD_PLACE)
+              : placeToRead(opening, INLINE_PLACE),
+          );
       }
       return () => {
         navigation?.signal.removeEventListener("abort", cancel);
@@ -2458,16 +2479,21 @@ function ThreadMessages({
   // the next route arrives, before that route can restore the place. No
   // reading is captured while it is hidden, and showing it again restores the
   // reading first, so an offset the browser dropped meanwhile is never saved.
-  const leftTree = useRef(tree);
-  leftTree.current = tree;
+  const left = useRef({ tree, snapshot });
+  left.current = { tree, snapshot };
   const currentPlace = useCallback((): ThreadPlace => {
     const place = controller.currentPlace();
+    const { tree, snapshot } = left.current;
+    // The root shows whichever replies are loaded: only one of them needs
+    // reading back to.
+    const reply = snapshot.replies.find((row) => row.id === place?.id);
     return place
       ? {
           anchor: {
             id: place.id,
             top: place.top,
-            ancestors: leftTree.current.ancestors(place.id),
+            ancestors: tree.ancestors(place.id),
+            ...(reply && { createdAt: reply.createdAt }),
           },
         }
       : {};
@@ -2859,7 +2885,9 @@ function ThreadMessages({
         return;
       }
       if (anchor) {
-        const candidates = [anchor.id, ...anchor.ancestors];
+        // Remembered rows can lack it until the view's first read ends.
+        const firstRead = snapshot.resumed && !snapshot.recovering;
+        const candidates = [anchor.id, ...(firstRead ? [] : anchor.ancestors)];
         let restoredId: string | undefined;
         for (const id of candidates) {
           const result = controller.placeRow(id, anchor.top);
@@ -2873,6 +2901,7 @@ function ThreadMessages({
           }
         }
         if (!restoredId) {
+          if (firstRead) return;
           revealed.current = undefined;
           setLostPlace(restoreVisit);
           if (continuing) setBoundary({ opening: boundary.opening });
@@ -2981,6 +3010,8 @@ function ThreadMessages({
     snapshot.direction,
     snapshot.root,
     readRoot,
+    snapshot.resumed,
+    snapshot.recovering,
     messageId,
     rows,
     profiles,

@@ -118,14 +118,17 @@ export type ThreadRetarget =
   | "transient"
   | "error"
   | "cancelled";
+/** A reply a reader returns to, and its `created_at`. */
+export type ReadingPlace = Readonly<{ id: string; createdAt: number }>;
 export type ThreadView = {
   snapshot(): ThreadSnapshot;
   subscribe(listener: () => void): () => void;
-  /** Start an opted-in branch with an exact selection and its source root. */
-  refresh(selection?: {
-    messageId: string;
-    sourceThreadId?: string | undefined;
-  }): Promise<void>;
+  /** Start an opted-in branch with an exact selection and its source root.
+   * With `place`, keeps paging in this one read until that reply is loaded. */
+  refresh(
+    selection?: { messageId: string; sourceThreadId?: string | undefined },
+    place?: ReadingPlace,
+  ): Promise<void>;
   /** Reads older replies; with `through`, keeps paging in this one read until
    * a reply at or before the time it returns is loaded. */
   loadMore(through?: () => number): Promise<void>;
@@ -1916,12 +1919,19 @@ export function createThreadView({
         };
       },
       retarget,
-      refresh(selection?: Parameters<ThreadView["refresh"]>[0]) {
+      refresh(
+        selection?: Parameters<ThreadView["refresh"]>[0],
+        place?: ReadingPlace,
+      ) {
         if (subthreadId && !branchOpening) {
           branchOpening = selection ?? { messageId };
           messageId = branchOpening.messageId;
         }
-        return run(true);
+        // Past the reply's second, which others can share.
+        const through =
+          place &&
+          (() => (remoteIds.has(place.id) ? Infinity : place.createdAt - 1));
+        return run(true, false, through);
       },
       loadMore: more,
       dispose() {

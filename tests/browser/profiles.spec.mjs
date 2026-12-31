@@ -1353,7 +1353,10 @@ test("profile preview stays inside a Solo conversation beside another pane", asy
   await page.goto("/tests/fixtures/profiles.html?solo");
   await page.getByRole("button", { name: "One", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Share access to One", exact: true }),
+    page.getByRole("button", {
+      name: "Share access to One, shared with people",
+      exact: true,
+    }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "View Viewer profile", exact: true })

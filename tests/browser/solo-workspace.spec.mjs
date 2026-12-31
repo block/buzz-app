@@ -106,6 +106,12 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await expect(shared).toBeVisible();
     await expectInOrder(title, ...parts, action, shared);
   };
+  // The menu takes the pointer only once its row is hovered, and in large text
+  // it covers the row's center. Enter by the icon, then move to the menu.
+  const hoverMenu = async () => {
+    await row.hover({ position: { x: 24, y: 14 } });
+    await action.hover();
+  };
 
   const setTextScale = async (scale) => {
     await page.evaluate((scale) => {
@@ -124,8 +130,7 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await setTextScale(scale);
     await rest();
     await expect(shared).toBeVisible();
-    await row.hover();
-    await action.hover();
+    await hoverMenu();
     await expectRevealed();
     await rest();
     await row.focus();
@@ -152,8 +157,7 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await rest();
     await expectStatusClear(badge);
     await expectInOrder(badge, shared);
-    await row.hover();
-    await action.hover();
+    await hoverMenu();
     await expect(action).toHaveCSS("opacity", "1");
     await expectStatusClear(badge);
     await expectInOrder(badge, action, shared);

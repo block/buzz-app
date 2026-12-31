@@ -8,7 +8,9 @@ import {
   availableAgentProviderRoute,
   historyRoute,
   historyTarget,
+  marketplaceTabRoute,
   teamRoute,
+  teamsTabRoute,
 } from "./routes";
 
 it("admits provider-shaped routes and preserves the Agents page scope", () => {
@@ -109,4 +111,20 @@ it("admits team routes and their version addresses", () => {
   for (const invalid of [{ team: "x" }, { team: id, extra: 1 }])
     expect(teamRoute(invalid)).toBeUndefined();
   expect(teamRoute({ agent: "a".repeat(64) })).toBeUndefined();
+});
+
+it("admits Your teams and Marketplace tab routes", () => {
+  expect(teamsTabRoute({ tab: "teams" })).toBe(true);
+  expect(availableAgentProviderRoute({ tab: "teams" })).toBe(true);
+  expect(marketplaceTabRoute({ tab: "marketplace" })).toBe(true);
+  expect(availableAgentProviderRoute({ tab: "marketplace" })).toBe(true);
+  for (const invalid of [
+    { tab: "yours" },
+    { tab: "marketplace", extra: true },
+    { tab: "teams", extra: true },
+    null,
+  ] as const) {
+    expect(marketplaceTabRoute(invalid)).toBe(false);
+    expect(teamsTabRoute(invalid)).toBe(false);
+  }
 });

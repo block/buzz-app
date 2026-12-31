@@ -12,6 +12,7 @@ import {
   historyRoute,
   historyTarget,
   agentMemoryRoute,
+  marketplaceTabRoute,
   teamRoute,
   teamsTabRoute,
 } from "./routes";
@@ -72,6 +73,13 @@ import { TeamShareDialog } from "./TeamShareDialog";
 import type { SharedAgent } from "../../features/agents/shared-agents";
 import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
+import {
+  formatAgentCardModel,
+  matchesAgentQuery,
+  matchesTeamQuery,
+  useAgentDensity,
+  type AgentGridDensity,
+} from "./agent-density";
 import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
 import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
@@ -114,16 +122,24 @@ import type { PageNavigation } from "../../features/navigation/service";
 import { SettingsSectionLink } from "../../features/navigation/SettingsSectionLink";
 import {
   BrainIcon,
+  ChatCircleIcon,
   CheckIcon,
   CircleNotchIcon,
   DotsThreeIcon,
   DownloadIcon,
   GearIcon,
+  MagnifyingGlassIcon,
   PlusIcon,
   RobotIcon,
   WarningCircleIcon,
   XIcon,
 } from "../../shared/design-system/icons";
+import {
+  directMessageWith,
+  messagePerson,
+} from "../../features/direct-messages/message-person";
+import { newMessageTarget } from "../../features/channel-navigation/routes";
+import { agentUnavailable } from "../../features/agents/choices";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -174,6 +190,15 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+
+const DENSITY_ITEMS: readonly {
+  value: AgentGridDensity;
+  label: string;
+}[] = [
+  { value: "cards", label: "1X" },
+  { value: "compact", label: "2X" },
+  { value: "dense", label: "3X" },
+];
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -259,6 +284,98 @@ export function AgentsPage({
     flushSync(() => setSharedSelection(undefined));
     sharedTrigger.current?.focus();
   };
+  const { density, setDensity } = useAgentDensity(connection.scope);
+  const [agentQuery, setAgentQuery] = useState("");
+  const [teamQuery, setTeamQuery] = useState("");
+  const profilesStore =
+    connection.status === "ready" ? connection.session.profiles : undefined;
+  const profiles = useSyncExternalStore(
+    useCallback(
+      (notify) => (profilesStore ? profilesStore.subscribe(notify) : () => {}),
+      [profilesStore],
+    ),
+    () => profilesStore?.snapshot(),
+  );
+  const interruptedKeys = useMemo(
+    () => new Set(snapshot.interrupted.map((agent) => agent.pubkey)),
+    [snapshot.interrupted],
+  );
+  const dmAttempt = useRef<AbortController | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Changing session or navigation retires any in-flight DM open attempt.
+  useEffect(
+    () => () => {
+      dmAttempt.current?.abort();
+      dmAttempt.current = null;
+    },
+    [connection.session, connection.generation, navigation?.signal],
+  );
+  const canMessage =
+    connection.status === "ready" &&
+    !!connection.session.directMessages?.available &&
+    !!navigator &&
+    !!connection.viewer &&
+    !!connection.origin;
+  const openAgentDm = useCallback(
+    async (pubkey: string) => {
+      const { viewer, origin, session } = connection;
+      if (
+        !canMessage ||
+        !viewer ||
+        !origin ||
+        !navigator ||
+        viewer === pubkey ||
+        navigation?.signal.aborted
+      )
+        return;
+      dmAttempt.current?.abort();
+      const controller = new AbortController();
+      dmAttempt.current = controller;
+      const abort = () => controller.abort();
+      navigation?.signal.addEventListener("abort", abort, { once: true });
+      try {
+        const existing = directMessageWith(
+          session.channels.list().channels,
+          pubkey,
+        );
+        const choices = session.agentChoices.snapshot();
+        if (
+          !existing &&
+          (!choices.identities.some((agent) => agent.pubkey === pubkey) ||
+            agentUnavailable(session, pubkey))
+        )
+          return;
+        const destination = await messagePerson(
+          session,
+          pubkey,
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          relay.snapshot().session !== session ||
+          navigator.snapshot().entry.target.kind === "settings"
+        )
+          return;
+        const navScope = { viewer, communityOrigin: origin };
+        await navigator.open(
+          "channelId" in destination
+            ? {
+                version: 1,
+                kind: "conversation",
+                channelId: destination.channelId,
+                scope: navScope,
+              }
+            : newMessageTarget(navScope, destination.draftTo),
+        );
+      } catch {
+        // Keep the grid responsive; full retry UI remains in AgentDetails.
+      } finally {
+        navigation?.signal.removeEventListener("abort", abort);
+        if (dmAttempt.current === controller) dmAttempt.current = null;
+      }
+    },
+    [canMessage, connection, navigation?.signal, navigator, relay],
+  );
+
   const [selectedKey, setSelectedKey] = useState<string>();
   const [creating, setCreating] = useState(false);
   // Which import the dialog shows follows the menu it was opened from.
@@ -467,6 +584,11 @@ export function AgentsPage({
     routed &&
     navigation.target.kind === "page" &&
     teamsTabRoute(navigation.target.route?.params);
+  // Opened on Marketplace, such as from a plugin or deep link.
+  const routedMarketplace =
+    routed &&
+    navigation.target.kind === "page" &&
+    marketplaceTabRoute(navigation.target.route?.params);
   // An editor with unsaved edits or a Save running, which Back leaves open
   // as it leaves an agent's panel.
   const teamBusy = useRef(false);
@@ -574,6 +696,13 @@ export function AgentsPage({
       setTab("teams");
     });
   }, [routedTeams, routedEntry]);
+  useEffect(() => {
+    if (!routedMarketplace || !routedEntry) return;
+    leave.current.browse(undefined, () => {
+      setEditingTeam(undefined);
+      setTab("marketplace");
+    });
+  }, [routedMarketplace, routedEntry]);
   const returnTo = (next: Tab) => () => {
     setFlow(undefined);
     changeTab(next);
@@ -740,16 +869,43 @@ export function AgentsPage({
           description={snapshot.error ?? "Try again."}
         />
       );
+    const filteredAgents = agentQuery.trim()
+      ? snapshot.agents.filter((agent) => {
+          const type = typeOf(agent);
+          return matchesAgentQuery(agent, agentQuery, {
+            type,
+            summary: summaryOf(agent, type),
+            profile: profiles?.get(agent.pubkey),
+          });
+        })
+      : snapshot.agents;
+    if (agentQuery.trim() && filteredAgents.length === 0) {
+      return (
+        <EmptyState
+          icon={<MagnifyingGlassIcon size={24} />}
+          title="No matching agents"
+          description={`Nothing matches “${agentQuery.trim()}”.`}
+          action={
+            <Button size="sm" onClick={() => setAgentQuery("")}>
+              Clear search
+            </Button>
+          }
+        />
+      );
+    }
     const inventory = {
       service: agents,
-      agents: snapshot.agents,
+      agents: filteredAgents,
+      density,
+      interruptedKeys,
       selected: selected?.pubkey,
       typeOf,
       onSelect: browse,
       onBuild: build,
+      onMessage: canMessage ? openAgentDm : undefined,
       onRemoved: removed,
       busy: unsaved.saving,
-      newAgent: !toolbarAction && starts,
+      newAgent: !toolbarAction && !agentQuery.trim() && starts,
       onViewListing: (agent: SharedAgent) => viewListing({ agent }),
     };
     return connection.status === "ready" ? (
@@ -905,44 +1061,118 @@ export function AgentsPage({
       />
     )
   ) : undefined;
+  const showYoursSearch = tab === "yours" && snapshot.agents.length > 0;
+  const showTeamsSearch = tab === "teams" && !editing && teams.length > 0;
+  const showMarketplaceSearch =
+    tab === "marketplace" && connection.status === "ready";
+  const hasToolbarSearch =
+    showYoursSearch || showTeamsSearch || showMarketplaceSearch;
+  const filteredTeams = useMemo(() => {
+    if (!teamQuery.trim()) return teams;
+    const byKey = new Map(
+      snapshot.agents.map((agent) => [agent.pubkey, agent]),
+    );
+    return teams.filter((team) => matchesTeamQuery(team, teamQuery, byKey));
+  }, [snapshot.agents, teamQuery, teams]);
   const body = (
     <div className={styles.inventory}>
       <div className={styles.content}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Tabs
-            variant="panel"
-            label="Agent tabs"
-            value={tab}
-            onValueChange={changeTab}
-            items={TABS}
-          />
-          {tab !== "marketplace" &&
-            toolbarAction &&
-            !(tab === "teams" && editing) &&
-            (tab === "teams" ? newTeamMenu : newAgentMenu)}
-          {tab === "marketplace" && connection.status === "ready" && (
-            <div className={styles.marketplaceSearch}>
-              <SearchField
-                variant="capsule"
-                label="Search Marketplace"
-                placeholder="Name, creator, or what it does"
-                value={marketplaceQuery}
-                onValueChange={setMarketplaceQuery}
-                trailing={
-                  marketplaceQuery.trim() ? (
-                    <span className="grid w-7 place-items-center">
-                      {catalog.loading && (
-                        <CircleNotchIcon
-                          size={16}
-                          className="motion-safe:animate-spin"
-                        />
-                      )}
-                    </span>
-                  ) : undefined
-                }
+        <div className={styles.toolbarWrap}>
+          <div
+            className={styles.toolbar}
+            data-no-search={!hasToolbarSearch ? "" : undefined}
+          >
+            <div className={styles.toolbarTabs}>
+              <Tabs
+                variant="panel"
+                label="Agent tabs"
+                value={tab}
+                onValueChange={changeTab}
+                items={TABS}
               />
             </div>
-          )}
+            {showYoursSearch && (
+              <div className={styles.toolbarSearch}>
+                <SearchField
+                  variant="capsule"
+                  label="Search agents"
+                  placeholder="Search agents…"
+                  value={agentQuery}
+                  onValueChange={setAgentQuery}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && agentQuery) {
+                      event.stopPropagation();
+                      setAgentQuery("");
+                    }
+                  }}
+                />
+              </div>
+            )}
+            {showTeamsSearch && (
+              <div className={styles.toolbarSearch}>
+                <SearchField
+                  variant="capsule"
+                  label="Search teams"
+                  placeholder="Search teams…"
+                  value={teamQuery}
+                  onValueChange={setTeamQuery}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && teamQuery) {
+                      event.stopPropagation();
+                      setTeamQuery("");
+                    }
+                  }}
+                />
+              </div>
+            )}
+            {showMarketplaceSearch && (
+              <div className={styles.toolbarSearch}>
+                <SearchField
+                  variant="capsule"
+                  label="Search Marketplace"
+                  placeholder="Name, creator, or what it does"
+                  value={marketplaceQuery}
+                  onValueChange={setMarketplaceQuery}
+                  trailing={
+                    marketplaceQuery.trim() ? (
+                      <span className="grid w-7 place-items-center">
+                        {catalog.loading && (
+                          <CircleNotchIcon
+                            size={16}
+                            className="motion-safe:animate-spin"
+                          />
+                        )}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              </div>
+            )}
+            {tab !== "marketplace" &&
+              toolbarAction &&
+              !(tab === "teams" && editing) && (
+                <div className={styles.toolbarActions}>
+                  {tab === "yours" && snapshot.agents.length > 0 && (
+                    <Tabs
+                      variant="segmented"
+                      size="sm"
+                      label="Agent grid density"
+                      value={density}
+                      onValueChange={(value) => {
+                        if (
+                          value === "cards" ||
+                          value === "compact" ||
+                          value === "dense"
+                        )
+                          setDensity(value);
+                      }}
+                      items={DENSITY_ITEMS}
+                    />
+                  )}
+                  {tab === "teams" ? newTeamMenu : newAgentMenu}
+                </div>
+              )}
+          </div>
         </div>
         <section
           id={`agents-${tab}`}
@@ -961,6 +1191,17 @@ export function AgentsPage({
                 setSharedSelection(selection);
               }}
             />
+          ) : teamQuery.trim() && !editing && filteredTeams.length === 0 ? (
+            <EmptyState
+              icon={<MagnifyingGlassIcon size={24} />}
+              title="No matching teams"
+              description={`Nothing matches “${teamQuery.trim()}”.`}
+              action={
+                <Button size="sm" onClick={() => setTeamQuery("")}>
+                  Clear search
+                </Button>
+              }
+            />
           ) : (
             <Teams
               agents={agents}
@@ -970,7 +1211,7 @@ export function AgentsPage({
               saved={snapshot.agents.filter(
                 (agent) => agent.place !== "elsewhere" && !agent.unfinished,
               )}
-              teams={teams}
+              teams={editing ? teams : filteredTeams}
               editing={editing}
               removing={removing}
               onEdit={editTeam}
@@ -1230,12 +1471,15 @@ type InventoryProps = {
   scope?: string | undefined;
   service: Agents;
   agents: readonly Agent[];
+  density?: AgentGridDensity | undefined;
+  interruptedKeys?: ReadonlySet<string> | undefined;
   selected: string | undefined;
   typeOf(agent: Agent): RegisteredAgentType | undefined;
   /** False while the current agent stays selected; then runs once another
    * is, which may wait on a discard prompt. */
   onSelect(pubkey?: string, then?: () => void): boolean;
   onBuild(pubkey: string): void;
+  onMessage?: ((pubkey: string) => void) | undefined;
   onRemoved(pubkey: string): void;
   /** A save is pending, so choosing another agent waits for it. */
   busy?: boolean | undefined;
@@ -1377,6 +1621,7 @@ function focusCard(root: ParentNode | null, pubkey: string | undefined) {
  * New agent tile leads the grid but is its own stop. */
 function Inventory({ scope, agents, typeOf, ...props }: InventoryProps) {
   const { ordered, save, error } = useAgentOrder(scope, agents);
+  const density = props.density ?? "cards";
   return (
     <>
       <AgentInventoryDrag
@@ -1385,10 +1630,20 @@ function Inventory({ scope, agents, typeOf, ...props }: InventoryProps) {
         onMove={save}
         overlay={(agent) => (
           <AgentCard
+            density={density}
             agent={agent}
             community={agent.relay || undefined}
-            icon={<TypeIcon type={typeOf(agent)} />}
-            detail={summaryOf(agent, typeOf(agent))}
+            icon={
+              <TypeIcon
+                type={typeOf(agent)}
+                size={density === "dense" ? 13 : 16}
+              />
+            }
+            detail={
+              density === "cards"
+                ? summaryOf(agent, typeOf(agent))
+                : formatAgentCardModel(summaryOf(agent, typeOf(agent)))
+            }
           />
         )}
       >
@@ -1415,10 +1670,13 @@ function InventoryGrid({
   scope,
   service,
   agents,
+  density = "cards",
+  interruptedKeys,
   selected,
   typeOf,
   onSelect,
   onBuild,
+  onMessage,
   onRemoved,
   busy,
   newAgent,
@@ -1479,7 +1737,12 @@ function InventoryGrid({
     onSelect(target, () => focusCard(grid.current, target));
   };
   return (
-    <div ref={grid} className={cardStyles.grid} data-agent-grid="">
+    <div
+      ref={grid}
+      className={cardStyles.grid}
+      data-agent-grid=""
+      data-density={density}
+    >
       {newAgent}
       {agents.length > 0 && (
         // biome-ignore lint/a11y/useSemanticElements: This is a wrapping layout grid of interactive cards, not tabular data.
@@ -1501,6 +1764,8 @@ function InventoryGrid({
                 enabled={!!scope}
               >
                 <InventoryCard
+                  density={density}
+                  interrupted={interruptedKeys?.has(agent.pubkey)}
                   isBestie={isBestie}
                   celebrateBestie={
                     isBestie && celebratingBestie === agent.pubkey
@@ -1524,6 +1789,9 @@ function InventoryGrid({
                   type={type}
                   onViewListing={onViewListing}
                   onBuild={() => onBuild(agent.pubkey)}
+                  onMessage={
+                    onMessage ? () => onMessage(agent.pubkey) : undefined
+                  }
                   onRemoved={() => onRemoved(agent.pubkey)}
                   role="gridcell"
                   data-agent={agent.pubkey}
@@ -1575,7 +1843,10 @@ function InventoryCard({
   service,
   session,
   type,
+  density = "cards",
+  interrupted,
   onBuild,
+  onMessage,
   onRemoved,
   bestie,
   onViewListing,
@@ -1585,7 +1856,10 @@ function InventoryCard({
   service: Agents;
   session: RelaySession | undefined;
   type: RegisteredAgentType | undefined;
+  density?: AgentGridDensity | undefined;
+  interrupted?: boolean | undefined;
   onBuild(): void;
+  onMessage?: (() => void) | undefined;
   onRemoved(): void;
   onViewListing?: ((agent: SharedAgent) => void) | undefined;
   /** Whether it is the community's Bestie or can be made it. */
@@ -1632,9 +1906,38 @@ function InventoryCard({
       setSaving(false);
     }
   };
+  const isDense = density === "dense";
+  const isCompact = density === "compact";
+  const statusDot: "attention" | "error" | "elsewhere" | undefined =
+    agent.strandedError || agent.deleting
+      ? "error"
+      : agent.unfinished || interrupted
+        ? "attention"
+        : agent.place === "elsewhere"
+          ? "elsewhere"
+          : undefined;
+  const nativeDisplayDetail = automatic
+    ? `${formatAgentCardModel(modelLabel)} (Automatic)`
+    : formatAgentCardModel(summary);
+  const tileTitle =
+    isDense || isCompact
+      ? [
+          agent.name,
+          bestie?.selected ? "Bestie" : undefined,
+          nativeDisplayDetail,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : undefined;
   // The "..." button and right-click share one set of actions.
   const actions = (remove?: () => void, leave?: () => void) => (
     <>
+      {onMessage && (
+        <>
+          <MenuItem onClick={onMessage}>Message</MenuItem>
+          <MenuSeparator />
+        </>
+      )}
       {bestie && !bestie.selected && (
         <>
           <MenuItem disabled={!bestie.available} onClick={bestie.onMake}>
@@ -1680,21 +1983,78 @@ function InventoryCard({
       card={
         <AgentCard
           {...props}
+          density={density}
+          title={tileTitle}
+          statusDot={isDense || isCompact ? statusDot : undefined}
           icon={
             automatic ? (
               <span className="inline-flex text-primary">
                 <AISettingsIcon automatic harnessIcon={type?.icon} compact />
               </span>
-            ) : Model ? undefined : (
-              props.icon
+            ) : Model && !isCompact && !isDense ? undefined : (
+              <TypeIcon type={type} size={isDense ? 13 : isCompact ? 14 : 16} />
             )
           }
           detail={
             automatic ? (
-              <span className="text-primary">{modelLabel} (Automatic)</span>
-            ) : Model ? undefined : (
+              <span className="text-primary">
+                {isDense || isCompact
+                  ? `${formatAgentCardModel(modelLabel)} (Automatic)`
+                  : `${modelLabel} (Automatic)`}
+              </span>
+            ) : Model && !isCompact && !isDense ? undefined : isDense ||
+              isCompact ? (
+              formatAgentCardModel(summary)
+            ) : (
               props.detail
             )
+          }
+          quickActions={
+            isDense || isCompact ? (
+              <>
+                {onMessage && (
+                  <IconButton
+                    aria-label={`Message ${agent.name}`}
+                    title={`Message ${agent.name}`}
+                    variant="glass-ghost"
+                    size="xs"
+                    icon={<ChatCircleIcon size={13} />}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onMessage();
+                    }}
+                  />
+                )}
+                {editable && (
+                  <IconButton
+                    aria-label={`Settings for ${agent.name}`}
+                    title={`Open ${agent.name} settings`}
+                    variant="glass-ghost"
+                    size="xs"
+                    icon={<GearIcon size={13} />}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onBuild();
+                    }}
+                  />
+                )}
+                {isCompact && (
+                  <MenuRoot>
+                    <MenuTrigger
+                      render={
+                        <IconButton
+                          aria-label={`Actions for ${agent.name}`}
+                          variant="glass-ghost"
+                          size="xs"
+                          icon={<DotsThreeIcon size={13} />}
+                        />
+                      }
+                    />
+                    <MenuPopup align="end">{actions(remove, leave)}</MenuPopup>
+                  </MenuRoot>
+                )}
+              </>
+            ) : undefined
           }
           menu={
             <MenuRoot>
@@ -1712,7 +2072,7 @@ function InventoryCard({
             </MenuRoot>
           }
         >
-          {((Model && !automatic) || error) && (
+          {!isDense && !isCompact && ((Model && !automatic) || error) && (
             <div
               data-card-control=""
               className="flex min-w-0 max-w-full flex-col items-center gap-2"
@@ -2872,7 +3232,7 @@ function Teams({
   );
   return (
     <div className="grid gap-4">
-      <div className={cardStyles.grid}>
+      <div className={cardStyles.grid} data-density="cards">
         {newTeam}
         {cards.length > 0 && (
           <ul className="contents" aria-label="Teams">

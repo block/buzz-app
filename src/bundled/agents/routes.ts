@@ -84,6 +84,16 @@ export function teamsTabRoute(value: JsonValue | undefined) {
   );
 }
 
+/** The Marketplace tab, as `{ tab: "marketplace" }`. */
+export function marketplaceTabRoute(value: JsonValue | undefined) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === 1 &&
+    (value as Readonly<Record<string, JsonValue>>).tab === "marketplace"
+  );
+}
+
 /** A published agent card to start an agent from, as `{ card: id }`. */
 export function agentCardRoute(value: JsonValue | undefined) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -104,7 +114,9 @@ export const availableAgentProviderRoute = (value: JsonValue) =>
       teamRoute(value) ??
       agentMemoryRoute(value) ??
       agentCardRoute(value),
-  ) || teamsTabRoute(value);
+  ) ||
+  teamsTabRoute(value) ||
+  marketplaceTabRoute(value);
 
 /** The Agents page with `pubkey` open. */
 export const agentTarget = (pubkey: string) =>

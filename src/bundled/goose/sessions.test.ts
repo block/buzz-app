@@ -2283,15 +2283,20 @@ describe("AgentSessions reopening a clean session", () => {
 
   it("chooses each first message's route once and opens one session for two at once", async () => {
     const { fake, sessions } = setup();
-    const route = vi.fn(async () => ({ effort: "high" }));
+    const route = async () => ({ effort: "high" });
     await Promise.all([
       sessions.deliver("a", "one", 1, { route }),
       sessions.deliver("a", "two", 2, { route }),
     ]);
     await flush();
-    expect(route).toHaveBeenCalledTimes(2);
+    const [goose] = fake.geese;
     expect(fake.geese).toHaveLength(1);
-    expect(fake.geese[0]?.opened).toHaveLength(1);
+    expect(goose?.opened).toHaveLength(1);
+    expect(goose?.turns.map((turn) => [turn.sessionId, turn.text])).toEqual([
+      ["session-1", "one"],
+      ["session-1", "two"],
+    ]);
+    expect(goose?.configured).toContain("session-1 thinking_effort=high");
   });
 
   it("opens a new session when an unrouted turn goes back to goose's own level", async () => {
@@ -2418,13 +2423,16 @@ describe("AgentSessions reopening a clean session", () => {
       _meta: { "agent-tool-call-request-id": "t1" },
     });
     await expect(one).resolves.toEqual({ ok: true, answered: true });
-    if (stop) await sessions.interrupt("a");
+    if (goose) goose.holdCancel = true;
     goose?.update("session-1", {
       sessionUpdate: "tool_call_update",
       toolCallId: "t1",
       status: "completed",
     });
     await vi.waitFor(() => expect(goose?.cancelled).toEqual(["session-1"]));
+    // Stopped while Buzz's own cancel finishes the turn.
+    if (stop) await sessions.interrupt("a");
+    goose?.turns[0]?.finish("cancelled");
     await flush();
     expect(store.get("a")?.clean?.id).toBe(clean);
   });

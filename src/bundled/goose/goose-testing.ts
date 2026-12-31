@@ -73,6 +73,8 @@ export type FakeGoose = {
   hold: boolean;
   /** When set, a turn takes a steer and ends before goose answers the steer. */
   endOnSteer: boolean;
+  /** `session/cancel` leaves the turn running until the test finishes it. */
+  holdCancel?: boolean;
   /** Requests it never answers, as a goose that hangs. */
   silent: Set<string>;
   /** When set, a stopped voice interaction answers at once but keeps the
@@ -515,7 +517,7 @@ export function fakeSpawn(
           return reply(id, { configOptions: configOptions(sessionId) });
         case "session/cancel":
           fake.cancelled.push(sessionId);
-          running.get(sessionId)?.finish("cancelled");
+          if (!fake.holdCancel) running.get(sessionId)?.finish("cancelled");
           return;
         case "_goose/unstable/providers/list":
           // Saving a provider's fields sets it up, as goose lists it after.

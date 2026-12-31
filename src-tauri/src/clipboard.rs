@@ -70,8 +70,12 @@ pub(crate) async fn write_image<R: tauri::Runtime>(
     .await
 }
 
-/// The main composer's trusted Paste event can report Files without exposing
-/// an image to WKWebView. Read only native image representations in that case.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MAX_PASTED_IMAGE_BYTES: usize = 50 * 1024 * 1024;
+
+/// The main composer's trusted Paste event can arrive without its image: WKWebView
+/// reports Files with no file, and WebKitGTK reports nothing at all. Read only
+/// native image representations in that case.
 #[tauri::command]
 pub(crate) async fn clipboard_read_pasted_image<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -132,7 +136,59 @@ pub(crate) fn observe_paste_actions() {
     std::mem::forget(token);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+async fn read_pasted_image<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<Vec<u8>, String> {
+    // A clipboard owner that never answers must not keep the composer waiting.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let read = async {
+        for target in ["image/png", "image/jpeg"] {
+            let image = read_clipboard_target(window, target).await?;
+            if !image.is_empty() {
+                return Ok(image);
+            }
+        }
+        Ok(Vec::new())
+    };
+    tokio::time::timeout(LIMIT, read)
+        .await
+        .map_err(|_| "Could not read the clipboard".to_owned())?
+}
+
+/// The clipboard's own bytes for `target`, or none when it doesn't offer it.
+/// GTK answers through its main loop, so this works when Buzz owns the clipboard.
+#[cfg(target_os = "linux")]
+async fn read_clipboard_target<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    target: &'static str,
+) -> Result<Vec<u8>, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let focused_window = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if !focused_window.is_focused().unwrap_or(false) {
+                let _ = send.send(Ok(Vec::new()));
+                return;
+            }
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_contents(
+                &gtk::gdk::Atom::intern(target),
+                move |_, contents| {
+                    let too_large = usize::try_from(contents.length())
+                        .is_ok_and(|length| length > MAX_PASTED_IMAGE_BYTES);
+                    let _ = send.send(if too_large {
+                        Err("The clipboard image is too large to paste".to_owned())
+                    } else {
+                        Ok(contents.data())
+                    });
+                },
+            );
+        })
+        .map_err(|_| "Could not read the clipboard")?;
+    receive.await.map_err(|_| "Could not read the clipboard")?
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn read_pasted_image<R: tauri::Runtime>(
     _window: &tauri::WebviewWindow<R>,
 ) -> Result<Vec<u8>, String> {
@@ -146,7 +202,6 @@ async fn read_pasted_image<R: tauri::Runtime>(
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::NSString;
 
-    const MAX_ENCODED_BYTES: usize = 50 * 1024 * 1024;
     let (send, receive) = tokio::sync::oneshot::channel();
     let focused_window = window.clone();
     window
@@ -176,7 +231,7 @@ async fn read_pasted_image<R: tauri::Runtime>(
                     return Ok(None);
                 }
                 match image {
-                    Some(image) if image.len() > MAX_ENCODED_BYTES => {
+                    Some(image) if image.len() > MAX_PASTED_IMAGE_BYTES => {
                         Err("The clipboard image is too large to paste")
                     }
                     Some(image) => Ok(Some(image.to_vec())),
@@ -192,7 +247,7 @@ async fn read_pasted_image<R: tauri::Runtime>(
     else {
         return Ok(Vec::new());
     };
-    tauri::async_runtime::spawn_blocking(move || encode_pasted_image(image, MAX_ENCODED_BYTES))
+    tauri::async_runtime::spawn_blocking(move || encode_pasted_image(image, MAX_PASTED_IMAGE_BYTES))
         .await
         .map_err(|_| "Could not decode the clipboard image".to_owned())?
 }

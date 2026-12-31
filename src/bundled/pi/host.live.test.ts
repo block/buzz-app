@@ -33,7 +33,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import lockfile from "proper-lockfile";
 import { AuthFile, Compaction, serve } from "./host.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineExtension, defineTool, GenerationTask, Harness, hook } from "@earendil-works/pi-durable";
+import { defineExtension, defineTask, defineTool, GenerationTask, Harness, hook } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 const originalOpen = Harness.open;
 let openedHarness;
@@ -805,11 +805,40 @@ const AFTER_RUN_DRIVER =
   HOST_FIXTURE +
   `
 const delivered = [];
-for (const queued of [false, true]) {
+for (const key of ["new", "queued", "background"]) {
+  const queued = key === "queued";
+  const background = key === "background";
   const entered = held(), blocked = held();
+  const backgroundStarted = held(), abortStarted = held(), finishAbort = held();
   let pause = true;
+  const Background = defineTask({
+    name: "fixture.background",
+    version: 1,
+    initial: () => ({ phase: "run" }),
+    phases: { async run(_task, _runtime, context) {
+      backgroundStarted.release();
+      await abortable(held().gate, context.abortSignal);
+    } },
+    async abort(_task, runtime, context) {
+      abortStarted.release();
+      await abortable(finishAbort.gate, context.abortSignal);
+      await runtime.commit(async () => ({ status: "cancelled" }), context);
+    },
+  });
   const extension = defineExtension({
     name: "after-run",
+    tasks: [Background],
+    tools: [defineTool({
+      name: "start_background",
+      description: "Start background work",
+      parameters: { type: "object", properties: {} },
+      async execute(_args, api, context) {
+        await api.createTask(Background, null, {
+          ownership: { kind: "conversation" }, background: true,
+        }, context);
+        return { output: [{ type: "text", text: "Started" }] };
+      },
+    })],
     hooks: [hook(GenerationTask, {
       async afterRun(_run, _api, context) {
         if (!pause) return;
@@ -818,15 +847,18 @@ for (const queued of [false, true]) {
       },
     })],
   });
-  const key = queued ? "queued" : "new";
   const next = { ...turn("2".repeat(64), "Second message"), key };
   let pi = start(undefined, [extension]);
   await pi.rpc("open", { agent, tools, appRun: "before-" + key });
-  faux.setResponses([fauxAssistantMessage("First answer")]);
+  faux.setResponses([
+    ...(background ? [fauxAssistantMessage(fauxToolCall("start_background", {}), { stopReason: "toolUse" })] : []),
+    fauxAssistantMessage("First answer"),
+  ]);
   const first = await pi.rpc("deliver", { ...turn("1".repeat(64), "First message"), key });
   await entered.gate;
   const answered = await pi.rpc("wait", { agent, submission: first.submission });
   const pending = queued ? await pi.rpc("deliver", next) : undefined;
+  if (background) await backgroundStarted.gate;
   await pi.stop();
   pause = false;
 
@@ -836,6 +868,11 @@ for (const queued of [false, true]) {
   const followUp = await pi.rpc("deliver", queued ? { ...next, resume: "resume" } : next);
   const result = await pi.rpc("wait", { agent, submission: followUp.submission });
   const discarded = pending && await pi.rpc("wait", { agent, submission: pending.submission });
+  if (background) {
+    await abortStarted.gate;
+    await pi.rpc("session", { agent, key, action: "interrupt" });
+    finishAbort.release();
+  }
   delivered.push({ answered, discarded, result });
   await pi.stop();
 }
@@ -1106,7 +1143,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     });
   }, 25_000);
 
-  it("takes both new and resumed input after an interrupted afterRun hook", async () => {
+  it("drains an interrupted afterRun hook while background aborts can finish independently", async () => {
     const folder = await mkdtemp(join(tmpdir(), "buzz-pi-after-run-"));
     folders.push(folder);
     await symlink(
@@ -1129,6 +1166,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         result,
         discarded: { status: "unanswered", reason: "aborted" },
       },
+      { answered, result },
     ]);
   });
 

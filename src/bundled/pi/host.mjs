@@ -2154,8 +2154,13 @@ export function serve({
       opened.recovery = (await harness.snapshot(Recovery, context)) ?? {};
       for (const submission of live.submissions)
         conversations.add(submission.conversationId);
+      const owners = new Map(
+        live.tasks.map(({ record }) => [record.id, record]),
+      );
+      // Pi can leave a task abandoned on restart blocked until its package returns.
       for (const { record } of live.tasks)
-        if (record.abortRequested) trackAbort(opened, record);
+        if (record.abortRequested && record.abortReason === undefined)
+          trackAbort(opened, record, owners);
       await prune(harness, live);
       const gateway = (await harness.snapshot(GatewayRuns, context)) ?? {};
       for (const [request, record] of Object.entries(gateway.requests ?? {})) {
@@ -3017,7 +3022,7 @@ export function serve({
     for (const { record } of tasks) {
       if (kept && belongs(record)) continue;
       if ((await harness.abortTask(record.id, context)) === "marked")
-        trackAbort(opened, record);
+        trackAbort(opened, record, owners);
     }
     const recovery = { appRun, discarded };
     await harness.commit(async (tx) => {
@@ -3041,7 +3046,11 @@ export function serve({
     opened.recovery = recovery;
   }
 
-  function trackAbort(opened, { id, conversationId }) {
+  function trackAbort(opened, record, owners) {
+    // Pi's idle check excludes background tasks and everything they own.
+    for (let task = record; task; task = owners.get(task.owner))
+      if (task.background) return;
+    const { id, conversationId } = record;
     const tasks = opened.aborting.get(conversationId) ?? new Set();
     tasks.add(id);
     opened.aborting.set(conversationId, tasks);

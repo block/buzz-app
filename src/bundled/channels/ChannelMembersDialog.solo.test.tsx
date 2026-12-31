@@ -1402,9 +1402,12 @@ it("groups agents and people by role while only verified additional humans mark 
 
 it("shows Shared on cold render from verified members and cached human evidence without administration demand", async () => {
   const t = fixture();
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  // A person counts even before they have chosen a name.
+  const guest = keypair();
+  t.addProfile(guest, "");
+  t.members.set(source, [t.viewer.pubkey, guest.pubkey]);
   await t.ready();
-  await t.session.profiles.ensure([t.aria.pubkey], "foreground");
+  await t.session.profiles.ensure([guest.pubkey], "foreground");
   const channel = t.channel();
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",

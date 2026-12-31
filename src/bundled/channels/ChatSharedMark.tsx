@@ -5,6 +5,7 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
 import type { RelaySession } from "../../features/relay/session";
 import { ownSolo } from "../../features/solo/labels";
+import { soloMemberKind } from "../../features/solo/people";
 import { avatarMedia } from "../../shared/avatar-source";
 import { GlobeIcon, UsersIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -29,11 +30,10 @@ const sharedRoster = (channel: ChannelSummary | undefined) =>
 export type ChatSharing = { Icon: typeof GlobeIcon; label: string };
 
 /** Who is in a chat besides the viewer: people, only the viewer's own agents,
- * agents that may answer to someone else, or not known yet. Only a known
- * non-agent profile counts as a person, only a signed owner makes an agent the
- * viewer's, and one member without evidence either way keeps the answer
- * unknown. Selects the answer, so profile traffic re-renders only when it
- * changes. */
+ * agents that may answer to someone else, or not known yet. Only a signed
+ * owner makes an agent the viewer's, and one member without evidence either
+ * way keeps the answer unknown. Selects the answer, so profile traffic
+ * re-renders only when it changes. */
 function useCompany(
   session: RelaySession,
   channelId: string | undefined,
@@ -49,17 +49,15 @@ function useCompany(
     let own = true;
     for (const key of roster) {
       if (key === session.viewer) continue;
-      const profile = profiles.get(key);
-      if (
+      const kind = soloMemberKind(
+        profiles.get(key),
         roles?.[key] === "bot" ||
-        profile?.isAgent ||
-        identities.some((identity) => identity.pubkey === key)
-      ) {
+          identities.some((identity) => identity.pubkey === key),
+      );
+      if (kind === "person") return "people";
+      if (kind === "agent")
         own &&= session.profiles.owner?.(key) === session.viewer;
-        continue;
-      }
-      if (profile && !profile.nameIsFallback) return "people";
-      unknown = true;
+      else unknown = true;
     }
     return unknown ? undefined : own ? "own" : "agents";
   };

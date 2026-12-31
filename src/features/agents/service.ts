@@ -9973,6 +9973,15 @@ export class AgentsService extends Service implements Agents {
     // before the channel is made or written to.
     if (!(await channels.owns(identity.pubkey, controller.signal)))
       throw new NotOwned("Not an agent you own");
+    // Removing the agent from this device never waits for a move, so the
+    // move checks before it makes the channel, before each write
+    // and before the add, and sends no more.
+    const stillHere = () => {
+      const member = this.liveMember(key);
+      if (!member || member.deleting || this.localRemovals.has(member.pubkey))
+        throw new Error("No such agent on this device");
+    };
+    stillHere();
     const found = await this.ensureAttention(
       channels,
       identity.pubkey,
@@ -10024,6 +10033,7 @@ export class AgentsService extends Service implements Agents {
     // it replaces, which was this device's too, stays known as staged.
     const sent = (slug: string, prior: string | undefined, id: string) =>
       this.changeNow(key, async (current) => {
+        stillHere();
         if (!current || current.attentionStorage === "relay")
           return current ?? null;
         return {
@@ -10104,6 +10114,7 @@ export class AgentsService extends Service implements Agents {
       let earlier = false;
       const staged = headIds(back);
       await this.changeNow(key, async (current) => {
+        stillHere();
         if (!current) throw new Error("No such agent on this device");
         if (current.attentionStorage === "relay") return current;
         if (
@@ -10129,6 +10140,7 @@ export class AgentsService extends Service implements Agents {
         channel,
         identity.pubkey,
         controller.signal,
+        stillHere,
       );
       // Not added: edits here count again, and the removals the mark
       // refused are made here. After an earlier add, a failure (a roster that

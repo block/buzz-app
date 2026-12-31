@@ -1788,6 +1788,92 @@ it("lets a move in flight finish before Delete removes its attention, and starts
   expect(f.roster()).toEqual([viewer]);
 });
 
+it("writes nothing more once its agent is removed from this device during the move", async () => {
+  const f = await relayAttentionSetup({
+    device: {
+      ...deviceHere(),
+      "interest/more": {
+        slug: "interest/more",
+        value: { type: "interest", instructions: "More." },
+        modifiedAt: 1,
+      },
+    },
+  });
+  const writer = (
+    f.session as unknown as {
+      configArtifactWriter: { publish: (event: RelayEvent) => Promise<void> };
+    }
+  ).configArtifactWriter;
+  const publish = writer.publish;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let sends = 0;
+  writer.publish = async (event) => {
+    sends++;
+    await held;
+    return publish(event);
+  };
+  const moving = f.service.migrateAttention(bot);
+  const stopped = expect(moving).rejects.toThrow();
+  await vi.waitFor(() => expect(sends).toBe(1));
+  // It never waits on the relay, so not for the write in flight either.
+  await f.service.removeFromDevice(bot);
+  release();
+  await stopped;
+  expect(sends).toBe(1);
+  expect(f.roster()).toEqual([viewer]);
+});
+
+it("adds no agent to its channel once it is removed from this device after the last write", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  afterFirstWrite(f, () => f.service.removeFromDevice(bot));
+  await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+    "No such agent on this device",
+  );
+  expect(f.ownerWrites).toHaveLength(1);
+  expect(f.roster()).toEqual([viewer]);
+});
+
+it("adds no agent to its channel when it is removed from this device while the add reads the roster", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  const admin = f.session.memberAdministration as unknown as {
+    refresh: () => Promise<void>;
+  };
+  let reads = 0;
+  admin.refresh = async () => {
+    if (reads++ === 0) await f.service.removeFromDevice(bot);
+  };
+  await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+    "No such agent on this device",
+  );
+  expect(reads).toBe(1);
+  expect(f.roster()).toEqual([viewer]);
+});
+
+it("makes no channel once its agent is removed from this device", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  const session = f.session as unknown as {
+    snapshotRead: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
+  };
+  const read = session.snapshotRead;
+  let removed = false;
+  session.snapshotRead = async (filters) => {
+    if (!removed && filters[0]?.kinds?.includes(0)) {
+      removed = true;
+      await f.service.removeFromDevice(bot);
+    }
+    return read(filters);
+  };
+  const find = f.session.channels.findLabeled as ReturnType<typeof vi.fn>;
+  find.mockClear();
+  await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+    "No such agent on this device",
+  );
+  expect(removed).toBe(true);
+  expect(find).not.toHaveBeenCalled();
+  expect(f.ownerWrites).toHaveLength(0);
+});
+
 it("knows the records a try that stopped partway wrote as its own, so the next try finishes", async () => {
   const f = await relayAttentionSetup({
     device: {

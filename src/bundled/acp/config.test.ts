@@ -225,9 +225,9 @@ describe("launch", () => {
 });
 
 describe("presets", () => {
-  it("are all unverified and valid", () => {
+  it("are all valid, and only Antigravity is verified", () => {
     for (const p of PRESETS) {
-      expect(p.verified).toBe(false);
+      expect(p.verified).toBe(p.id === "antigravity");
       expect(problems(withPreset(DEFAULT_CONFIG, p.id))).toEqual([]);
     }
   });

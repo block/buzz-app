@@ -96,8 +96,9 @@ test.describe("Share thread replies in the channel", () => {
         mode,
       );
       await expect(choice).not.toBeChecked();
-      await send.focus();
-      await page.keyboard.press("Shift+Tab");
+      // The choice sits between the reply and the toolbar, where Send ends.
+      await reply.focus();
+      await page.keyboard.press("Tab");
       await expect(choice).toBeFocused();
       await page.keyboard.press("Space");
       await expect(choice).toBeChecked();
@@ -112,8 +113,7 @@ test.describe("Share thread replies in the channel", () => {
       const start = posts().length;
       await choice.focus();
       await page.keyboard.press("Space");
-      await page.keyboard.press("Tab");
-      await expect(send).toBeFocused();
+      await send.focus();
       await page.keyboard.press("Enter");
       await expect.poll(() => posts().length).toBe(start + 1);
       const shared = posts()[start];
@@ -1170,6 +1170,54 @@ test("a pressed Copy link holds its toolbar open through a slow write and its ch
   await expect(announced).toHaveCount(0);
 });
 
+test("copy feedback and menu dismissal keep a delayed toolbar open under a stationary pointer", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("buzz-message-toolbar-delay.v1", "700");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => {} },
+    });
+  });
+  await open(page, app);
+  const event = app.append("primary", "alpha", "Stationary toolbar");
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  await expect(row).toBeVisible();
+  await settle(page);
+  await hoverMessage(row);
+  const toolbar = row.locator("[data-message-actions]:popover-open");
+  await expect(toolbar).toHaveCount(1);
+  await pauseClock(page);
+
+  await toolbar.getByRole("button", { name: "Copy link", exact: true }).click();
+  const copied = row.getByRole("status").filter({ hasText: /^Copied$/ });
+  await expect(copied).toHaveCount(1);
+  await page.clock.runFor(1500);
+  await expect(copied).toHaveCount(0);
+  expect(await toolbar.count()).toBe(1);
+  await page.clock.resume();
+
+  await toolbar.evaluate((bar) => {
+    bar.addEventListener("beforetoggle", (event) => {
+      if (event.newState === "closed") bar.dataset.testClosed = "";
+    });
+  });
+  const more = toolbar.getByRole("button", { name: "More message actions" });
+  await more.click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await more.click();
+  await expect(menu).toHaveCount(0);
+  await expect(row.locator("[data-message-actions]")).not.toHaveAttribute(
+    "data-test-closed",
+  );
+  expect(await toolbar.count()).toBe(1);
+});
+
 // Browser-only: clipboard -> rendered Markdown -> cross-conversation navigation
 // must finish with the actual virtual row visible and focused.
 test("copied Buzz links and the desktop alias reveal their destination from a conversation", async ({
@@ -1302,7 +1350,7 @@ test.describe("touch", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 850 } });
   test("opens the message menu without hover", async ({ page, app }) => {
     await page.addInitScript(() =>
-      localStorage.setItem("buzz-message-toolbar-delay.v1", "never"),
+      localStorage.setItem("buzz-message-toolbar-delay.v1", "700"),
     );
     // This checks touch access, not live-append scrolling. Include the message
     // in initial history so open() settles its layout before the single tap.

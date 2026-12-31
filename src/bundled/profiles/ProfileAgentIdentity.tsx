@@ -1,9 +1,16 @@
 import type { PanelProps } from "../../features/panels/service";
 import { profileTarget } from "../../features/profiles/target";
+import {
+  agentOwnerLabel,
+  ownerProfileButtonLabel,
+  useArrivesLate,
+} from "../../features/profiles/owner-label";
 import type { RelaySession } from "../../features/relay/session";
-import { Button } from "../../shared/design-system/ui/Button";
-import styles from "./Profiles.module.css";
-import { useProfileName } from "./useProfileName";
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { avatarMedia } from "../../shared/avatar-source";
+import styles from "./ProfileInfoBento.module.css";
+import { useProfileNames } from "./useProfileName";
 
 export function ProfileAgentIdentity({
   session,
@@ -16,47 +23,46 @@ export function ProfileAgentIdentity({
   viewer: string | undefined;
   context: PanelProps["context"];
 }) {
-  return (
-    <section aria-label="Agent identity" className={styles.agentIdentity}>
-      <h3 className="text-body">Managed by</h3>
-      <OwnerLink
-        session={session}
-        owner={owner}
-        self={owner === viewer}
-        context={context}
-      />
-    </section>
-  );
-}
-
-function OwnerLink({
-  session,
-  owner,
-  self,
-  context,
-}: {
-  session: RelaySession;
-  owner: string;
-  self: boolean;
-  context: PanelProps["context"];
-}) {
-  const shown = useProfileName(session, owner);
-  const name = self ? `${shown} (you)` : shown;
+  const { known, profile } = useProfileNames(session, owner);
+  const ownerName =
+    profile?.verified?.fullName ?? profile?.verified?.displayName ?? known;
+  const self = owner === viewer;
+  const late = useArrivesLate(self || !!ownerName);
+  if (!self && !ownerName) return null;
+  const name = agentOwnerLabel(owner, viewer, ownerName ?? "");
   const target = profileTarget(owner);
+  const row = (
+    <>
+      <span className={styles.ownerAvatar}>
+        <Avatar
+          src={avatarMedia(profile?.picture, session.media)}
+          size="fill"
+          alt=""
+          fallback={ownerName ?? name}
+        />
+      </span>
+      <span className={styles.content}>
+        <span className={`text-body-sm ${styles.value}`}>{name}</span>
+      </span>
+    </>
+  );
   return (
-    <div>
+    <section
+      aria-label="Agent identity"
+      className={late && !self ? "buzz-arrive" : undefined}
+    >
       {target && context?.canOpen(target) ? (
-        <Button
-          size="compact"
-          variant="ghost"
-          aria-label={`Open owner profile: ${name}`}
+        <SurfaceButton
+          type="button"
+          className={`${styles.tile} ${styles.copyTile}`}
+          aria-label={ownerProfileButtonLabel(name, ownerName ?? "", self)}
           onClick={() => (context.push ?? context.open)(target)}
         >
-          {name}
-        </Button>
+          {row}
+        </SurfaceButton>
       ) : (
-        name
+        <div className={styles.tile}>{row}</div>
       )}
-    </div>
+    </section>
   );
 }

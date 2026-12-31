@@ -277,6 +277,60 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
 });
+it("reads larger pages only while the frontier is before the root, and refreshes the same range", async () => {
+  const relay = serving(Array.from({ length: 303 }, (_, n) => reply(n)));
+  let frontier = 0;
+  const h = await setup((f) => {
+    // A read synced from another device while the first older page loads.
+    if (f.until !== undefined) frontier = root.created_at;
+    return relay(f);
+  });
+  await h.view.refresh();
+  let before = h.requests.length;
+  await h.view.loadMore(() => frontier);
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    100, 50, 50, 50, 50,
+  ]);
+  expect(h.view.snapshot().replies).toHaveLength(303);
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    10, 50, 50, 50, 50, 50, 50,
+  ]);
+});
+it("counts a last larger page that fits in one as one, so a newer reply adds no read to a refresh", async () => {
+  const rows = Array.from({ length: 60 }, (_, n) => reply(n));
+  const h = await setup((f) => serving(rows)(f));
+  await h.view.refresh();
+  let before = h.requests.length;
+  await h.view.loadMore(() => 0);
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([100]);
+  rows.push(reply(60));
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([10, 50]);
+  expect(h.view.snapshot().replies).toHaveLength(61);
+});
+it("keeps larger pages within the page limit", async () => {
+  // One reply per window, so the limit is reached without 2,500 replies.
+  const h = await setup((f) => {
+    if (f.ids) return [root];
+    const row = reply(((f.until ?? 1010) - 10) * 3 - 3);
+    return [row, bounds(f, { created_at: row.created_at, id: row.id })];
+  });
+  await h.view.refresh();
+  let before = h.requests.length;
+  await h.view.loadMore(() => 0);
+  const limits = h.requests.slice(before + 1).map(([f]) => f?.limit);
+  expect(limits).toEqual([...Array(24).fill(100), 50]);
+  expect(h.view.snapshot()).toMatchObject({
+    canLoadMore: false,
+    limited: true,
+  });
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1)).toHaveLength(50);
+});
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);
   const replies = Array.from({ length: 210 }, (_, n) =>
@@ -308,7 +362,7 @@ it("stops a frontier load when the frontier moves past the loaded replies", asyn
     ]),
   );
   const relay = serving(replies);
-  let frontier = 0;
+  let frontier = 1;
   const h = await setup((f) => {
     // A read synced from another device while the first older page loads.
     if (f.until !== undefined) frontier = Infinity;
@@ -335,7 +389,7 @@ it("resumes a failed frontier load from the page that failed", async () => {
     return relay(f);
   });
   await h.view.refresh();
-  await h.view.loadMore(() => 0);
+  await h.view.loadMore(() => 1);
   expect(h.view.snapshot().status).toBe("error");
   fail = false;
   const retry = h.requests.length;
@@ -1252,6 +1306,288 @@ it("marks a root missing once a live deletion folds it away, and never for a rep
   expect(h.view.snapshot()).toMatchObject({ root: undefined, missing: true });
 });
 
+it.each(["its root", "its root, before the deletion", "a reply"])(
+  "keeps reading a deleted root's replies in a thread opened at %s",
+  async (opened) => {
+    const gone = message(author, channel, "deleted", 2);
+    const rows = Array.from({ length: 12 }, (_, n) =>
+      message(author, channel, `reply ${n}`, 10 + n, [
+        ["e", gone.id, "", "reply"],
+      ]),
+    );
+    const deletion = signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", gone.id]],
+    });
+    const live = opened === "its root, before the deletion";
+    let deleted = !live;
+    // A deleted root answers no ID lookup, but its window is still served.
+    const h = await setup((f) =>
+      f.ids
+        ? [...rows, ...(deleted ? [] : [gone])].filter((row) =>
+            f.ids?.includes(row.id),
+          )
+        : serving([gone, ...rows, ...(deleted ? [deletion] : [])])(f),
+    );
+    const exact = opened === "a reply";
+    const view = h.session.thread(
+      channel,
+      exact ? (rows[11]?.id ?? "") : gone.id,
+      { exact, deletedRoot: true, latestOwn: () => true },
+    );
+    await view.refresh();
+    if (live) {
+      expect(view.snapshot().root?.id).toBe(gone.id);
+      deleted = true;
+      h.traffic.receive([deletion]);
+    }
+    const kept = { root: undefined, deletedRoot: gone.id, missing: true };
+    expect(view.snapshot()).toMatchObject({ ...kept, status: "ready" });
+    expect(view.snapshot().replies).toHaveLength(10);
+    await view.loadMore();
+    expect(view.snapshot().replies).toHaveLength(12);
+    await view.refresh();
+    expect(view.snapshot()).toMatchObject({
+      ...kept,
+      status: "ready",
+      canLoadMore: false,
+    });
+    expect(view.snapshot().replies).toHaveLength(12);
+    // No reply box shows here, so nothing looks up the viewer's last reply.
+    if (!live)
+      expect(h.requests.flat().some((filter) => filter.authors)).toBe(false);
+    view.dispose();
+  },
+);
+
+it.each([
+  [1, "a known"],
+  [0, "a known"],
+  [1, "an unknown"],
+  [0, "an unknown"],
+])(
+  "drops a reply deleted while a deleted root's first window loads, leaving %d: %s reply",
+  async (left, reply) => {
+    const gone = message(author, channel, "deleted", 2);
+    const rows = Array.from({ length: left + 1 }, (_, n) =>
+      message(author, channel, `reply ${n}`, 10 + n, [
+        ["e", gone.id, "", "reply"],
+      ]),
+    );
+    const deletion = (id = "") =>
+      signed(author, {
+        kind: 5,
+        created_at: 500,
+        content: "",
+        tags: [["e", id]],
+      });
+    const h = await setup((filter) => {
+      if (filter.ids) return [];
+      // The window was read before the live deletion, and lands after it.
+      h.traffic.receive([deletion(rows[0]?.id)]);
+      return [...rows, deletion(gone.id), bounds(filter)];
+    });
+    if (reply === "a known") h.traffic.receive(rows);
+    const view = h.session.thread(channel, gone.id, { deletedRoot: true });
+    await view.refresh();
+    expect(view.snapshot().replies.map((row) => row.id)).toEqual(
+      rows.slice(1).map((row) => row.id),
+    );
+    expect(view.snapshot()).toMatchObject({
+      status: left ? "ready" : "error",
+      missing: true,
+    });
+    expect(view.snapshot().deletedRoot).toBe(left ? gone.id : undefined);
+    view.dispose();
+  },
+);
+
+it("drops a reply deleted while a later page of the same load is read", async () => {
+  const gone = message(author, channel, "deleted", 2);
+  const rows = Array.from({ length: 70 }, (_, n) =>
+    message(author, channel, `reply ${n}`, 10 + n, [
+      ["e", gone.id, "", "reply"],
+    ]),
+  );
+  const deletion = (id = "") =>
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", id]],
+    });
+  let pages = 0;
+  const h = await setup((filter) => {
+    if (filter.ids) return [];
+    // The second older page was read before the live deletion.
+    if (filter.until && ++pages === 2)
+      h.traffic.receive([deletion(rows[0]?.id)]);
+    return serving([gone, ...rows, deletion(gone.id)])(filter);
+  });
+  h.traffic.receive(rows);
+  const view = h.session.thread(channel, gone.id, { deletedRoot: true });
+  await view.refresh();
+  const other = h.session.thread(channel, gone.id, { deletedRoot: true });
+  await other.refresh();
+  let shown = false;
+  for (const each of [view, other])
+    each.subscribe(() => {
+      shown ||=
+        pages === 2 &&
+        each.snapshot().replies.some((row) => row.id === rows[0]?.id);
+    });
+  await view.loadMore(() => 0);
+  expect(pages).toBe(2);
+  expect(shown).toBe(false);
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    deletedRoot: gone.id,
+    canLoadMore: false,
+  });
+  expect(view.snapshot().replies.map((row) => row.id)).toEqual(
+    rows.slice(1).map((row) => row.id),
+  );
+  view.dispose();
+  other.dispose();
+});
+
+it.each([
+  "deleted too",
+  "deleted live meanwhile",
+  "not visible here",
+  "in a window the relay refuses",
+])(
+  "keeps a deleted root unavailable when its only reply is %s",
+  async (reason) => {
+    const hidden = reason === "not visible here";
+    const live = reason === "deleted live meanwhile";
+    const row = message(author, channel, "reply", 10, [
+      ["e", root.id, "", "reply"],
+      ...(hidden ? [["h", "00000000-0000-0000-0000-000000000001"]] : []),
+    ]);
+    const deletion = (id: string) =>
+      signed(author, {
+        kind: 5,
+        created_at: 500,
+        content: "",
+        tags: [["e", id]],
+      });
+    let deleted = false;
+    const h = await setup((filter) => {
+      if (filter.ids) return deleted ? [] : [root];
+      if (!deleted) return [row, bounds(filter)];
+      if (reason === "in a window the relay refuses")
+        throw new ReadError("invalid-request", "window refused", 400);
+      // The window was read before the live deletion, and lands after it.
+      if (live) h.traffic.receive([deletion(row.id)]);
+      return [
+        row,
+        deletion(root.id),
+        ...(reason === "deleted too" ? [deletion(row.id)] : []),
+        // Older pages left to read are no evidence of a reply to show.
+        bounds(filter, hidden ? row : null),
+      ];
+    });
+    const view = h.session.thread(channel, root.id, { deletedRoot: true });
+    await view.refresh();
+    deleted = true;
+    await view.refresh();
+    expect(view.snapshot()).toMatchObject({
+      status: "error",
+      deletedRoot: undefined,
+      replies: [],
+      missing: true,
+    });
+    // The rejected window tells no other view that the root was deleted.
+    view.dispose();
+    const reopened = h.session.thread(channel, root.id, { deletedRoot: true });
+    expect(reopened.snapshot().deletedRoot).toBeUndefined();
+    reopened.dispose();
+  },
+);
+
+it("makes a deleted root unavailable when its loaded replies go while its last page loads", async () => {
+  const rows = Array.from({ length: 11 }, (_, n) => reply(n));
+  const deletion = (id: string) =>
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", id]],
+    });
+  let deleted = false;
+  const h = await setup((filter) => {
+    if (!deleted) return serving(rows)(filter);
+    if (filter.ids) return [];
+    h.traffic.receive(rows.map((row) => deletion(row.id)));
+    return [deletion(root.id), bounds(filter)];
+  });
+  const view = h.session.thread(channel, root.id, { deletedRoot: true });
+  await view.refresh();
+  expect(view.snapshot().replies).toHaveLength(10);
+  deleted = true;
+  await view.loadMore();
+  expect(view.snapshot()).toMatchObject({
+    status: "error",
+    deletedRoot: undefined,
+    replies: [],
+    missing: true,
+  });
+});
+
+it("recovers an older page that found the root deleted but could not confirm it", async () => {
+  const rows = Array.from({ length: 15 }, (_, n) => reply(n));
+  const deletion = signed(author, {
+    kind: 5,
+    created_at: 500,
+    content: "",
+    tags: [["e", root.id]],
+  });
+  let phase: "alive" | "busy" | "deleted" = "alive";
+  let time = 0;
+  const thread = createThreadView({
+    channelId: channel,
+    messageId: root.id,
+    relayAuthor: relay.pubkey,
+    reader: {
+      async read([filter]) {
+        assert.exists(filter);
+        if (filter.ids) return phase === "alive" ? [root] : [];
+        if (phase === "busy")
+          throw new ReadError("unavailable", "busy", 503, 2000);
+        return serving(phase === "alive" ? rows : [...rows, deletion])(filter);
+      },
+    },
+    seed: undefined,
+    local: undefined,
+    exact: false,
+    canAccess: () => true,
+    visible: (events) => events,
+    notify: () => {},
+    now: () => time,
+    recover: () => {},
+    deletedRoots: { deletionsOf: () => [], confirmDeletedRoot() {} },
+  });
+  const { view } = thread;
+  await view.refresh();
+  expect(view.snapshot().replies).toHaveLength(10);
+  phase = "busy";
+  await view.loadMore();
+  expect(thread.recovery()).toBe("failed");
+  phase = "deleted";
+  time = 3000;
+  thread.retry(true);
+  // The page asked for before the failure still loads.
+  await vi.waitFor(() => expect(view.snapshot().replies).toHaveLength(15));
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    deletedRoot: root.id,
+  });
+  view.dispose();
+});
+
 it("never marks a root missing for a deletion the fold doesn't apply", async () => {
   const h = await setup((filter) => (filter.ids ? [root] : [bounds(filter)]));
   await h.view.refresh();
@@ -1518,7 +1854,7 @@ it("keeps a read view's rows through repeated transient failures and recovers un
     expect(recovery.snapshot()).toMatchObject({ recovering: true, attempt: 0 });
     // Recovery waits 1 s, then 2 s: no read starts in between, and demand
     // for older pages, here to the oldest reply, waits with it.
-    void view.loadMore(() => 0);
+    void view.loadMore(() => 1);
     expect(view.snapshot().readKind).toBe("older");
     await vi.advanceTimersByTimeAsync(999);
     expect(attempts()).toBe(4);
@@ -1941,6 +2277,36 @@ it.each([
       }),
     );
     expect(view.snapshot().replies).toHaveLength(70);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("recovers a failed larger page with smaller ones", async () => {
+  const rows = Array.from({ length: 170 }, (_, n) => filler(n));
+  const h = await setup((f) => {
+    if (f.limit === 100) throw new TypeError("timed out");
+    return serving(rows)(f);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    void view.loadMore(() => 0);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(view.snapshot()).toMatchObject({ recovering: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() =>
+      expect(view.snapshot()).toMatchObject({
+        status: "ready",
+        canLoadMore: false,
+      }),
+    );
+    expect(view.snapshot().replies).toHaveLength(170);
   } finally {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -2653,4 +3019,405 @@ it("retries a stream-drop cancelled older-page read immediately on explicit load
     vi.restoreAllMocks();
     view.dispose();
   }
+});
+
+/** As the thread panel opens a view. */
+const lookingUp = { reading: true, latestOwn: () => true };
+const mine = (content: string, time: number, parent = root.id) =>
+  message(viewer, channel, content, time, [
+    ...(parent === root.id ? [] : [["e", root.id, "", "root"]]),
+    ["e", parent, "", "reply"],
+  ]);
+const overlay = (kind: number, target: string, content = "") =>
+  signed(viewer, {
+    kind,
+    created_at: 500,
+    content,
+    tags: [
+      ["h", channel],
+      ["e", target],
+    ],
+  });
+/** A thread of 30 replies by someone else, whose newest page holds none of the
+ * viewer's messages, on a relay that also answers ordinary filters. */
+function longThread(
+  held: readonly RelayEvent[],
+  lookup?: (events: readonly RelayEvent[]) => Promise<readonly RelayEvent[]>,
+) {
+  const events = [...Array.from({ length: 30 }, (_, n) => reply(n)), ...held];
+  return setup((f) => {
+    if (f.ids || f.thread_window) return serving(events)(f);
+    const found = events
+      .filter(
+        (event) =>
+          (!f.kinds || f.kinds.includes(event.kind)) &&
+          (!f.authors || f.authors.includes(event.pubkey)) &&
+          event.tags.some(
+            ([name, value]) => name === "e" && f["#e"]?.includes(value ?? ""),
+          ) &&
+          (f.until === undefined ||
+            event.created_at < f.until ||
+            (event.created_at === f.until && event.id > (f.before_id ?? ""))),
+      )
+      .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
+      .slice(0, f.limit);
+    return f.authors && lookup ? lookup(found) : found;
+  });
+}
+const lookups = (requests: readonly ReadFilter[][]) =>
+  requests.filter(([f]) => f?.authors?.includes(viewer.pubkey)).length;
+
+it("finds the viewer's latest message beyond the loaded replies once, with its edits, without showing it", async () => {
+  const older = mine("older", 2);
+  const latest = mine("latest", 3);
+  const nested = mine("nested", 4, reply(0).id);
+  const h = await longThread([
+    older,
+    latest,
+    nested,
+    overlay(40003, latest.id, "edited"),
+  ]);
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({
+      id: latest.id,
+      content: "edited",
+    }),
+  );
+  expect(view.snapshot().replies.map((row) => row.id)).not.toContain(latest.id);
+  await view.refresh();
+  expect(lookups(h.requests)).toBe(1);
+  // One read finds it, and one gets its edits, not every candidate's.
+  expect(
+    h.requests.flatMap(([f]) => (f?.kinds?.includes(40003) ? [f["#e"]] : [])),
+  ).toEqual([[latest.id]]);
+  // Deleted while open: no longer known, and never asked again.
+  h.traffic.receive([overlay(5, latest.id)]);
+  expect(view.snapshot().earlierOwn).toBe("unknown");
+  await view.refresh();
+  expect(lookups(h.requests)).toBe(1);
+});
+
+it("reopens a long thread with the message found before, until it asks again", async () => {
+  const older = mine("older", 2);
+  const latest = mine("latest", 3);
+  const newer = mine("newer", 4);
+  let hold: Promise<void> | undefined;
+  const h = await longThread([older, latest], async (found) => {
+    await hold;
+    return hold ? [newer, ...found] : found;
+  });
+  const open = () => h.session.thread(channel, root.id, lookingUp);
+  const first = open();
+  await first.refresh();
+  await vi.waitFor(() =>
+    expect(first.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+  first.dispose();
+  let release!: () => void;
+  hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const again = open();
+  expect(again.snapshot().earlierOwn).toMatchObject({ id: latest.id });
+  await again.refresh();
+  expect(again.snapshot().earlierOwn).toMatchObject({ id: latest.id });
+  // Sent elsewhere meanwhile: the new answer replaces it.
+  release();
+  await vi.waitFor(() =>
+    expect(again.snapshot().earlierOwn).toMatchObject({ id: newer.id }),
+  );
+  expect(lookups(h.requests)).toBe(2);
+});
+
+it("pages past the viewer's nested replies, even ones sent in the same second", async () => {
+  // On the first page, so the view doesn't page on to find it.
+  const parent = message(author, channel, "parent", 701, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const nested = Array.from({ length: 99 }, (_, n) =>
+    mine(`nested ${n}`, 700, parent.id),
+  );
+  // Sent in one second, so only the offset orders them. The relay lists the
+  // earlier one first, by its lower ID, and it ends the second page.
+  const at = (ms: string, content = `at ${ms}`) =>
+    message(viewer, channel, content, 5, [
+      ["e", root.id, "", "reply"],
+      ["ms", ms],
+    ]);
+  const pair = [at("1"), at("900")];
+  for (let n = 1; (pair[0]?.id ?? "") > (pair[1]?.id ?? ""); n++)
+    pair.splice(0, 2, at("1", `at 1, try ${n}`), at("900", `at 900, try ${n}`));
+  const h = await longThread([parent, ...nested, ...pair]);
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  // The newest page holds only nested replies of theirs, which settle nothing.
+  expect(view.snapshot().replies.every((row) => row.createdAt >= 700)).toBe(
+    true,
+  );
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: pair[1]?.id }),
+  );
+  expect(lookups(h.requests)).toBe(3);
+});
+
+it("looks for an earlier message once the loaded one is deleted", async () => {
+  const older = mine("older", 3);
+  const loaded = mine("loaded", 400);
+  const h = await longThread([older, loaded]);
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(h.requests)).toBe(0);
+  h.traffic.receive([overlay(5, loaded.id)]);
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: older.id }),
+  );
+  expect(lookups(h.requests)).toBe(1);
+});
+
+it("shows the found message once when the pages reach it", async () => {
+  const latest = mine("latest", 3);
+  const h = await longThread([latest]);
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+  while (view.snapshot().canLoadMore) await view.loadMore();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  expect(
+    view.snapshot().replies.filter((row) => row.id === latest.id),
+  ).toHaveLength(1);
+});
+
+it.each([
+  { how: "the next refresh", live: false, cut: "a cancelled read" },
+  { how: "the next refresh", live: false, cut: "an outage" },
+  {
+    how: "a reconnect that needs no refresh",
+    live: true,
+    cut: "a cancelled read",
+  },
+  { how: "a reconnect that needs no refresh", live: true, cut: "an outage" },
+])("asks again on $how after $cut ended the lookup", async ({ live, cut }) => {
+  const latest = mine("latest", 3);
+  let cancelled = false;
+  const h = await longThread([latest], async (found) => {
+    if (cancelled) return found;
+    cancelled = true;
+    throw cut === "an outage"
+      ? // Too long a pause to retry quietly.
+        new ReadError("unavailable", "Relay read failed (503)", 503, 60_000)
+      : new DOMException("Stream dropped", "AbortError");
+  });
+  const connect = () => {
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel, undefined, [channel]);
+  };
+  connect();
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
+  const windows = () => h.requests.filter(([f]) => f?.thread_window).length;
+  const before = windows();
+  if (live) {
+    h.traffic.state({ status: "retrying", routes: [] });
+    connect();
+  } else await view.refresh();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+  expect(windows() - before).toBe(live ? 0 : 1);
+  if (live) {
+    h.traffic.state({ status: "retrying", routes: [] });
+    connect();
+  }
+  await view.refresh();
+  // Answered: another reconnect or refresh asks nothing.
+  expect(lookups(h.requests)).toBe(2);
+});
+
+it("keeps an edit and a deletion that arrive while the found messages' own are read", async () => {
+  const older = mine("older", 2);
+  const latest = mine("latest", 3);
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const held = [
+    older,
+    latest,
+    ...Array.from({ length: 30 }, (_, n) => reply(n)),
+  ];
+  let reading = false;
+  const h = await setup(async (f) => {
+    if (f.ids || f.thread_window) return serving(held)(f);
+    if (f.authors) return [latest, older];
+    // Answered from before the live events, and delivered after them.
+    reading = true;
+    await waiting;
+    return [];
+  });
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() => expect(reading).toBe(true));
+  h.traffic.receive([
+    overlay(5, latest.id),
+    overlay(40003, older.id, "edited while reading"),
+  ]);
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  answer();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({
+      id: older.id,
+      content: "edited while reading",
+    }),
+  );
+});
+
+it("tells a thread the viewer never posted in from a failed lookup", async () => {
+  const none = await longThread([mine("nested", 4, reply(0).id)]);
+  const empty = none.session.thread(channel, root.id, lookingUp);
+  await empty.refresh();
+  await vi.waitFor(() => expect(empty.snapshot().earlierOwn).toBe("none"));
+  const failing = await longThread([mine("latest", 3)], async () => {
+    throw new ReadError("invalid-response", "refused");
+  });
+  const view = failing.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    earlierOwn: "unknown",
+  });
+  expect(lookups(failing.requests)).toBe(1);
+});
+
+it("asks nothing when the viewer's message or the whole thread is loaded, or no reply box needs it", async () => {
+  const h = await longThread([mine("latest", 400)]);
+  const loaded = h.session.thread(channel, root.id, lookingUp);
+  await loaded.refresh();
+  expect(loaded.snapshot().canLoadMore).toBe(true);
+  expect(loaded.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(h.requests)).toBe(0);
+  // A reader without a reply box that starts from it, such as a huddle's or
+  // a preview's, whatever is deleted.
+  const last = mine("last", 400);
+  const older = await longThread([mine("latest", 3), last]);
+  let replyBox = false;
+  const reader = older.session.thread(channel, root.id, {
+    reading: true,
+    latestOwn: () => replyBox,
+  });
+  await reader.refresh();
+  older.traffic.receive([overlay(5, last.id)]);
+  await reader.refresh();
+  expect(reader.snapshot().canLoadMore).toBe(true);
+  expect(reader.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(older.requests)).toBe(0);
+  // The viewer joins: the box appears, and the next change asks for it.
+  replyBox = true;
+  older.traffic.receive([reply(90)]);
+  await vi.waitFor(() =>
+    expect(reader.snapshot().earlierOwn).toMatchObject({ content: "latest" }),
+  );
+  expect(lookups(older.requests)).toBe(1);
+  const short = await setup(serving([reply(0)]));
+  const whole = short.session.thread(channel, root.id, lookingUp);
+  await whole.refresh();
+  expect(whole.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(short.requests)).toBe(0);
+});
+
+it("a message sent before the lookup answers settles it", async () => {
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const h = await longThread([mine("latest", 3)], async (found) => {
+    await waiting;
+    return found;
+  });
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  h.traffic.receive([mine("sent now", 600)]);
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  answer();
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+});
+
+it("looks for the viewer's latest message directly in an opened branch", async () => {
+  const anchor = reply(0);
+  const latest = mine("in branch", 40, anchor.id);
+  const inBranch = Array.from({ length: 12 }, (_, n) =>
+    message(author, channel, `branch ${n}`, 100 + n, [
+      ["e", root.id, "", "root"],
+      ["e", anchor.id, "", "reply"],
+    ]),
+  );
+  const events = [
+    anchor,
+    latest,
+    ...inBranch,
+    mine("deeper", 50, inBranch[0]?.id),
+    mine("in the thread", 60),
+  ];
+  const h = await setup((f) => {
+    if (f.ids)
+      return [root, ...events].filter((event) => f.ids?.includes(event.id));
+    if (f.thread_window) return serving(events)(f);
+    return events.filter(
+      (event) =>
+        !!f.kinds?.includes(event.kind) &&
+        (!f.authors || f.authors.includes(event.pubkey)) &&
+        event.tags.some(
+          ([name, value]) => name === "e" && f["#e"]?.includes(value ?? ""),
+        ),
+    );
+  });
+  const view = h.session.thread(channel, anchor.id, {
+    exact: true,
+    subthread: true,
+    ...lookingUp,
+  });
+  await view.refresh({ messageId: anchor.id });
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+});
+
+it("stops after four pages of replies deleted since the relay answered", async () => {
+  // The relay stops returning a deleted reply; here each page races one.
+  let page = 0;
+  const h = await setup((f) => {
+    if (f.ids || f.thread_window)
+      return serving(Array.from({ length: 30 }, (_, n) => reply(n)))(f);
+    // The rest of the second a page ends in.
+    if (f.since !== undefined) return [];
+    if (f.authors) {
+      const newest = 9_000 - 50 * page++;
+      return Array.from({ length: 50 }, (_, n) =>
+        mine(`deleted ${n}`, newest - n),
+      );
+    }
+    return (f["#e"] ?? []).map((id) => overlay(5, id));
+  });
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"), {
+    timeout: 4_000,
+  });
+  expect(
+    h.requests.filter(([f]) => f?.authors && f.since === undefined),
+  ).toHaveLength(4);
+  // Two reads of deletions a page: the newest reply's, then the others'.
+  expect(h.requests.filter(([f]) => f?.kinds?.includes(40003))).toHaveLength(8);
+  expect(view.snapshot().replies).toHaveLength(10);
 });

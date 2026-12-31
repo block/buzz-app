@@ -298,11 +298,6 @@ test("reveals one control per group in the channel and in a thread reply", async
   });
   const replyRow = row(reply, thread);
   await expect(replyRow.locator(mediaPreview)).toHaveCount(2);
-  await page.evaluate(() => {
-    const key = "buzz-message-toolbar-delay.v1";
-    localStorage.setItem(key, "never");
-    window.dispatchEvent(new StorageEvent("storage", { key }));
-  });
   await hoverMessage(replyRow);
   const hideReply = button(replyRow, "Hide 2 photos and videos");
   await expect.poll(() => opacity(hideReply)).toBe(1);
@@ -699,7 +694,7 @@ async function openGalleryThread(page, app, count) {
   );
   await hoverMessage(row(root));
   await button(row(root), "Reply").click();
-  await expect(history.locator("[data-image-grid]")).toHaveCount(count);
+  await expect(galleries[0].locator("[data-image-grid]")).toBeVisible();
   await expect(history).toHaveAttribute("aria-busy", "false");
   await settle(page, history);
   return { history, galleries };
@@ -707,23 +702,35 @@ async function openGalleryThread(page, app, count) {
 
 async function wheelToGallery(page, history, image) {
   const clip = await box(history);
-  const grid = await box(
-    image.locator("xpath=ancestor::*[@data-image-grid][1]"),
-  );
-  let tile = await box(image);
-  expect(tile.top).toBeGreaterThan(clip.bottom);
-  await page.mouse.move(center(clip).x, clip.top + clip.height * 0.4);
-  const destination = clip.top + clip.height / 2 + (tile.top - grid.top);
-  const webkit = page.context().browser()?.browserType().name() === "webkit";
-  // Use a direct wheel first. If WebKit caps it, approach only while the tile
-  // is still offscreen, then use the first landing as-is.
-  for (let gesture = 0; tile.top >= clip.bottom && gesture < 24; gesture++) {
-    if (gesture === 1) await page.mouse.move(clip.left + 4, center(clip).y);
-    const remaining = Math.round(tile.top - destination);
-    const delta = gesture > 0 && webkit && remaining > 1000 ? 800 : remaining;
-    await wheel(page, delta, history);
-    tile = await box(image);
+  const gridLocator = image.locator("xpath=ancestor::*[@data-image-grid][1]");
+  if ((await image.count()) > 0) {
+    expect((await box(image)).top).toBeGreaterThan(clip.bottom);
   }
+  await page.mouse.move(center(clip).x, clip.top + clip.height * 0.4);
+  const webkit = page.context().browser()?.browserType().name() === "webkit";
+  // Use a direct wheel once the target is mounted. While virtualized offscreen,
+  // wheel forward until it enters overscan, then land on it directly.
+  let tile;
+  for (let gesture = 0; gesture < 32; gesture++) {
+    if (gesture === 1) await page.mouse.move(clip.left + 4, center(clip).y);
+    if ((await image.count()) === 0) {
+      await wheel(page, 700, history);
+      continue;
+    }
+    tile = await box(image);
+    if (tile.top >= clip.top && tile.bottom <= clip.bottom) break;
+    const grid = await box(gridLocator);
+    const destination = clip.top + clip.height / 2 + (tile.top - grid.top);
+    const remaining = Math.round(tile.top - destination);
+    const delta =
+      gesture > 0 && webkit && Math.abs(remaining) > 1000
+        ? Math.sign(remaining) * 800
+        : remaining;
+    await wheel(page, delta, history);
+    tile = (await image.count()) > 0 ? await box(image) : undefined;
+    if (tile && tile.top >= clip.top && tile.bottom <= clip.bottom) break;
+  }
+  expect(tile).toBeDefined();
   expectInside(tile, clip);
   return center(tile);
 }
@@ -1582,6 +1589,8 @@ for (const expanded of [false, true]) {
     await expect(expand).toHaveAttribute("aria-expanded", "false");
     await expect(previews).toHaveCount(4);
 
+    // Folding the caption still moves the list for a few frames.
+    await settle(page, history);
     await scrollFromLatest(page, history, 93);
     const tile = center(await box(previews.first()));
     await page.mouse.move(tile.x, tile.y);

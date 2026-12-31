@@ -69,6 +69,7 @@ import {
   messageToolbarDelayPreference,
   parseMessageToolbarDelay,
 } from "../features/messages/message-toolbar-delay-preference";
+import { animateAvatarsPreference } from "../features/profiles/animate-avatars-preference";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import {
   setOpenLinksInBrowser,
@@ -140,6 +141,8 @@ export function AppearanceSettings({
   const smoothWheelError = smoothWheelPreference.useSaveError();
   const toolbarDelay = messageToolbarDelayPreference.usePreference();
   const toolbarDelayError = messageToolbarDelayPreference.useSaveError();
+  const animateAvatars = animateAvatarsPreference.usePreference();
+  const animateAvatarsError = animateAvatarsPreference.useSaveError();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
@@ -378,6 +381,12 @@ export function AppearanceSettings({
               setClockPreference({ localTimeDetails })
             }
           />
+          <SwitchPreferenceRow
+            label="Animate avatars"
+            description="Agents’ animated pictures play once when they open or you point at them. Off keeps every avatar still, and so does Reduce motion."
+            checked={animateAvatars}
+            onCheckedChange={animateAvatarsPreference.set}
+          />
           {smoothWheelAvailable && (
             <SwitchPreferenceRow
               label="Smooth mouse-wheel scrolling"
@@ -487,7 +496,6 @@ export function AppearanceSettings({
                     { value: "0", label: "Instant" },
                     { value: "350", label: "350 ms" },
                     { value: "700", label: "700 ms" },
-                    { value: "never", label: "Never on hover" },
                   ],
                 },
               ]}
@@ -691,7 +699,7 @@ export function AppearanceSettings({
             />
             <PreferenceRow
               title="Sort messages by"
-              subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Sort messages in the search field changes only that search."
+              subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Other searches start with most relevant. Sort messages in the search field changes only that search."
               trailing={
                 <Select
                   variant="compact"
@@ -794,6 +802,20 @@ export function AppearanceSettings({
               }
             >
               Retry saving spelling correction
+            </Button>
+          </ToastNotice>
+        )}
+        {active && animateAvatarsError && (
+          <ToastNotice
+            title="Avatar preference wasn’t saved"
+            description={animateAvatarsError}
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => animateAvatarsPreference.set(animateAvatars)}
+            >
+              Retry saving avatar animation
             </Button>
           </ToastNotice>
         )}

@@ -141,7 +141,7 @@ function hoverOwner(document: Document) {
     else select(undefined);
   };
   const startDwell = (next: Hover | undefined) => {
-    if (delay === "never" || pending === next) return;
+    if (pending === next) return;
     cancelDwell();
     if (!next) return;
     pending = next;
@@ -152,7 +152,6 @@ function hoverOwner(document: Document) {
   };
   const selectCandidate = (next: Hover | undefined, immediate = false) => {
     select(next);
-    if (delay === "never") return;
     if (!delay || immediate || revealed) {
       cancelDwell();
       setRevealed(true);
@@ -165,10 +164,7 @@ function hoverOwner(document: Document) {
     const next = messageToolbarDelayPreference.read();
     if (next === delay) return;
     delay = next;
-    if (delay === "never") {
-      cancelDwell();
-      setRevealed(false);
-    } else if (!delay && timer === undefined) {
+    if (!delay && timer === undefined) {
       revealPending();
     } else if (pending) {
       const entry = pending;

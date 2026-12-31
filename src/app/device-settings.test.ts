@@ -1,6 +1,22 @@
 // @vitest-environment jsdom
 import { type Context as CordisContext, Context } from "@deepseek-ai/cordis";
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { newAvatarPlay } from "../features/profiles/avatar-play";
+import { stubAnimationPlays } from "../features/profiles/avatar-animation-testing";
+import { useAvatarAnimation } from "../features/profiles/use-avatar-preview";
+import { ToastProvider } from "../shared/design-system/ui/Toast";
+import { AppearanceSettings } from "./AppearanceSettings";
 import { PluginRuntime } from "../plugins/runtime";
 import type { PluginInfo } from "../plugins/types";
 import { createAppearance } from "../shared/theme/service";
@@ -12,6 +28,7 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
 });
 
@@ -36,6 +53,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
       value: "small",
       saved: true,
     },
+    { key: "appearance.animate_avatars", value: true, saved: true },
     { key: "clock.hour_cycle", value: "system", saved: true },
     { key: "clock.seconds", value: false, saved: true },
     { key: "clock.message_timestamps", value: "show", saved: true },
@@ -57,6 +75,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "conversations.disable_live_formatting", value: false, saved: true },
     { key: "conversations.convert_emoticons", value: true, saved: true },
     { key: "conversations.smooth_mouse_wheel", value: true, saved: true },
+    { key: "conversations.message_toolbar_delay", value: 0, saved: true },
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
     { key: "search.message_sort", value: "relevance", saved: true },
@@ -175,6 +194,43 @@ it("moves new threads, saved and announced to open settings screens", () => {
   expect(changed).toHaveBeenCalledOnce();
   expect(localStorage.getItem("buzz-thread-placement.v1")).toBe("main");
   window.removeEventListener("buzz-thread-placement-changed", changed);
+  appearance.dispose();
+});
+
+it("keeps the agent setting and Appearance in sync for message toolbar delay", async () => {
+  const user = userEvent.setup();
+  const appearance = createAppearance(window);
+  const settings = deviceSettings(appearance);
+  const key = "conversations.message_toolbar_delay";
+  const view = render(
+    createElement(
+      ToastProvider,
+      null,
+      createElement(AppearanceSettings, { appearance }),
+    ),
+  );
+  const control = screen.getByRole("combobox", {
+    name: "Message toolbar delay",
+  });
+  expect(settings.get(key).value).toBe(0);
+  expect(control).toHaveTextContent("Instant");
+  for (const value of [350, 700]) {
+    act(() => {
+      expect(set(settings, key, value)).toMatchObject({ value, saved: true });
+    });
+    expect(control).toHaveTextContent(`${value} ms`);
+    expect(localStorage.getItem("buzz-message-toolbar-delay.v1")).toBe(
+      String(value),
+    );
+  }
+  for (const value of ["700", "off", 175, 1050]) {
+    expect(() => set(settings, key, value)).toThrow(/takes an integer/);
+    expect(settings.get(key).value).toBe(700);
+  }
+  await user.click(control);
+  await user.click(screen.getByRole("option", { name: "Instant" }));
+  expect(settings.get(key)).toMatchObject({ value: 0, saved: true });
+  view.unmount();
   appearance.dispose();
 });
 
@@ -387,5 +443,61 @@ it("lets every plugin read and subscribe, and only one that declares host.device
   expect(writer.set("appearance.mode", "light").value).toBe("light");
   await runtime.dispose();
   await root.fiber.dispose();
+  appearance.dispose();
+});
+
+it("lets an agent turn avatar animation off and on, and an open avatar and the Settings switch follow at once", async () => {
+  const appearance = createAppearance(window);
+  const settings = deviceSettings(appearance);
+  const entry = settings
+    .list()
+    .find(({ key }) => key === "appearance.animate_avatars");
+  expect(entry).toMatchObject({ value: true, saved: true });
+  // An agent can explain why nothing moves.
+  expect(`${entry?.description} ${entry?.applies}`).toMatch(/Reduce motion/);
+  const plays = stubAnimationPlays();
+  const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("/media?") ? new Response(apng) : Response.json({}),
+  );
+  vi.stubGlobal(
+    "Image",
+    class {
+      src = "";
+      decode = () => Promise.resolve();
+      removeAttribute() {}
+    },
+  );
+  const origin = "https://current.example";
+  const picture = `${origin}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(`${origin}/media/${"c".repeat(64)}.png`)}`;
+  const play = newAvatarPlay();
+  const avatar = renderHook(() =>
+    useAvatarAnimation(picture, undefined, (url) => `/media?url=${url}`, play),
+  );
+  const page = render(createElement(AppearanceSettings, { appearance }), {
+    wrapper: ToastProvider,
+  });
+  const toggle = () => screen.getByRole("switch", { name: "Animate avatars" });
+  expect(toggle()).toBeChecked();
+  await waitFor(() =>
+    expect(avatar.result.current).toEqual({ src: plays[0], ending: false }),
+  );
+  act(() => {
+    expect(set(settings, "appearance.animate_avatars", false).value).toBe(
+      false,
+    );
+  });
+  expect(avatar.result.current).toBeUndefined();
+  expect(toggle()).not.toBeChecked();
+  expect(localStorage.getItem("buzz-animate-avatars.v1")).toBe("off");
+  expect(() => set(settings, "appearance.animate_avatars", "on")).toThrow(
+    "appearance.animate_avatars takes true or false",
+  );
+  act(() => {
+    set(settings, "appearance.animate_avatars", true);
+  });
+  expect(toggle()).toBeChecked();
+  page.unmount();
+  avatar.unmount();
   appearance.dispose();
 });

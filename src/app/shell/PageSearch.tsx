@@ -130,9 +130,13 @@ export function PageSearch({
   const selectKept = useRef(false);
   const latest = useRef({ query, scopedChannelId });
   latest.current = { query, scopedChannelId };
-  const currentTarget = useSyncExternalStore(
+  const searchScope = useSyncExternalStore(
     services?.navigation?.subscribe ?? noSubscribe,
-    () => services?.navigation?.snapshot().entry.target ?? null,
+    () => {
+      const target = services?.navigation?.snapshot().entry.target;
+      if (target?.kind === "conversation") return `channel:${target.channelId}`;
+      return isBestiePage(target) ? "bestie" : undefined;
+    },
   );
   const relaySession = useSyncExternalStore(
     services?.communities?.relay.subscribe ?? noSubscribe,
@@ -141,10 +145,10 @@ export function PageSearch({
   const bestieChannelId = useBestieConversation(relaySession);
   // The Bestie page presents its promoted DM, so it searches like that DM.
   const currentChannelId =
-    currentTarget?.kind === "conversation"
-      ? currentTarget.channelId
-      : isBestiePage(currentTarget)
-        ? bestieChannelId
+    searchScope === "bestie"
+      ? bestieChannelId
+      : searchScope?.startsWith("channel:")
+        ? searchScope.slice("channel:".length)
         : undefined;
   const input = useRef<HTMLElement>(null);
   const returnFocus = useRef<HTMLElement>(null);
@@ -800,9 +804,9 @@ function CommunitySearch({
   );
 }
 
-/** Starts the open-channel directory read as search opens, so the Channels
- * tab usually has it by the time it's chosen. The store shares one read, and
- * leaving search lets it finish for next time. */
+/** Warms the open-channel directory as search opens so `#name` links resolve
+ * and typed channel search has a head start. With a persisted directory this
+ * reads only recent changes; leaving search lets it finish for next time. */
 function PreloadDirectory({ channels }: { channels: ChannelQueries }) {
   const ready = useChannelRoster(channels).status === "ready";
   useEffect(() => {

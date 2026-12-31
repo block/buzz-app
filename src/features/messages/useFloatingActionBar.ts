@@ -12,6 +12,7 @@ import {
   rememberMessagePointer,
   messageActionScroller,
 } from "./messageActionHover";
+import { messageToolbarDelayPreference } from "./message-toolbar-delay-preference";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import {
   behindActiveOverlay,
@@ -118,6 +119,8 @@ export function useFloatingActionBar(
   const floating = useSyncExternalStore(subscribe, snapshot, () => false);
   const compact = useMessageDensity() === "compact";
   const [revealed, setRevealed] = useState(false);
+  const heldOpen = useRef(open);
+  const updateOpen = useRef<(() => void) | null>(null);
   const contentBounds = useRef<{
     content: DOMRect;
     toolbar: DOMRect;
@@ -236,13 +239,16 @@ export function useFloatingActionBar(
       const ownsPopup = !!bar.querySelector(
         '[aria-haspopup][aria-expanded="true"]',
       );
+      const previewOpen =
+        (shown || hoverRevealed) &&
+        !!row.querySelector("[data-preview-card-trigger][data-popup-open]");
       const next =
-        hoverRevealed ||
+        (hoverRevealed &&
+          (shown || !previewOpen || !messageToolbarDelayPreference.read())) ||
         focused ||
-        open ||
+        heldOpen.current ||
         ownsPopup ||
-        (shown &&
-          !!row.querySelector("[data-preview-card-trigger][data-popup-open]"));
+        (shown && previewOpen);
       shown = next;
       if (!next) row.removeAttribute("data-actions-revealed");
       setRevealed(next);
@@ -280,8 +286,10 @@ export function useFloatingActionBar(
       attributes: true,
       attributeFilter: ["aria-expanded", "data-popup-open"],
     });
+    updateOpen.current = update;
     update();
     return () => {
+      updateOpen.current = null;
       row.removeEventListener("focusin", focusIn);
       row.removeEventListener("focusout", focusOut);
       stopHover();
@@ -289,7 +297,12 @@ export function useFloatingActionBar(
       row.removeAttribute("data-actions-revealed");
       row.removeAttribute("data-actions-hover-tracked");
     };
-  }, [floating, compact, open, rowRef, barRef]);
+  }, [floating, compact, rowRef, barRef]);
+
+  useLayoutEffect(() => {
+    heldOpen.current = open;
+    updateOpen.current?.();
+  }, [open]);
 
   useLayoutEffect(() => {
     const row = rowRef?.current;
@@ -658,11 +671,15 @@ export function useFloatingActionBar(
       const canScrollY =
         (dy < 0 && scroller.scrollTop > 0) ||
         (dy > 0 && scroller.scrollTop < maxTop - 0.5);
-      const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-      const canScrollX =
-        maxLeft > 1 &&
-        ((dx < 0 && scroller.scrollLeft > 0) ||
-          (dx > 0 && scroller.scrollLeft < maxLeft - 0.5));
+      const range = scroller.scrollWidth - scroller.clientWidth;
+      let canScrollX = false;
+      if (dx !== 0 && range > 1) {
+        // RTL scrollLeft runs from zero to -range. Normalize only the edge
+        // check because scrollBy takes the original physical wheel delta.
+        const sign = getComputedStyle(scroller).direction === "rtl" ? -1 : 1;
+        const offset = sign * scroller.scrollLeft;
+        canScrollX = sign * dx < 0 ? offset > 0 : offset < range - 0.5;
+      }
       if (!canScrollY && !canScrollX) return;
       event.preventDefault();
       scroller.scrollBy({

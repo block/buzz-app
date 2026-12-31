@@ -229,12 +229,13 @@ impl CredentialService {
         }));
         service
     }
-    /// The OS keychain item this instance's pairings live in.
+    /// The OS keychain items this instance's pairings live in.
     /// `data` holds the marker for a revoke-all still owed.
     pub(crate) fn keychain(instance: &str, data: &std::path::Path) -> Arc<dyn keychain::Keychain> {
         #[cfg(not(test))]
         return Arc::new(keychain::Os(
             keychain::account(instance),
+            keychain::restricted_account(instance),
             data.join(format!("{}.revoke-owed", keychain::account(instance))),
         ));
         #[cfg(test)]
@@ -444,13 +445,15 @@ impl CredentialService {
             .clone();
         #[cfg(unix)]
         if let Some(home) = home {
-            advertise::write(&home, &self.0.instance, &url)
-                .map_err(|_| "Could not advertise the Buzz credential service")?;
+            // Record ownership while holding the lease: `atomic_write` can
+            // fail during the final directory sync after replacing the file.
             *self
                 .0
                 .advertised
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(home);
+                .unwrap_or_else(PoisonError::into_inner) = Some(home.clone());
+            advertise::write(&home, &self.0.instance, &url)
+                .map_err(|_| "Could not advertise the Buzz credential service")?;
         }
         #[cfg(not(unix))]
         let _ = (home, url);
@@ -601,7 +604,7 @@ impl CredentialService {
             ("get_public_key", []) => Ok(caller.pubkey.clone()),
             ("sign_event", [event]) => {
                 let event = Unsigned::parse(event, &caller.pubkey)?;
-                permitted(&event, &caller.relay)?;
+                permitted(&event, &caller.relay, policy::Role::Agent)?;
                 let (agent, key) = key().await.map_err(Failure::unavailable)?;
                 let artifact = event.kind == 45010;
                 let signed = agent
@@ -683,13 +686,14 @@ impl CredentialService {
 
 /// Whether the operation policy lets a caller bound to `relay` have `event`
 /// signed. Sensitive kinds are refused outright: there is no approval prompt.
-fn permitted(event: &Unsigned, relay: &str) -> Result<(), Failure> {
+fn permitted(event: &Unsigned, relay: &str, role: policy::Role) -> Result<(), Failure> {
     match policy::classify(
         event.kind,
         &event.tags,
         event.created_at,
         unix_now()?,
         relay,
+        role,
     ) {
         policy::Verdict::Sign => Ok(()),
         policy::Verdict::Deny(reason) => Err(Failure::new("denied", &reason)),
@@ -948,8 +952,14 @@ pub(crate) fn credential_pair_answer(
     service: tauri::State<'_, CredentialService>,
     id: String,
     approve: bool,
+    posting: bool,
 ) {
-    service.0.pairings.answer(&id, approve);
+    let answer = if approve {
+        pairing::Answer::Approved { posting }
+    } else {
+        pairing::Answer::Declined
+    };
+    service.0.pairings.answer(&id, answer);
 }
 
 #[tauri::command]

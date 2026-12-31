@@ -31,14 +31,16 @@ pub(crate) use channel_writes::{
     relay_kit_prepare,
 };
 pub(crate) use kit::relay_kit_sign;
-mod media_blocks;
+pub(crate) mod media_blocks;
 mod media_cache;
 pub(crate) use media_cache::MediaCache;
 pub(crate) use media_cache::DIR as MEDIA_CACHE_DIR;
 pub(crate) mod media_preparation;
 mod media_spool;
 mod reminders;
-pub(crate) use reminders::{relay_decode_reminders, relay_sign_reminder};
+pub(crate) use reminders::{
+    relay_decode_reminders, relay_sign_reminder, relay_sign_reminder_deletion,
+};
 mod scheduled;
 mod upload_spool;
 pub(crate) use upload_spool::Spools;
@@ -92,7 +94,10 @@ pub(crate) fn parse_origin(value: &str) -> Result<Url> {
 fn request_url(community: &str, path: &str, method: &str) -> Result<Url> {
     let allowed = match method {
         "GET" => {
-            matches!(path, "/" | "/api/join-policy") || invite_list(path) || activity_read(path)
+            matches!(path, "/" | "/api/join-policy")
+                || invite_list(path)
+                || activity_read(path)
+                || follows_read(path)
         }
         "POST" => matches!(
             path,
@@ -152,6 +157,18 @@ fn activity_read(path: &str) -> bool {
     !seen.is_empty() && since_alone
 }
 
+/// `GET /buzz/v1/me/follows?after=<position>&limit=<1-500>`, the one form this
+/// client sends.
+fn follows_read(path: &str) -> bool {
+    path.strip_prefix("/buzz/v1/me/follows?after=")
+        .and_then(|query| query.split_once("&limit="))
+        .is_some_and(|(after, limit)| {
+            (1..=16).contains(&after.len())
+                && after.bytes().all(|b| b.is_ascii_digit())
+                && activity_param("limit", limit)
+        })
+}
+
 /// One list-read parameter: a page size, an opaque base64url cursor, or a
 /// `since` marker of digits and dots.
 fn activity_param(name: &str, value: &str) -> bool {
@@ -172,7 +189,7 @@ fn activity_param(name: &str, value: &str) -> bool {
 /// Whether `relay_http` signs a request: every write, the invite list,
 /// which is an owner/admin-only read, and the viewer's own read state.
 fn signed_http(method: &str, path: &str) -> bool {
-    method == "POST" || invite_list(path) || activity_read(path)
+    method == "POST" || invite_list(path) || activity_read(path) || follows_read(path)
 }
 
 fn workflow_uuid(value: &str) -> bool {
@@ -578,6 +595,135 @@ async fn admit_app_data(
     Ok(())
 }
 
+const PARALLEL_VERIFY_MIN: usize = 16;
+const MAX_VERIFY_WORKERS: usize = 8;
+const MAX_CONCURRENT_VERIFY_CALLS: usize = 4;
+const MAX_VERIFY_CLAIMS: usize = 4096;
+const MAX_VERIFY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
+
+static VERIFY_CALL_SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+static ACTIVE_VERIFY_HELPERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct VerifyHelperSlot;
+
+impl VerifyHelperSlot {
+    fn try_acquire(limit: usize) -> Option<Self> {
+        let mut current = ACTIVE_VERIFY_HELPERS.load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match ACTIVE_VERIFY_HELPERS.compare_exchange_weak(
+                current,
+                current + 1,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for VerifyHelperSlot {
+    fn drop(&mut self) {
+        ACTIVE_VERIFY_HELPERS.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn verify_call_slots() -> &'static tokio::sync::Semaphore {
+    VERIFY_CALL_SLOTS.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFY_CALLS))
+}
+
+fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> Vec<bool> {
+    let len = items.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let max_helpers = cores.saturating_sub(1).min(MAX_VERIFY_WORKERS);
+    if len < PARALLEL_VERIFY_MIN || max_helpers == 0 {
+        return items.iter().map(&check).collect();
+    }
+    let workers = (max_helpers + 1).min(len.div_ceil(PARALLEL_VERIFY_MIN / 2));
+    if workers <= 1 {
+        return items.iter().map(&check).collect();
+    }
+    let chunk_size = len.div_ceil(workers);
+    let results: Vec<std::sync::atomic::AtomicBool> = (0..len)
+        .map(|_| std::sync::atomic::AtomicBool::new(false))
+        .collect();
+    let results_ref = results.as_slice();
+    let mut inline_ranges = Vec::new();
+    let mut start = 0usize;
+    std::thread::scope(|scope| {
+        while start < len {
+            let end = (start + chunk_size).min(len);
+            let range = (start, end);
+            start = end;
+            if inline_ranges.is_empty() {
+                inline_ranges.push(range);
+                continue;
+            }
+            let Some(slot) = VerifyHelperSlot::try_acquire(max_helpers) else {
+                inline_ranges.push(range);
+                continue;
+            };
+            let check = &check;
+            let spawned = std::thread::Builder::new()
+                .name("relay-verify".into())
+                .spawn_scoped(scope, move || {
+                    let _slot = slot;
+                    for index in range.0..range.1 {
+                        results_ref[index]
+                            .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            if spawned.is_err() {
+                inline_ranges.push(range);
+            }
+        }
+        for (chunk_start, chunk_end) in inline_ranges {
+            for index in chunk_start..chunk_end {
+                results_ref[index]
+                    .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(std::sync::atomic::AtomicBool::into_inner)
+        .collect()
+}
+
+fn signature_claims_bytes(claims: &[SignatureClaim]) -> usize {
+    claims.iter().fold(0usize, |acc, claim| {
+        acc.saturating_add(claim.id.len())
+            .saturating_add(claim.pubkey.len())
+            .saturating_add(claim.sig.len())
+    })
+}
+
+fn event_claims_bytes(events: &[EventClaim]) -> usize {
+    events.iter().fold(0usize, |acc, event| {
+        let tag_bytes = event
+            .tags
+            .iter()
+            .flat_map(|tag| tag.iter())
+            .fold(0usize, |sum, item| sum.saturating_add(item.len()));
+        acc.saturating_add(event.id.len())
+            .saturating_add(event.pubkey.len())
+            .saturating_add(event.sig.len())
+            .saturating_add(event.content.len())
+            .saturating_add(tag_bytes)
+    })
+}
+
 /// An incoming event's signature claim: the webview checks shape and that `id`
 /// hashes the event, then asks libsecp256k1 whether `sig` signs `id` for `pubkey`.
 #[derive(serde::Deserialize)]
@@ -590,7 +736,17 @@ pub(crate) struct SignatureClaim {
 /// BIP-340 checks off the webview's main thread; one result per claim, in order.
 #[tauri::command]
 pub(crate) async fn relay_verify_signatures(claims: Vec<SignatureClaim>) -> Result<Vec<bool>> {
-    tauri::async_runtime::spawn_blocking(move || claims.iter().map(signs).collect())
+    if claims.len() > MAX_VERIFY_CLAIMS {
+        return Err("Signature verification request has too many claims".into());
+    }
+    if signature_claims_bytes(&claims) > MAX_VERIFY_BYTES {
+        return Err("Signature verification request is too large".into());
+    }
+    let _permit = verify_call_slots()
+        .acquire()
+        .await
+        .map_err(|_| "Signature verification could not complete")?;
+    tauri::async_runtime::spawn_blocking(move || verify_parallel(&claims, signs))
         .await
         .map_err(|_| "Signature verification could not complete".into())
 }
@@ -604,6 +760,96 @@ fn signs(claim: &SignatureClaim) -> bool {
         return false;
     };
     sig.verify(id.as_bytes(), &pubkey).is_ok()
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EventClaim {
+    id: String,
+    pubkey: String,
+    created_at: u64,
+    kind: u16,
+    tags: Vec<Vec<String>>,
+    content: String,
+    sig: String,
+}
+
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hex_sig(value: &str) -> bool {
+    value.len() == 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn verify_event_claim(claim: &EventClaim) -> bool {
+    if claim.created_at > MAX_SAFE_INTEGER
+        || !hex_key(&claim.id)
+        || !hex_key(&claim.pubkey)
+        || !hex_sig(&claim.sig)
+    {
+        return false;
+    }
+    let mut id_bytes = [0u8; 32];
+    if hex::decode_to_slice(&claim.id, &mut id_bytes).is_err() {
+        return false;
+    }
+    let mut writer = HashWriter(Sha256::new());
+    if serde_json::to_writer(
+        &mut writer,
+        &(
+            0u8,
+            &claim.pubkey,
+            claim.created_at,
+            claim.kind,
+            &claim.tags,
+            &claim.content,
+        ),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let digest = writer.0.finalize();
+    if digest.as_slice() != id_bytes {
+        return false;
+    }
+    let (Ok(pubkey), Ok(sig)) = (
+        claim.pubkey.parse::<secp256k1::XOnlyPublicKey>(),
+        claim.sig.parse::<secp256k1::schnorr::Signature>(),
+    ) else {
+        return false;
+    };
+    sig.verify(&id_bytes, &pubkey).is_ok()
+}
+
+/// NIP-01 SHA-256 ID and BIP-340 checks off the webview's main thread; one result per event, in order.
+#[tauri::command]
+pub(crate) async fn relay_verify_events(events: Vec<EventClaim>) -> Result<Vec<bool>> {
+    if events.len() > MAX_VERIFY_CLAIMS {
+        return Err("Event verification request has too many events".into());
+    }
+    if event_claims_bytes(&events) > MAX_VERIFY_BYTES {
+        return Err("Event verification request is too large".into());
+    }
+    let _permit = verify_call_slots()
+        .acquire()
+        .await
+        .map_err(|_| "Event verification could not complete")?;
+    tauri::async_runtime::spawn_blocking(move || verify_parallel(&events, verify_event_claim))
+        .await
+        .map_err(|_| "Event verification could not complete".into())
 }
 
 fn verify_signature(event: &serde_json::Value) -> Result<()> {
@@ -687,7 +933,7 @@ const CANCELLED_READ: u16 = 499;
 fn cancellable_read(method: &str, path: &str) -> bool {
     match method {
         "POST" => matches!(path, "/query" | "/profiles/search" | "/gifs/search"),
-        "GET" => activity_read(path),
+        "GET" => activity_read(path) || follows_read(path),
         _ => false,
     }
 }
@@ -1658,6 +1904,10 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
             response
                 .headers_mut()
                 .insert("Access-Control-Allow-Origin", origin);
+            response.headers_mut().insert(
+                "Access-Control-Expose-Headers",
+                tauri::http::HeaderValue::from_static("Content-Range"),
+            );
         }
         responder.respond(response);
     });
@@ -1674,10 +1924,14 @@ async fn serve_media_request(
     }
     let MediaRequest {
         url,
+        channel,
         range,
         cacheable,
         ..
     } = request;
+    if let (true, Some(range)) = (cacheable, range) {
+        return cached_media_range(cache, host, fi, url, channel, range).await;
+    }
     let (_, mut response) = serve_media(host, fi, url, range).await?;
     if !cacheable {
         response.headers_mut().insert(
@@ -1771,11 +2025,94 @@ async fn cached_media(
     Ok(response)
 }
 
+/// A byte range of a saved image, so checking an animated avatar's bytes reads
+/// the same disk entry the picture itself loads from. A range that turns out
+/// to hold a whole image is saved, so the picture that follows needs no second
+/// download.
+async fn cached_media_range(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    channel: Option<String>,
+    range: (u64, u64),
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let ticket = cache.ticket();
+    if let Some((kind, body)) = cache
+        .read(std::slice::from_ref(&url), channel.as_deref())
+        .await
+    {
+        return saved_range(kind, &body, range);
+    }
+    let (_, response) = serve_media(host, fi, url.clone(), Some(range)).await?;
+    if let Some(kind) = whole_range_kind(&response) {
+        let cache = cache.clone();
+        let body = response.body().clone();
+        // Saved before answering, so the picture loaded right after this check
+        // finds it on disk. A full or unwritable disk only costs a refetch.
+        let saved = tauri::async_runtime::spawn_blocking({
+            let cache = cache.clone();
+            move || cache.put(&url, channel.as_deref(), ticket, &kind, &body)
+        })
+        .await;
+        if matches!(saved, Ok(Ok(true))) {
+            tauri::async_runtime::spawn_blocking(move || cache.scan());
+        }
+    }
+    Ok(response)
+}
+
+/// The `start..=end` slice of a saved image, as the relay would send it.
+fn saved_range(
+    kind: String,
+    body: &[u8],
+    (start, end): (u64, u64),
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let total = body.len() as u64;
+    if start >= total {
+        return tauri::http::Response::builder()
+            .status(416)
+            .header("Content-Range", format!("bytes */{total}"))
+            .body(Vec::new())
+            .map_err(|_| 502);
+    }
+    let last = end.min(total - 1);
+    media_headers(kind, false)
+        .status(206)
+        .header("Content-Range", format!("bytes {start}-{last}/{total}"))
+        .body(body[start as usize..=last as usize].to_vec())
+        .map_err(|_| 502)
+}
+
+/// The type to save a ranged relay response under: only a range that starts at
+/// the first byte and holds the whole image, under the same rules as a whole
+/// read.
+fn whole_range_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
+    if response.status() != 206 {
+        return saved_kind(response);
+    }
+    let total = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes 0-"))
+        .and_then(|value| value.split_once('/'))
+        .and_then(|(_, total)| total.parse::<usize>().ok())?;
+    (total == response.body().len())
+        .then(|| image_kind(response))
+        .flatten()
+}
+
 /// The type to save a relay response under: only a complete image that renders
 /// inline and fits an entry. Attachments, including SVG, are never saved.
 fn saved_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
-    if response.status() != 200
-        || response.headers().contains_key("content-disposition")
+    (response.status() == 200)
+        .then(|| image_kind(response))
+        .flatten()
+}
+
+fn image_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
+    if response.headers().contains_key("content-disposition")
         || response.body().len() > media_cache::ENTRY_MAX
     {
         return None;
@@ -1788,6 +2125,22 @@ fn saved_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Forgets a community's saved images, from some channels or all of them,
+/// along with the blocks ranged reads share: those carry no channel, so all of
+/// the community's go. Nothing read before then is served, or saved again,
+/// without asking the relay.
+fn forget_media(
+    cache: &MediaCache,
+    origin: &Url,
+    channels: Option<media_cache::Channels>,
+) -> std::io::Result<()> {
+    media_blocks::clear(Some(origin));
+    match channels {
+        Some(channels) => cache.forget(origin, channels),
+        None => cache.clear(origin),
+    }
+}
+
 /// Forgets the images this device saved from some of a community's channels.
 #[tauri::command]
 pub(crate) async fn media_cache_forget(
@@ -1797,7 +2150,7 @@ pub(crate) async fn media_cache_forget(
 ) -> Result<()> {
     let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
     let cache = cache.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || cache.forget(&origin, channels))
+    tauri::async_runtime::spawn_blocking(move || forget_media(&cache, &origin, Some(channels)))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("Couldn't forget saved media: {error}"))
@@ -1811,7 +2164,7 @@ pub(crate) async fn media_cache_clear(
 ) -> Result<()> {
     let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
     let cache = cache.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || cache.clear(&origin))
+    tauri::async_runtime::spawn_blocking(move || forget_media(&cache, &origin, None))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("Couldn't clear saved media: {error}"))
@@ -2024,7 +2377,7 @@ fn save_download(
 /// `image` bounds the WebP canvas but its VP8 decoder allocates Y/U/V planes
 /// from the embedded frame header before comparing that frame to the canvas.
 /// Inspect every embedded lossy frame (including ANMF subchunks) before decode.
-fn check_webp_vp8_frames(bytes: &[u8], max_bytes: usize) -> Result<()> {
+pub(crate) fn check_webp_vp8_frames(bytes: &[u8], max_bytes: usize) -> Result<()> {
     fn chunks(
         mut bytes: &[u8],
         max_bytes: usize,

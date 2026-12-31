@@ -70,6 +70,10 @@ function cachedHistory(cacheKey, count, buildEvent) {
   return cached.slice(0, count);
 }
 
+/** The image of the `n`th custom emoji in an `emojiCounts` history. */
+export const emojiUrl = (n) =>
+  `https://primary.example/media/${n.toString(16).padStart(64, "0")}.png`;
+
 // The built app, React, services, verification, IndexedDB and Virtua stay real.
 // Layout journeys use synthetic broker HTTP; live journeys retain the production
 // broker/subscriber and model only the upstream relay policy with ephemeral keys.
@@ -120,6 +124,7 @@ export const test = base.extend({
   threadUnreadNewerRows: [0, { option: true }],
   exactMessages: [false, { option: true }],
   openSearch: [false, { option: true }],
+  inlineSearchReply: [false, { option: true }],
   searchAuthor: [false, { option: true }],
   soloChannels: [[], { option: true }],
   // Ordinary channels whose composer sends, as Solo chats' do.
@@ -188,6 +193,9 @@ export const test = base.extend({
   membershipBurst: [0, { option: true }],
   launchAnimation: [false, { option: true }],
   historyCounts: [{ alpha: 1, beta: 1 }, { option: true }],
+  // Opt-in perf workload: custom emoji per message, cycled through history.
+  // Each has its own image, `emojiUrl(n)`, which the test serves.
+  emojiCounts: [null, { option: true }],
   // Rows sharing each history second; above the page size, pages split seconds.
   historyRowsPerSecond: [1, { option: true }],
   // Fixed signing keys repeat event IDs, and so where pages split a second.
@@ -245,6 +253,7 @@ export const test = base.extend({
       threadUnreadNewerRows,
       exactMessages,
       openSearch,
+      inlineSearchReply,
       searchAuthor,
       soloChannels,
       sendChannels,
@@ -294,6 +303,7 @@ export const test = base.extend({
       membershipBurst,
       launchAnimation,
       historyCounts,
+      emojiCounts,
       historyRowsPerSecond,
       fixedKeys,
       channelIds,
@@ -741,10 +751,33 @@ export const test = base.extend({
           markdownMessages,
           shortMessages,
           tallMessages,
+          emojiCounts,
         ]);
         histories.set(
           `${community}/${channel}`,
           cachedHistory(cacheKey, count, (i) => {
+            if (emojiCounts?.[i % emojiCounts.length]) {
+              const cycle = emojiCounts.reduce((sum, n) => sum + n, 0);
+              const first =
+                Math.floor(i / emojiCounts.length) * cycle +
+                emojiCounts
+                  .slice(0, i % emojiCounts.length)
+                  .reduce((sum, n) => sum + n, 0);
+              const codes = Array.from(
+                { length: emojiCounts[i % emojiCounts.length] },
+                (_, n) => first + n,
+              );
+              return sign(
+                9,
+                [
+                  ["h", channel],
+                  ...codes.map((n) => ["emoji", `emoji-${n}`, emojiUrl(n)]),
+                ],
+                codes.map((n) => `:emoji-${n}:`).join(" "),
+                historyAuthorKey,
+                1700000100 + i,
+              );
+            }
             const syntax = markdownMessages ? markdown[i % 8](i) : "";
             return sign(
               9,
@@ -845,6 +878,14 @@ export const test = base.extend({
           ),
         ]);
     const targetEvents = [];
+    // As on the relay, only a deleted root's thread window still names it.
+    const deleted = (message) =>
+      message.kind === 9 &&
+      targetEvents.some(
+        ({ kind, tags }) =>
+          kind === 5 &&
+          tags.some(([key, value]) => key === "e" && value === message.id),
+      );
     // Enough newer roots to put the permalink outside the initial history page.
     if (guestChannelId)
       histories.set(
@@ -860,6 +901,7 @@ export const test = base.extend({
         ),
       );
     let searchTarget;
+    let exact;
     if (openSearch) {
       const root = sign(
         9,
@@ -881,7 +923,6 @@ export const test = base.extend({
       histories.set(`primary/${OPEN_CHANNEL}`, [root]);
       targetEvents.push(searchTarget);
     }
-    let exact;
     if (exactMessages) {
       const exactChannelId = guestChannelId ?? "alpha";
       const root = histories.get(`primary/${exactChannelId}`)[2];
@@ -1078,6 +1119,26 @@ export const test = base.extend({
           ),
         );
       }
+    }
+    if (inlineSearchReply) {
+      const history = histories.get("primary/alpha");
+      const root = history.find((event) => event.content === "Thread root 0");
+      if (!root) throw new Error("Inline Search reply requires threadUnread");
+      searchTarget = sign(
+        9,
+        [
+          ["h", "alpha"],
+          ["e", root.id, "", "reply"],
+        ],
+        "crew-search inline reply",
+        userKey,
+        root.created_at + 1,
+      );
+      targetEvents.push(searchTarget);
+      threadReplies.set(root.id, [
+        ...(threadReplies.get(root.id) ?? []),
+        searchTarget,
+      ]);
     }
     if (threadUnread) {
       const history = histories.get("primary/alpha");
@@ -1413,8 +1474,12 @@ export const test = base.extend({
           kinds: [13535],
           authors: [getPublicKey(relayKey)],
           limit: 1,
+          ...(filter.since !== undefined ? { since: expect.any(Number) } : {}),
         });
-        return [identityArchives];
+        return filter.since !== undefined &&
+          identityArchives.created_at < filter.since
+          ? []
+          : [identityArchives];
       }
       if (filter.kinds?.includes(13534)) {
         // Relay-signed roster for archive consent; the viewer is a plain member.
@@ -1935,7 +2000,7 @@ export const test = base.extend({
           filter.kinds.includes(7) ? [7] : [9, 40002],
         );
         expect(filter["#p"]).toEqual([viewer]);
-        expect(filter.limit).toBe(50);
+        expect(filter.limit).toBe(filter.kinds.includes(7) ? 50 : 500);
         const candidates = [...histories.entries()]
           .filter(([key]) => key.startsWith(`${community}/`))
           .flatMap(([, events]) => events)
@@ -1969,6 +2034,7 @@ export const test = base.extend({
           .filter(
             (event) =>
               filter.ids.includes(event.id) &&
+              !deleted(event) &&
               (!filter["#h"] ||
                 event.tags.some(
                   ([key, value]) => key === "h" && filter["#h"].includes(value),
@@ -2110,10 +2176,11 @@ export const test = base.extend({
           ])
           .filter(
             (event) =>
-              filter.until === undefined ||
-              event.created_at < filter.until ||
-              (event.created_at === filter.until &&
-                event.id > filter.before_id),
+              !deleted(event) &&
+              (filter.until === undefined ||
+                event.created_at < filter.until ||
+                (event.created_at === filter.until &&
+                  event.id > filter.before_id)),
           )
           .toSorted(
             (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
@@ -2143,7 +2210,11 @@ export const test = base.extend({
       if (!history)
         throw new Error(`Unexpected query: ${JSON.stringify(filter)}`);
       const candidates = history
-        .filter((event) => !filter.kinds || filter.kinds.includes(event.kind))
+        .filter(
+          (event) =>
+            !deleted(event) &&
+            (!filter.kinds || filter.kinds.includes(event.kind)),
+        )
         .filter(
           (event) =>
             filter.until === undefined ||
@@ -2647,6 +2718,8 @@ export const test = base.extend({
         response.writeHead(200, {
           "Content-Type": mediaFile.contentType,
           "Content-Length": mediaFile.bytes.length,
+          // As the hosts' media proxies answer.
+          "Cache-Control": "private, max-age=3600",
         });
         response.end(mediaFile.bytes);
         return;
@@ -2915,6 +2988,7 @@ export const test = base.extend({
     let server;
     // Each watched page's errors; additional pages join through app.watchPageErrors.
     const watchedPages = [];
+    let fixtureChecksPassed = false;
     try {
       server = await preview({
         ...compiledApp.config,
@@ -3407,6 +3481,11 @@ export const test = base.extend({
           expect(rosterIds).toContain(id);
           servedMembers.set(id, [...pubkeys]);
         },
+        // Replies only thread reads and, with `threadUnread`, the lookup of the
+        // viewer's own replies return, as when newer messages displaced them.
+        serveThreadReplies(rootId, events) {
+          displacedReplies.set(rootId, [...events]);
+        },
         // Change only modeled relay state. The app must consume the next real
         // roster response; this does not call client purge/recovery internals.
         addChannelGuest(id, pubkey) {
@@ -3498,7 +3577,7 @@ export const test = base.extend({
           }
           return event;
         },
-        deleteTarget(target = exact.target) {
+        deleteTarget(target = exact.target, { live = true } = {}) {
           const event = sign(
             5,
             [
@@ -3506,11 +3585,11 @@ export const test = base.extend({
               ["e", target.id],
             ],
             "",
-            userKey,
+            target.pubkey === getPublicKey(peerKey) ? peerKey : userKey,
             target.created_at + 100,
           );
           targetEvents.push(event);
-          relay.publish("primary", event);
+          if (live) relay.publish("primary", event);
         },
         // Relay-owned summary evidence, not a mutation of the client's row.
         threadSummary(rootId, participants, replyCount) {
@@ -3723,6 +3802,7 @@ export const test = base.extend({
             !(expectedStartupFailure && error.includes(expectedStartupFailure)),
         ),
       ).toEqual([]);
+      fixtureChecksPassed = true;
     } finally {
       for (const timer of olderPageTimers) clearTimeout(timer);
       if (iconCongestion)
@@ -3731,14 +3811,19 @@ export const test = base.extend({
       report.additionalPageErrors = watchedPages
         .slice(1)
         .flatMap((watched) => watched.errors);
-      await writeFile(
-        testInfo.outputPath("evidence.json"),
-        JSON.stringify(report, null, 2),
-      );
-      await testInfo.attach("browser-evidence", {
-        body: JSON.stringify(report, null, 2),
-        contentType: "application/json",
-      });
+      const keepEvidence =
+        !fixtureChecksPassed ||
+        testInfo.status !== testInfo.expectedStatus ||
+        report.measurements.length > 0 ||
+        process.env.BUZZ_BROWSER_EVIDENCE === "1";
+      if (keepEvidence) {
+        const evidence = JSON.stringify(report, null, 2);
+        await writeFile(testInfo.outputPath("evidence.json"), evidence);
+        await testInfo.attach("browser-evidence", {
+          body: evidence,
+          contentType: "application/json",
+        });
+      }
       await stopRoutes(context);
       await page.close();
       for (const clients of streams.values())

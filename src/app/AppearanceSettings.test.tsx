@@ -467,7 +467,6 @@ it("defaults to an instant message toolbar and remembers the delay on this devic
   for (const [value, choice] of [
     ["350", "350 ms"],
     ["700", "700 ms"],
-    ["never", "Never on hover"],
   ] as const) {
     await user.click(delay());
     await user.click(await screen.findByRole("option", { name: choice }));

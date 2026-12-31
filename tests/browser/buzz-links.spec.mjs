@@ -1,4 +1,5 @@
 import { holdRead } from "./message-link-read.mjs";
+import { pauseClock } from "./clock.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
@@ -926,5 +927,54 @@ test.describe("links to channels the reader hasn't joined", () => {
     const cardBottom = cardBox.y + cardBox.height;
     expect(cardBottom).toBeLessThanOrEqual(linkBox.y);
     expect(cardBottom).toBeGreaterThan(rowBox.y);
+  });
+
+  test("an open link preview postpones the delayed toolbar until it closes", async ({
+    page,
+    app,
+  }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("buzz-message-toolbar-delay.v1", "700"),
+    );
+    await open(page, app);
+    const message = app.append(
+      "primary",
+      "alpha",
+      `Release notes:\nsee <buzz://channel/${app.openChannelId}>`,
+    );
+    const row = page.locator(
+      `[data-channel-timeline] [data-message-id="${message.id}"]`,
+    );
+    const channel = row.getByRole("link", { name: "#open", exact: true });
+    await expect(channel).toBeVisible();
+    await virtuaIdle(page);
+    await pauseClock(page);
+    await channel.hover();
+    const card = page.getByRole("link", {
+      name: "Channel preview",
+      exact: true,
+    });
+    await page.clock.runFor(350);
+    await expect(card).toContainText("Public channel · Not joined");
+    await page.clock.runFor(350);
+    const actions = row.locator("[data-message-actions]:popover-open");
+    expect(await actions.count()).toBe(0);
+    expect(
+      await card.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return element.contains(
+          document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          ),
+        );
+      }),
+    ).toBe(true);
+    await page.clock.resume();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(actions).toHaveCount(1);
+    for (const control of await actions.getByRole("button").all())
+      await control.click({ trial: true });
   });
 });

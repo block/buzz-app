@@ -1,25 +1,30 @@
 import { useSyncExternalStore } from "react";
+import type { DeviceSetting, SettingValue } from "../../shared/device-settings";
 
 const unsavedError =
   "This choice is active, but could not be saved on this device. Try again.";
 
-/** A device-local boolean choice with an independent unsaved fallback.
- * Missing, unreadable or unknown values read as `fallback`. */
+/** A device-local on/off choice. Missing or unknown values read as `fallback`,
+ * and so does unreadable storage unless `unreadable` says otherwise. */
 export function devicePreference(
   preferenceKey: string,
   changedEvent: string,
   fallback = false,
+  unreadable = fallback,
 ) {
-  return deviceChoicePreference(
+  return deviceChoicePreference<boolean>(
     preferenceKey,
     changedEvent,
-    fallback,
+    unreadable,
     (saved) => saved === "on" || (fallback && saved !== "off"),
     (enabled) => (enabled ? "on" : "off"),
   );
 }
 
-export function deviceChoicePreference<T extends boolean | number | string>(
+/** A device-local choice with an independent unsaved fallback. `parse` turns
+ * missing or unknown values into a choice; unreadable storage and server
+ * renders use `fallback`. */
+export function deviceChoicePreference<T extends SettingValue>(
   preferenceKey: string,
   changedEvent: string,
   fallback: T,
@@ -37,6 +42,7 @@ export function deviceChoicePreference<T extends boolean | number | string>(
     }
   }
   function subscribe(listener: () => void) {
+    if (typeof window === "undefined") return () => {};
     const storage = (event: StorageEvent) => {
       if (event.key !== preferenceKey && event.key !== null) return;
       unsavedPreference = undefined;
@@ -50,7 +56,7 @@ export function deviceChoicePreference<T extends boolean | number | string>(
     };
   }
   function usePreference() {
-    return useSyncExternalStore(subscribe, read);
+    return useSyncExternalStore(subscribe, read, () => fallback);
   }
   const unsaved = () => (unsavedPreference === undefined ? null : unsavedError);
   /** The save failure for the active unsaved choice, until it is saved. */
@@ -66,9 +72,27 @@ export function deviceChoicePreference<T extends boolean | number | string>(
     } catch {
       error = unsavedError;
     }
-    window.dispatchEvent(new Event(changedEvent));
+    if (typeof window !== "undefined")
+      window.dispatchEvent(new Event(changedEvent));
     return error;
   }
 
-  return { read, unsaved, subscribe, usePreference, useSaveError, set };
+  /** Spread into the `DeviceSetting` that offers this choice to agents. */
+  const setting: Pick<DeviceSetting, "read" | "write" | "subscribe"> = {
+    read: () => ({ value: read(), unsaved: unsaved() }),
+    write: (value) => {
+      set(value as T);
+    },
+    subscribe,
+  };
+
+  return {
+    read,
+    unsaved,
+    subscribe,
+    usePreference,
+    useSaveError,
+    set,
+    setting,
+  };
 }

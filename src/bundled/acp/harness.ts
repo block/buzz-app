@@ -2,8 +2,13 @@
 // confirmed, on the shared ACP client with no extensions: plain ACP's system
 // prompt or a prepend, queued messages instead of steering, and
 // `session/close` only when advertised.
-import { AcpProcess } from "../../features/agent-harness/acp/process";
 import {
+  AcpProcess,
+  type AuthMethod,
+} from "../../features/agent-harness/acp/process";
+import {
+  AUTH_REQUIRED,
+  codeOf,
   errorMessage,
   HintedError,
 } from "../../features/agent-harness/acp/steps";
@@ -206,10 +211,18 @@ async function end(slot: Slot) {
   await acp.exited;
 }
 
+/** A Check's answer for a harness that wants its user signed in: the ways
+ * it offered that need nothing typed. */
+export type SignInNeeded = Readonly<{
+  signIn: readonly AuthMethod[];
+  /** What the harness said when it asked for sign-in. */
+  reason: string;
+}>;
+
 /** Starts the confirmed harness once, the way a run does but opening no
  * session, and says whether it can run: why it can't (its program is
- * missing, it refuses Buzz tools, the launch isn't confirmed), or that it's
- * ready. */
+ * missing, it refuses Buzz tools, the launch isn't confirmed), that its user
+ * must sign in first, or that it's ready. */
 export async function check(
   spawn: Spawn,
   stored: unknown,
@@ -219,14 +232,16 @@ export async function check(
     resolveDirectory(path: string): Promise<string>;
     onState(state: OptionState): void;
   }>,
-): Promise<string> {
+): Promise<string | SignInNeeded> {
+  let methods: readonly AuthMethod[];
   try {
     const acp = await start(spawn, stored, { readOnly: true });
+    methods = acp.authMethods;
     await acp.stop(CHECK_STOP_MS);
   } catch (error) {
     return errorMessage(error);
   }
-  // Its failure leaves Check's answer as it was.
+  // Any other failure leaves Check's answer as it was.
   if (probe)
     try {
       const cwd = await probe.resolveDirectory(config(stored).workspace);
@@ -237,7 +252,49 @@ export async function check(
       );
       if (state) probe.onState(state);
     } catch (error) {
+      if (codeOf(error) === AUTH_REQUIRED)
+        return {
+          signIn: methods.filter((m) => (m.type ?? "agent") === "agent"),
+          reason: errorMessage(error),
+        };
       console.warn("ACP harness didn't list its models", error);
     }
   return READY;
+}
+
+/** Signs the user in to the confirmed harness with `methodId`, in a process
+ * of its own with no Buzz tools, and stops it once the sign-in settles or
+ * `signal` aborts. */
+export async function signIn(
+  spawn: Spawn,
+  stored: unknown,
+  methodId: string,
+  signal: AbortSignal,
+) {
+  let spawned: ReturnType<Spawn> | undefined;
+  const acp = await start(
+    (id, options) => (spawned = spawn(id, options)),
+    stored,
+    { readOnly: true, signal },
+  ).catch(async (error: unknown) => {
+    // Cancelled while it started, even before the host had it: `start`
+    // kills it, and a retry waits until it has gone.
+    if (signal.aborted && spawned) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        spawned.then((p) => p.exited),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, CHECK_STOP_MS);
+        }),
+      ])
+        .catch(() => undefined)
+        .finally(() => clearTimeout(timer));
+    }
+    throw error;
+  });
+  try {
+    await acp.authenticate(methodId, signal);
+  } finally {
+    await acp.stop(CHECK_STOP_MS);
+  }
 }

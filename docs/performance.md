@@ -21,8 +21,8 @@ bin/pnpm perf --scenario channel-open --repeat 5 --cpu 4 --out results.json
 - `--cpu`: Chromium's CPU slowdown factor (1 is unthrottled). It doesn't
   throttle the network, or web workers: work moved to a worker runs at full
   speed, so compare worker timing at `--cpu 1`.
-- `--browser webkit`: only for the `thread-scroll` cases. Everything else is
-  Chromium only.
+- `--browser webkit`: only for the `thread-scroll` and `scroll-emoji` cases.
+  Everything else is Chromium only.
 
 With `PERF_PROFILE=1`, `agent-traffic` also records a CPU profile, and the
 run keeps an unminified bundle with source maps beside it.
@@ -41,11 +41,13 @@ errors before trusting a number.
 | `channel-open-cold-markdown` | The cold case with Markdown-heavy messages |
 | `scroll-short` | 800px upward within the loaded head of a 120-message channel |
 | `scroll-long` | 12,000px upward through 360 fully loaded messages |
+| `scroll-emoji-first`, `-back`, `-again` | 9,600px up through messages of up to 250 custom emoji, each with its own image; back down; and up again |
 | `scroll-paging-fast` | Scrolling to the oldest of 640 messages while older pages arrive after 100ms |
 | `scroll-paging-delayed` | The same with 500ms page delays |
 | `scroll-paging-delayed-short` | The delayed case with one- and two-line messages |
 | `scroll-paging-fast-keyboard`, `-markdown`, `-first-seen` | The fast case in keyboard modality, with Markdown messages, or with older pages the app hasn't verified yet |
 | `thread-open-rich`, `-close-rich`, `-reopen-rich` | A 120-reply unread thread with media, tables and code, which opens on its unread line with an image and a video in view. Opening is observed in the thread, closing in the channel |
+| `thread-move-side` | Moving a 120-reply unread thread from the inline sheet to a side-panel tab, with every read taking 200ms. Reports when its rows show and the click's handler and paint time |
 | `thread-unread-open-60`, `-200` | Opening a thread whose 60 or 200 replies are all unread |
 | `thread-hinted-warm`, `-cold` | Opening a search hit to a reply in another channel, in the inline thread sheet, with every read taking 200ms. Cold holds the channel's head until the click. Reports when the reply shows and when the target and root reads leave |
 | `thread-scroll-open`, `-fling`, `-reverse` | The [long-thread workload](#thread-scrolling) |
@@ -72,6 +74,8 @@ different numbers of rows run the same case.
 | `scriptMs`, `layoutMs`, `styleMs`, `taskMs` | Chromium's JavaScript, layout, style and main-thread task time |
 | `loafBlockingMs` | Long-animation-frame blocking time, from every frame that overlaps the action |
 | `rafP95GapMs`, `rafMaxGapMs`, `rafGapsOver33`, `rafGapsOver50` | Animation-frame spacing during a scroll gesture |
+| `lateMs` | Time animation frames ran past 17ms, summed over the sample |
+| `unfilledPct`, `lastUnfilledMs` | Custom emoji: share of those in view, sampled each frame, whose image had not loaded, and when the last one was seen |
 | `edgeWaitMs` | Paging time spent held at the top edge, waiting for older history |
 | `domGapFrames` | Thread scroll frames with no loaded reply in view |
 | `idleTaskMsPerSec`, `trafficTaskMsPerSec`, `taskMsPerMessage` (and script, style and layout per message) | Background traffic cost |
@@ -85,9 +89,12 @@ Each frame, the run reads only the rows the browser reports in view (through
 an intersection observer), so being measured costs a build about the same
 however many rows it mounts.
 The browser build offloads BIP-340 signature verification to the local Node
-relay broker (`/api/relay/verify-signatures`), mirroring how the desktop app
-offloads verification to Rust (`relay_verify_signatures`), while JavaScript
-still validates wire envelopes and hashes event IDs.
+relay broker (`/api/relay/verify-signatures`) while JavaScript validates wire
+envelopes and hashes event IDs. The desktop app offloads both NIP-01 event ID
+hashing and BIP-340 signature verification in parallel to Rust
+(`relay_verify_events`), leaving wire validation in JavaScript, rehashing
+proof-cache hits locally, and falling back to local ID hashing with
+`relay_verify_signatures` for oversized or ill-formed-UTF-16 payloads.
 
 ## Compare a change
 

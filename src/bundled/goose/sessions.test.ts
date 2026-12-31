@@ -2199,6 +2199,25 @@ describe("AgentSessions reopening a clean session", () => {
     expect(sessions.seen("a")).toBe(6);
   });
 
+  it("reopens a session on the model chosen while it was open", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions, choose } = reopening();
+    await sessions.deliver("a", "one", 1);
+    choose({ provider: "openai", model: "gpt-4.1" });
+    await sessions.deliver("a", "two", 2);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const [goose] = fake.geese;
+    expect(goose?.closed).toEqual(["session-1"]);
+    const configured = goose?.configured.length ?? 0;
+    await sessions.deliver("a", "three", 3);
+    expect(goose?.loaded).toEqual(["session-1"]);
+    expect(goose?.turns.at(-1)?.sessionId).toBe("session-1");
+    expect(goose?.configured.slice(configured)).toContain(
+      "session-1 model=gpt-4.1",
+    );
+  });
+
   it("reopens a session another run saved, as after a restart", async () => {
     const storage = storageOf();
     const before = reopening(storage);

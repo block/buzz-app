@@ -2903,6 +2903,63 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("shows a second message that arrives during a reopen only what is new", async () => {
+    const before = setup();
+    const first = message("1", "@Gander first ALPHA");
+    await before.deliver(first);
+    await vi.waitFor(() =>
+      expect(
+        localSessions(before.storage, self).list()[0]?.[1].clean,
+      ).toBeDefined(),
+    );
+    before.runtime.dispose();
+    const after = setup({
+      storage: before.storage,
+      history: before.fake.created,
+    });
+    const reply = (id: string, content: string) =>
+      message(id, content, {
+        tags: [
+          ["h", channel],
+          ["e", first.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+    const two = reply("2", "@Gander second BRAVO");
+    const three = reply("3", "@Gander third CHARLIE");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    after.read.mockImplementationOnce(async () => [first, two]);
+    after.read.mockImplementationOnce(async () => {
+      await held;
+      return [first, two, three];
+    });
+    after.read.mockImplementation(async () => [first, two, three]);
+    try {
+      const delivered = [after.deliver(two), after.deliver(three)];
+      await vi.waitFor(() =>
+        expect(after.fake.geese[0]?.turns).toHaveLength(1),
+      );
+      release();
+      await Promise.all(delivered);
+      await vi.waitFor(() =>
+        expect(after.fake.geese[0]?.turns).toHaveLength(2),
+      );
+      const [goose] = after.fake.geese;
+      expect(goose?.loaded).toEqual(["session-1"]);
+      const texts = goose?.turns.map((turn) => turn.text) ?? [];
+      expect(texts[0]).toContain("BRAVO");
+      expect(texts[0]).not.toContain("ALPHA");
+      expect(texts[1]).toContain("CHARLIE");
+      expect(texts[1]).not.toContain("ALPHA");
+      expect(texts[1]).not.toContain("BRAVO");
+    } finally {
+      after.runtime.dispose();
+    }
+  });
+
   describe("on Recommended", () => {
     // Synthetic candidates, best first, both for goose.
     const candidates = ["model-a", "model-b"].map((model) => ({

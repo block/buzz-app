@@ -37,10 +37,14 @@ import { defineExtension, defineTool, GenerationTask, Harness, hook } from "@ear
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 const originalOpen = Harness.open;
 let openedHarness;
+let conversationRead;
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
-  const conversation = openedHarness.conversation.bind(openedHarness);
+  const owner = openedHarness;
+  const conversation = owner.conversation.bind(owner);
   openedHarness.conversation = async (...args) => {
+    if (conversationRead?.owner === owner && conversationRead.id === args[0])
+      await conversationRead.gate;
     const found = await conversation(...args);
     return found && new Proxy(found, { get: (target, key) => key === "submit"
       ? async (...rest) => { const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
@@ -92,13 +96,16 @@ const tools = [
 const out = {};
 let blockTools = false, rewriteTools = false, rewriteCommand = false, blockedMessages = [], statusGate, staleSnapshot = false, failRead = false;
 const hookEvents = [];
-function start(prompt = async () => undefined, extensions = [nesting]) {
+function start(prompt = async () => undefined, extensions = [nesting], onEvent) {
   const input = new PassThrough(), output = new PassThrough();
   const events = [], tools = [], pending = new Map();
   let id = 0;
   createInterface({ input: output }).on("line", (line) => {
     const message = JSON.parse(line);
-    if (message.method === "event") events.push(message.params);
+    if (message.method === "event") {
+      events.push(message.params);
+      onEvent?.(message.params);
+    }
     else if (message.method === "hook") {
       const { event, input: call } = message.params;
       hookEvents.push(event);
@@ -712,25 +719,39 @@ const before = await Promise.all([
 await entered.gate;
 await pi.stop();
 
-pi = start();
-out.startup = await Promise.all([agent, second].map((agent) =>
-  pi.rpc("open", { agent, tools, appRun: "after" }),
-));
+const resumedStep = held();
+pi = start(undefined, undefined, (event) => {
+  if (event.agent === agent && event.conversation === before[0].conversation && event.type === "step")
+    resumedStep.release();
+});
+out.startup = [];
+for (const who of [second, agent])
+  out.startup.push(await pi.rpc("open", { agent: who, tools, appRun: "after" }));
+// Hold the resumed delivery's conversation read so another delivery starts
+// the shared scheduler before the resumed RPC can acknowledge the input.
+conversationRead = { owner: openedHarness, id: before[0].conversation, ...held() };
 const calls = faux.state.callCount;
-faux.setResponses([
-  fauxAssistantMessage(fauxToolCall("nest", {}), { stopReason: "toolUse" }),
-  fauxAssistantMessage("Answered"),
-]);
-const resumed = await pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resume: "first resume" });
-const firstResult = await wait(pi, resumed);
-out.resumedEvents = pi.events.filter((event) => event.conversation === resumed.conversation);
-faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage("Answered")));
-const others = await Promise.all([
+const response = ({ messages }) => {
+  const resumed = messages.some((message) =>
+    message.role === "user" && JSON.stringify(message.content).includes("first authorized mention"),
+  );
+  return resumed && !messages.some((message) => message.role === "toolResult")
+    ? fauxAssistantMessage(fauxToolCall("nest", {}), { stopReason: "toolUse" })
+    : fauxAssistantMessage("Answered");
+};
+faux.setResponses(Array.from({ length: 5 }, () => response));
+const deliveries = Promise.all([
+  pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resume: "first resume" }),
   pi.rpc("deliver", { ...delivery(later, "continue second"), resume: "second resume" }),
   pi.rpc("deliver", delivery(newRequest, "new message", ignored)),
   pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resume: "other resume" }),
 ]);
-out.settled = await Promise.all([firstResult, wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
+await resumedStep.gate;
+conversationRead.release();
+conversationRead = undefined;
+const [resumed, ...others] = await deliveries;
+out.settled = await Promise.all([wait(pi, resumed), wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
+out.resumedEvents = pi.events.filter((event) => event.conversation === resumed.conversation);
 out.submissions = [resumed, ...others];
 out.original = before;
 out.discarded = await Promise.all(before.slice(1, 6).map((item) => wait(pi, item)));

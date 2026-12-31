@@ -1,3 +1,4 @@
+import type { AcpProcess } from "../../features/agent-harness/acp/process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Choice,
@@ -2157,7 +2158,8 @@ const storageOf = () => {
 describe("AgentSessions reopening a clean session", () => {
   const reopening = (
     storage = storageOf(),
-    loads: (id: string) => Promise<boolean> = async () => true,
+    loads: (id: string, process: AcpProcess) => Promise<boolean> = async () =>
+      true,
     silent?: readonly string[],
   ) => {
     let setup$ = "setup-1";
@@ -2228,6 +2230,33 @@ describe("AgentSessions reopening a clean session", () => {
     const after = reopening(storage);
     await after.sessions.deliver("a", "two", 2);
     expect(after.fake.geese[0]?.loaded).toEqual(["session-1"]);
+  });
+
+  it("shows the whole thread when the workspace changes while a reopen loads", async () => {
+    const storage = storageOf();
+    const before = reopening(storage);
+    await before.sessions.deliver("a", "one", 5);
+    await flush();
+    before.sessions.dispose();
+    await before.process.shutdown();
+    let change = (_next: Partial<Launch>, _reconfigure?: boolean) => {};
+    const after = reopening(storage, async () => {
+      change({ workspace: "~/other" }, false);
+      return true;
+    });
+    change = after.change;
+    const refresh = vi.fn(async (fresh?: boolean) =>
+      fresh || after.sessions.seen("a") === 0
+        ? "the whole thread"
+        : "only what's new",
+    );
+    await after.sessions.deliver("a", "two", 6, { refresh });
+    const [goose] = after.fake.geese;
+    expect(goose?.loaded).toEqual(["session-1"]);
+    // The reopened session closes, and a new one opens.
+    expect(goose?.closed).toEqual(["session-1"]);
+    expect(goose?.opened).toHaveLength(1);
+    expect(goose?.turns.map((turn) => turn.text)).toEqual(["the whole thread"]);
   });
 
   it("consumes the mark before loading, so a crash after it never loads again", async () => {
@@ -2405,6 +2434,47 @@ describe("AgentSessions reopening a clean session", () => {
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
     await expect(two).resolves.toEqual({ ok: true });
     expect(fake.geese).toHaveLength(2);
+    expect(fake.geese[1]?.turns.map((turn) => turn.text)).toEqual(["two"]);
+  });
+
+  it("asks a goose whose session list never answers only once", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening(
+      storageOf(),
+      (_id, process) =>
+        process
+          .request("session/list", {}, REQUEST_TIMEOUT_MS)
+          .then(() => true),
+      ["session/list"],
+    );
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const two = sessions.deliver("a", "two", 2);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await expect(two).resolves.toEqual({ ok: true });
+    expect(fake.geese).toHaveLength(2);
+    expect(fake.geese[1]?.loaded).toEqual([]);
+    expect(fake.geese[1]?.turns.map((turn) => turn.text)).toEqual(["two"]);
+  });
+
+  it("opens a new session in a new goose when goose exits during a load", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening(storageOf(), undefined, [
+      "session/load",
+    ]);
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const two = sessions.deliver("a", "two", 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.geese[0]?.received.map((message) => message.method)).toContain(
+      "session/load",
+    );
+    fake.geese[0]?.exit(1, "crashed");
+    await expect(two).resolves.toEqual({ ok: true });
+    expect(fake.geese).toHaveLength(2);
+    expect(fake.geese[1]?.loaded).toEqual([]);
     expect(fake.geese[1]?.turns.map((turn) => turn.text)).toEqual(["two"]);
   });
 });

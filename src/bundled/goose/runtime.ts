@@ -1721,11 +1721,9 @@ export class GooseRuntime {
     const { desktop } = this;
     const workspace = () =>
       absolute(desktop.resolveDirectory, entry.config.workspace);
-    // A direct session it may load was shown what its clean mark covers; a
-    // request that was cut off loads none.
+    // A request that was cut off loads no direct session.
     const direct = held?.covered !== undefined;
     const load = direct && turn.resumed ? undefined : held?.saved;
-    if (direct && load && held.covered !== undefined) held.shown(held.covered);
     // The agent owns the turn from here until its process has exited and
     // native has closed its generation: retiring the agent ends it and waits
     // for that. One that could not be confirmed stays, failing every
@@ -1837,6 +1835,9 @@ export class GooseRuntime {
             }
           : {}),
         prompt: async (fresh) => {
+          // The direct session it loaded was shown what its clean mark covers.
+          if (direct && !fresh && held.covered !== undefined)
+            held.shown(held.covered);
           const prompt = await turn.prompt(fresh, direct && !fresh);
           shown = prompt?.shown;
           return prompt?.text;

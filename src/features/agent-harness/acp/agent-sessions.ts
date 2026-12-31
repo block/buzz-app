@@ -1792,9 +1792,9 @@ export class AgentSessions<S = unknown> {
             reopened = undefined;
             discard();
           }
-        // A timed-out load or check stops the process it ran in: its mark
-        // consumed, a new session opens in the one that replaces it.
-        if (!session && process.stopping) {
+        // A timed-out load or check stops the process it ran in, and goose
+        // can exit by itself: a new session opens in the one that replaces it.
+        if (!session && (process.stopping || !process.running)) {
           pool.release(slot);
           await process.exited;
           return this.start(key, title, use, named, pinned, untimed, signal);
@@ -1837,9 +1837,6 @@ export class AgentSessions<S = unknown> {
       ...(setup !== undefined ? { setup } : {}),
       ...(reopened ? { reopened: true } : {}),
     };
-    // Only once it has loaded is what its mark covers what it was shown.
-    if (reopened)
-      this.shown.set(key, Math.max(reopened.covered, this.shown.get(key) ?? 0));
     // Each turn runs on the current prompt. The session runs these one at a
     // time, so an older prompt never lands after a newer one. A failure fails
     // that turn undelivered, as a rule it no longer has would not hold for it,
@@ -1892,6 +1889,9 @@ export class AgentSessions<S = unknown> {
         return this.open(key, title, use, named, pinned, untimed, signal);
       }
     }
+    // Only once it is adopted is what its mark covers what it was shown.
+    if (reopened)
+      this.shown.set(key, Math.max(reopened.covered, this.shown.get(key) ?? 0));
     this.options.started?.(
       session.id,
       launch.systemPrompt,
@@ -2095,13 +2095,20 @@ export class AgentSessions<S = unknown> {
       !clean ||
       clean.setup !== setup ||
       // One put on a level goes back to the harness's own only when new.
-      (clean.effort && !effort && !this.options.choice().effort) ||
-      this.closes(clean.id, process) ||
-      !(await reopens.loads(clean.id, process, key).catch(() => false))
+      (clean.effort && !effort && !this.options.choice().effort)
     )
       // A new session saved after it leaves its mark unread.
       return undefined;
-    return this.consume(key);
+    // Used up before goose is asked: a check that fails or kills the process
+    // ends in a new session, never in asking again.
+    const consumed = this.consume(key);
+    if (
+      !consumed ||
+      this.closes(consumed.id, process) ||
+      !(await reopens.loads(consumed.id, process, key).catch(() => false))
+    )
+      return undefined;
+    return consumed;
   }
   /** Notes that the session took in a message or ended a turn, and what it
    * has been shown, and restarts its idle countdown. */

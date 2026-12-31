@@ -6835,6 +6835,46 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it("shows the whole thread to a forwarded session that replaced a direct one and failed before its prompt", async () => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    const reply = (id: string, text: string) =>
+      message(id, text, {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+        ],
+      });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const store = localSessions(f.storage, self);
+      await vi.waitFor(() => expect(store.get(key)?.clean).toBeDefined());
+      // goose no longer lists the direct session as this conversation's.
+      f.fake.created.length = 0;
+      vi.mocked(g.native.associate).mockRejectedValueOnce(new Error("gone"));
+      const again = reply("2", "Again");
+      f.read.mockImplementation(async () => [root, again]);
+      await f.deliver(again, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(f.fake.geese[1]?.loaded).toEqual([]);
+      expect(f.fake.geese[1]?.turns).toEqual([]);
+      const third = reply("3", "Third");
+      f.read.mockImplementation(async () => [root, again, third]);
+      await f.deliver(third, dispatched());
+      await vi.waitFor(() =>
+        expect(f.fake.geese.at(-1)?.turns).toHaveLength(1),
+      );
+      expect(f.fake.geese.at(-1)?.turns[0]?.text).toContain(root.content);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("resumes the session an ordinary turn saved once the conversation forwards, until New session", async () => {
     const g = gateway();
     const f = setup({ forwarding: g.forwarding, provider: "databricks" });

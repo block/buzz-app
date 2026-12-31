@@ -1229,17 +1229,16 @@ function CreateCommunity({
 }) {
   const formId = useId();
   const addressInput = useRef<HTMLInputElement>(null);
-  const deferredFocus = useRef<Element | null>(null);
+  const focusDeferred = useRef(false);
   useEffect(() => {
-    if (!open) deferredFocus.current = null;
-    else if (enabled && !busy) {
-      // Only finish the opening focus attempt if the user has not moved it.
-      if (
-        deferredFocus.current &&
-        deferredFocus.current === document.activeElement
-      )
-        addressInput.current?.focus();
-      deferredFocus.current = null;
+    if (!open) focusDeferred.current = false;
+    else if (enabled && !busy && focusDeferred.current) {
+      focusDeferred.current = false;
+      const input = addressInput.current;
+      // The user can move focus only inside this modal. Focus elsewhere is the
+      // app's: Settings behind it may take its own after the opening attempt.
+      if (!input?.closest('[role="dialog"]')?.contains(document.activeElement))
+        input?.focus();
     }
   }, [open, enabled, busy]);
   const availability = useCallback(
@@ -1266,7 +1265,7 @@ function CreateCommunity({
       footerGap="compact"
       initialFocus={() => {
         const input = addressInput.current;
-        deferredFocus.current = input?.disabled ? document.activeElement : null;
+        focusDeferred.current = Boolean(input?.disabled);
         return input ?? false;
       }}
       preventClose={creating}

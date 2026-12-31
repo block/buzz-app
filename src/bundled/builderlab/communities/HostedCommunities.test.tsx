@@ -348,6 +348,41 @@ it.each([false, true])(
   },
 );
 
+it("focuses the address when the page behind takes focus while creation loads", async () => {
+  const started = deferred<void>();
+  const ready = deferred<void>();
+  const reply = routes["/api/builderlab/list"];
+  routes["/api/builderlab/list"] = async (body) => {
+    started.resolve();
+    await ready.promise;
+    return reply?.(body);
+  };
+  // Stands for Settings, whose own opening focus can land after the form's.
+  const behind = document.body.appendChild(document.createElement("button"));
+  try {
+    render(
+      <HostedCommunities api={brokerApi} active={() => true} initialCreate />,
+    );
+    let input: HTMLElement;
+    try {
+      await act(async () => started.promise);
+      input = await screen.findByRole("textbox", { name: "Community address" });
+      expect(input).toBeDisabled();
+      // Base UI's opening attempt on the disabled field runs next frame.
+      await act(
+        () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+      );
+      behind.focus();
+      expect(behind).toHaveFocus();
+    } finally {
+      await act(() => ready.resolve());
+    }
+    await waitFor(() => expect(input).toHaveFocus());
+  } finally {
+    behind.remove();
+  }
+});
+
 it.each(["move focus", "cancel"])(
   "preserves %s while direct creation is loading",
   async (action) => {

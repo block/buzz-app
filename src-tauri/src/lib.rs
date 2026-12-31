@@ -11,6 +11,8 @@ use archive::relay_archive;
 mod browser;
 #[cfg(target_os = "macos")]
 mod close_menu;
+#[cfg(target_os = "linux")]
+mod covered_background;
 mod credential_service;
 mod oauth_callback;
 use oauth_callback::OAuthCallbackHost;
@@ -1364,6 +1366,7 @@ pub fn run() {
                 if let Some(main) = app.get_webview_window("main") {
                     main.with_webview(|webview| {
                         use webkit2gtk::{SettingsExt, WebViewExt};
+                        covered_background::skip(&webview.inner());
                         if let Some(settings) = webview.inner().settings() {
                             settings.set_enable_media_stream(true);
                             settings.set_enable_webrtc(true);

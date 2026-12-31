@@ -532,6 +532,9 @@ it("opens as the thread when a slow search passes its limit", () => {
     const view = renderHook(() =>
       useMessageOpening(c.queries, "c", "target", 0, 5_000),
     );
+    // A slow newest page doesn't count: the message may be on it.
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(view.result.current).toBeUndefined();
     c.head();
     act(() => vi.advanceTimersByTime(4_999));
     expect(view.result.current).toBeUndefined();

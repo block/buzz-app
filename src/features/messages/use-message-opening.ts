@@ -27,7 +27,8 @@ export const SEEK_PAGES = 25;
  * decides nothing; a failed read decides on what it has. It decides after
  * its own ensure, with no head or page read in flight. Each request decides
  * once, so later arrivals do not switch it. `request` asks again for the same
- * message. After `limitMs` still undecided, it opens as its thread.
+ * message. Still undecided `limitMs` after the head
+ * page loads, it opens as its thread.
  */
 export function useMessageOpening(
   channels: ChannelQueries,
@@ -100,14 +101,15 @@ export function useMessageOpening(
     // Declined with no read in flight: no page will come.
     else if (!after.refreshing) setDecided({ key, inTimeline: false });
   }, [key, deciding, found, seekable, busy, channels, channelId]);
-  const undecided = !!key && decided?.key !== key;
+  // The head page is always waited for: the newest messages are on it.
+  const searching = deciding && !window.refreshing;
   useEffect(() => {
-    if (!key || !undecided || limitMs === undefined) return;
+    if (!key || !searching || limitMs === undefined) return;
     const timer = setTimeout(
       () => setDecided({ key, inTimeline: false }),
       limitMs,
     );
     return () => clearTimeout(timer);
-  }, [key, undecided, limitMs]);
+  }, [key, searching, limitMs]);
   return key && decided?.key === key ? decided.inTimeline : undefined;
 }

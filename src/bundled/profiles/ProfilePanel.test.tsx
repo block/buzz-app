@@ -24,6 +24,7 @@ import {
 } from "../../features/profiles/target";
 import { ProfilePanel } from "./ProfilePanel";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
+import { OpenTranscriptTab } from "../../features/agents/transcript-tab";
 import { createAgentMemories } from "../../features/agents/memory";
 import { resolveMatch } from "../../plugins/contributions";
 import { parseEntityLink } from "../../features/repos/routes";
@@ -1018,6 +1019,50 @@ it("keeps an unsaved change until the reader chooses to leave it for a transcrip
       screen.getByRole("tab", { name: "Activity", selected: true }),
     ).toBeVisible();
     expect(dispose.offered).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
+  }
+});
+
+it("keeps an unsaved change by showing a listed transcript over the profile", async () => {
+  function Activity() {
+    const openTab = useContext(OpenTranscriptTab);
+    const [over, setOver] = useState(false);
+    const row = { key: "row", channelId: "originating-channel" };
+    return (
+      <>
+        <button type="button" onClick={() => setOver(!openTab(row))}>
+          View transcript
+        </button>
+        {over && <p>Over the profile</p>}
+      </>
+    );
+  }
+  const dispose = renderAgentActivity(
+    [{ title: "Activity", role: "activity", component: Activity }],
+    undefined,
+    "opened",
+  );
+  const user = userEvent.setup();
+  try {
+    const view = screen.getByRole("button", { name: "View transcript" });
+    await user.click(view);
+    expect(dispose.open).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Over the profile")).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Agent profile actions" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    await user.type(screen.getByRole("textbox", { name: "Agent name" }), "!");
+    await user.click(view);
+    expect(screen.getByText("Over the profile")).toBeVisible();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue(
+      "Echo!",
+    );
+    expect(dispose.open).toHaveBeenCalledOnce();
   } finally {
     dispose();
   }

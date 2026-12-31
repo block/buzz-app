@@ -575,10 +575,17 @@ if that desktop app is up and running.
   few communities at a time, so only those alert. Clicking one switches to its
   community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
-  and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list, or the start of
-  a filter's name (`fr`, `bef`) and press Tab to add it. `ask:`
-  sends the query to your default agent as a new chat. Search also finds
+  and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
+  messages in direct messages and group chats with them; `from:@person to:me`
+  finds theirs to you), `in:#channel`,
+  `in:@person`, `is:dm` (direct messages and group chats), `after:`, `before:`,
+  `"exact phrase"` and `-word`; type `?` for the full list, or the start of a
+  filter's name (`fr`, `bef`) and press Tab to add it. A space is fine after
+  `from:`, `to:` and `in:` before an `@name`, and after `in:` before a
+  `#channel` (`from: @name`); write `from:people` and `from:agents` without
+  one. A date that isn't one, such as `after:soon`, or an unknown `is:`, such
+  as `is:saved`, is searched as text, and a note above the results says so.
+  `ask:` sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. While you search for words, **Sort messages** (the arrows in
@@ -633,13 +640,20 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
-- **A Pi agent's provider** is set in **Provider and model**. A provider that
-  signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
-  there: Buzz asks its questions and opens your browser. Keys and sign-ins are
-  saved in Pi's own settings, shared with the `pi` command. After Databricks
-  sign-in, Pi lists supported Claude and GPT endpoints you can query in that
-  workspace. If the workspace list is unavailable, Pi shows its built-in
-  choices. Use **Test connection** to check a model.
+- **Pi providers.** Open a Pi agent's **Provider and model** picker and choose
+  **Manage providers**, or open **Settings → Agent setup → Harness defaults →
+  Pi**. Add a key or sign in once for each provider you want. Changing or
+  removing a saved credential affects all Pi agents and the `pi` command on
+  this computer. Credentials from your environment still apply.
+- **Pi models and thinking.** Pick the agent's provider, model and **Thinking**
+  level when you create it or edit its settings. The choices depend on the
+  model. After Databricks sign-in, Pi lists supported Claude and GPT endpoints
+  you can query in that workspace, or built-in choices if the list is
+  unavailable. Use **Test connection** to check a model. To try a different
+  connected provider, model or effort without changing the agent, use the
+  model control beside **Send**. It applies to the next message, or in a Solo
+  chat until you reset it. Providers marked **(gateway)** use your community's
+  model gateway while the agent is connected to it.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
@@ -673,6 +687,9 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+  A local agent's transcript opens in its own tab, from its working status or
+  the **Activity** tab, and stays open until you close it. **Move to side panel**
+  shows it beside the thread or channel you opened it from.
 - In a local agent's **Settings → Shared channels**, turn on **Minimize my
   mentions** to send top-level messages tagging that agent as thread titles
   when Buzz has loaded another person's profile in that channel. Otherwise,
@@ -744,10 +761,10 @@ if that desktop app is up and running.
   in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
-  it. If the provider can't (for example, it's signed in elsewhere) or an
-  unfinished setup's provider isn't installed, Delete shows the provider's
-  error and offers **Remove from Buzz anyway**. That takes the agent out of
-  Buzz only, so its provider may still hold it.
+  it. If the provider can't (for example, you're signed out of it or it's
+  signed in elsewhere) or an unfinished setup's provider isn't installed,
+  Delete shows the provider's error and offers **Remove from Buzz anyway**.
+  That takes the agent out of Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts
@@ -1245,23 +1262,72 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   setups you started.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
-- **Webhooks** post another service's events, such as PagerDuty incidents,
+- **Integrations** post another service's events, such as PagerDuty incidents,
   into channels as cards. Choose a title marked ↗ to open the event at its
   source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
-  through the community's sign-in server. Where a community runs a webhook
-  gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
-  preview a **Message data expression** with a sample payload before creating
-  the webhook. Open a webhook you own to edit its expressions, reset its
-  signing secret or delete it. The **Webhooks** button in a channel's header
-  chooses which integrations post there and filters them. Both need Buzz
-  desktop, and creating a webhook needs the community to have a sign-in server.
-  Where **Buildkite** is available, add the webhook URL in Buildkite, enable
-  HMAC signatures and select only `build.finished`. Save the webhook token
-  as the signing secret in Buzz. To finish later, reopen the webhook and
-  choose **Reset secret**. Subscribe a channel and complete a build to see
-  its status, pipeline, build number and branch.
+  through the community’s sign-in server. Setup needs Buzz desktop and a
+  community with a webhook gateway.
+
+### Get updates in a channel
+
+Open **Integrations** in the channel header to see what each integration posts.
+Channel managers can choose **Add integration** and search by name or owner.
+Check the owner and sender key. Buzz opens the matching filters when it knows
+the service. If it guessed from the name, use **Change service** to correct it.
+
+For Buildkite, enter pipeline names or links. Press Enter after each or paste
+several separated by commas or new lines. **Branch** and **When** apply to all
+of them. The default is failed builds on any branch. **All events** skips the
+filters. **Advanced** lets you write a custom rule.
+
+Check the summary, then choose **Add to channel**. This adds the sender as a
+member. Choose **Edit** on its row to adjust the filters and **Save changes**.
+**Remove** stops new posts and removes the sender. Existing messages stay. If
+an integration was deleted, its row says so and only offers **Remove**.
+
+### Connect a service
+
+Check **Integrations** for an existing connection. **New integration** or
+the **Create an integration** shortcut starts setup. You need access to the
+service’s webhook settings. You own the integration and manage its settings,
+secret and deletion.
+
+Channels subscribe and filter events by default. Limit sensitive events at
+the service because channel managers can choose all events. If each request
+specifies the destination, enable caller routing under **Advanced** before
+creation. Routing is permanent. For Custom webhooks, send `channel_id` or,
+where the gateway supports name lookup, `channel_name`.
+
+For Buildkite, paste the webhook URL into your organization’s settings,
+enable HMAC signatures and select only `build.finished`. Save its token in Buzz.
+To resume setup on this device, select the integration in **Mine**. Buzz
+remembers the step until delivery is verified, you choose **View integration**
+or you delete the integration. Reenter any unsaved token after a reload.
+
+Reopen an integration to edit expressions, choose
+**Reset secret** or delete it.
+
+### Verify delivery
+
+With channel subscriptions, choose **Create test channel** in **Verify** or
+later on the integration’s page, such as after changing its secret. A temporary private channel receives
+all events from this sender. Trigger an event at the service and watch for
+its post there. For Buildkite, finish a build. If the button is unavailable,
+add the integration to a private channel yourself. If the provider chooses
+the destination, send the event to a private channel the sender has joined.
+
+Keep Buzz open. If Buzz restarts, it checks for unfinished tests on this
+device when you reconnect to the same account and community. Events can still
+arrive in the test channel while Buzz is closed. If the channel has expired,
+create another one.
+
+After the first post, Buzz shows it, removes the
+sender and subscription, and deletes the test channel. You can also choose
+**End test and delete channel** while waiting. Use **Retry cleanup** if a
+step fails. The integration stays active. To stop deliveries to every channel,
+disable the webhook at the service and confirm **Delete integration** in
+Buzz.
 
 ## Troubleshooting
 

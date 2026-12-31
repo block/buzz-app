@@ -1615,10 +1615,11 @@ it.each(["chat", "agent"])(
         },
       );
       if (mode === "agent") {
+        // `core` alone, which never waits behind a listing.
         expect(memoryRead).toHaveBeenCalledWith(
           agent,
           expect.any(AbortSignal),
-          undefined,
+          "core",
           undefined,
         );
         expect(inline).toHaveBeenCalledWith(

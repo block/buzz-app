@@ -5,6 +5,13 @@ import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { ProfileCopyField } from "./ProfilePublicMetadata";
 import { ProfileHeaderTime } from "../../features/profiles/ProfileHeaderTime";
 import { createPortal } from "react-dom";
+import {
+  openedFrom,
+  panelCommunity,
+  useConversationOpener,
+  useTranscriptFocus,
+} from "./transcript-opening";
+import { showsTranscripts } from "./AgentTranscriptPanel";
 import { ProfileInfoBento } from "./ProfileInfoBento";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { historyPresentation } from "../../features/agents/history-presentation";
@@ -32,7 +39,6 @@ import { StatusEditor } from "../../features/user-status/StatusEditor";
 import { useStatusEditor } from "../../features/user-status/useStatusEditor";
 import { useUserStatus } from "../../features/user-status/useUserStatus";
 import { ProfilePublicMetadata } from "./ProfilePublicMetadata";
-import { relayOrigin } from "../../features/communities/destination";
 import type { Navigation } from "../../features/navigation/controller";
 import { ProfileChannels } from "./ProfileChannels";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
@@ -53,22 +59,26 @@ import { RobotIcon, XIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentAvatar } from "../../features/agents/AgentAvatar";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
+import type { ConversationRow } from "../../features/agents/AgentConversations";
+import {
+  OpenTranscriptTab,
+  rowAddress,
+} from "../../features/agents/transcript-tab";
 import { useKnownAgentPubkeys } from "../../features/agents/use-known";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import type { PanelProps } from "../../features/panels/service";
 import {
   claimProfileTranscript,
-  claimTranscriptFocus,
   profileActivityViewKey,
   profileTranscriptInvocation,
   profileTranscriptRequest,
-  readerInputs,
   subscribeProfileTranscripts,
   profileAgentHint,
   profilePanelKey,
   profileTarget,
   type TranscriptInvocation,
+  transcriptTarget,
 } from "../../features/profiles/target";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {
@@ -94,7 +104,6 @@ import type { CommunityReader } from "../../features/communities/service";
 import { agentSections } from "../../features/agents/tabs";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { useAgentSettingsHost } from "../agents/AgentSettingsHost";
-import { conversationOpener } from "../agents/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
@@ -102,41 +111,6 @@ import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 const PhotoButton = motion.create(SurfaceButton);
 const noSubscribe = () => () => {};
 const emptyAgentTypes = Object.freeze([]);
-/** This session's community, which targets opened from the panel stay in. */
-function panelCommunity(scope: string | undefined, viewer: string | undefined) {
-  if (!scope || !viewer || !scope.endsWith(`:${viewer}`)) return undefined;
-  try {
-    return {
-      viewer,
-      communityOrigin: relayOrigin(scope.slice(0, -(viewer.length + 1))),
-    };
-  } catch {
-    // This session has no usable navigation scope.
-    return undefined;
-  }
-}
-
-/** The conversation the profile was opened from. Agents keep a Solo chat or
- * a DM as one conversation, so a message's thread there is not its own. */
-function openedFrom(
-  session: RelaySession,
-  context: PanelProps["context"],
-  invocation?: TranscriptInvocation,
-): AgentViewProps["conversation"] {
-  // A profile opened outside any conversation, such as from a new message.
-  if (!context?.channelId) return undefined;
-  if (invocation?.channelId === context.channelId)
-    return { ...invocation, invocation: true };
-  const kind = session.channels
-    .list()
-    .channels.find((item) => item.id === context.channelId)?.channelType;
-  const whole = kind === "solo" || kind === "dm";
-  return {
-    channelId: context.channelId,
-    ...(context.rootId && !whole && { rootId: context.rootId }),
-  };
-}
-
 /** Optional Info composition for a panel specializing canonical person profiles. */
 export type PersonProfileInfoContent = {
   renderPersonInfo?: ((content: ReactNode) => ReactNode) | undefined;
@@ -182,34 +156,15 @@ export function ProfilePanel({
     invocation: TranscriptInvocation | undefined;
   }>();
   const [offered, setOffered] = useState(0);
-  // The latest opening's message, until its transcript has shown it.
-  const [focus, setFocus] = useState<{
-    opening: number;
-    events: readonly string[];
-    inputs: number;
-  }>();
+  const [shown, claimFocus] = useTranscriptFocus();
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new opening is claimed.
   useEffect(() => {
     const invocation = profileTranscriptInvocation(target);
     const claimed = claimProfileTranscript(target);
     if (claimed === undefined) return;
     setHeld({ opening: claimed, activityKey, contextPlace, invocation });
-    const events = claimTranscriptFocus(claimed);
-    // Claimed as it opens: presses and keys from here on are the reader's own.
-    setFocus(events && { opening: claimed, events, inputs: readerInputs() });
+    claimFocus(claimed);
   }, [asked, target]);
-  const shown = useMemo(
-    () =>
-      focus && {
-        events: focus.events,
-        inputs: focus.inputs,
-        done: () =>
-          setFocus((current) =>
-            current?.opening === focus.opening ? undefined : current,
-          ),
-      },
-    [focus],
-  );
   const pending = asked ?? held?.opening;
   const request =
     pending !== undefined && pending > offered ? pending : undefined;
@@ -225,22 +180,7 @@ export function ProfilePanel({
   );
   const pubkey = profilePanelKey(target) ?? activityKey;
   const owned = useAgent(agents, pubkey ?? "");
-  const pane = useContext(PanelPane);
-  const readyScope =
-    connection.status === "ready" ? connection.scope : undefined;
-  const readyViewer =
-    connection.status === "ready" ? connection.viewer : undefined;
-  const openConversation = useMemo(
-    () =>
-      readyScope && readyViewer
-        ? conversationOpener(
-            navigation,
-            panelCommunity(readyScope, readyViewer),
-            (navigator, opening) => openFromPanel(navigator, opening, pane),
-          )
-        : undefined,
-    [readyScope, readyViewer, navigation, pane],
-  );
+  const openConversation = useConversationOpener(connection, navigation);
   if (!pubkey) return <p>Unsupported profile.</p>;
   if (connection.status !== "ready")
     return <p>Connect to a community to view this profile.</p>;
@@ -376,80 +316,94 @@ function OwnedAgentProfile({
     if (!unsaved.saving) setLeaving(link);
     return false;
   };
+  // A listed session's transcript opens in its own tab, where there are any.
+  // It opens over an unsaved edit instead, which leaving could lose.
+  const openTranscriptTab = (row: ConversationRow) => {
+    const transcript = transcriptTarget(rowAddress(owned.agent.pubkey, row));
+    return (
+      showsTranscripts(agents, owned.agent, session.viewer) &&
+      !unsaved.dirty &&
+      !unsaved.saving &&
+      !!context?.canOpen(transcript) &&
+      !!go(transcript)
+    );
+  };
   return (
-    <AgentSaveState value={reportUnsaved}>
-      <AgentDetails
-        key={discards}
-        historyPresentation={
-          navigation &&
-          address?.kind === "conversation" &&
-          address.detail?.target === target
-            ? historyPresentation(
-                navigation,
-                profileHistoryRoute(target),
-                (selected) => ({
-                  ...address,
-                  detail: {
-                    ...address.detail,
-                    target: profileHistoryTarget(target, selected),
-                  },
-                }),
-                profileHistoryActive(target),
-              )
-            : undefined
-        }
-        agents={agents}
-        communities={communities}
-        agent={owned.agent}
-        type={owned.type}
-        types={types}
-        channels={channels}
-        memories={session.agentMemories}
-        memoryLinks={{ session, registry: linkRenderers, open: openLink }}
-        onRemoved={close}
-        initialActivity={initialActivity}
-        initialTranscript={initialTranscript}
-        close={close}
-        openConversation={openConversation}
-        openLink={context && openLink}
-        canOpenLink={context && ((link) => context.canOpen(link))}
-        conversation={conversation}
-        notice={(hidden) => (
-          <ProfileArchiveNotice
-            session={session}
-            pubkey={pubkey}
-            canOpen={context && ((link) => context.canOpen(link))}
-            open={openLink}
-            hidden={hidden}
-          />
-        )}
-        messageAction={(variant) => (
-          <AgentMessageButton
-            variant={variant}
-            pubkey={pubkey}
-            relay={relay}
-            navigator={navigation}
-            navigation={undefined}
-          />
-        )}
-        openSettings={
-          navigation &&
-          ((section) =>
-            void navigation.open({ version: 1, kind: "settings", section }))
-        }
-      />
-      {leaving && (
-        <DiscardChanges
-          description={`Your unsaved changes to ${owned.agent.name} will be lost.`}
-          onKeep={() => setLeaving(undefined)}
-          onDiscard={() => {
-            setLeaving(undefined);
-            setDiscards((count) => count + 1);
-            go(leaving);
-          }}
+    <OpenTranscriptTab value={openTranscriptTab}>
+      <AgentSaveState value={reportUnsaved}>
+        <AgentDetails
+          key={discards}
+          historyPresentation={
+            navigation &&
+            address?.kind === "conversation" &&
+            address.detail?.target === target
+              ? historyPresentation(
+                  navigation,
+                  profileHistoryRoute(target),
+                  (selected) => ({
+                    ...address,
+                    detail: {
+                      ...address.detail,
+                      target: profileHistoryTarget(target, selected),
+                    },
+                  }),
+                  profileHistoryActive(target),
+                )
+              : undefined
+          }
+          agents={agents}
+          communities={communities}
+          agent={owned.agent}
+          type={owned.type}
+          types={types}
+          channels={channels}
+          memories={session.agentMemories}
+          memoryLinks={{ session, registry: linkRenderers, open: openLink }}
+          onRemoved={close}
+          initialActivity={initialActivity}
+          initialTranscript={initialTranscript}
+          close={close}
+          openConversation={openConversation}
+          openLink={context && openLink}
+          canOpenLink={context && ((link) => context.canOpen(link))}
+          conversation={conversation}
+          notice={(hidden) => (
+            <ProfileArchiveNotice
+              session={session}
+              pubkey={pubkey}
+              canOpen={context && ((link) => context.canOpen(link))}
+              open={openLink}
+              hidden={hidden}
+            />
+          )}
+          messageAction={(variant) => (
+            <AgentMessageButton
+              variant={variant}
+              pubkey={pubkey}
+              relay={relay}
+              navigator={navigation}
+              navigation={undefined}
+            />
+          )}
+          openSettings={
+            navigation &&
+            ((section) =>
+              void navigation.open({ version: 1, kind: "settings", section }))
+          }
         />
-      )}
-    </AgentSaveState>
+        {leaving && (
+          <DiscardChanges
+            description={`Your unsaved changes to ${owned.agent.name} will be lost.`}
+            onKeep={() => setLeaving(undefined)}
+            onDiscard={() => {
+              setLeaving(undefined);
+              setDiscards((count) => count + 1);
+              go(leaving);
+            }}
+          />
+        )}
+      </AgentSaveState>
+    </OpenTranscriptTab>
   );
 }
 

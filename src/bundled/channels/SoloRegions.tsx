@@ -19,6 +19,7 @@ import {
 } from "../../features/channel-navigation/SoloDestination";
 import {
   useContext,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -118,6 +119,7 @@ export function SoloRegions({
   const localPendingClick = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  useEffect(() => () => clearTimeout(localPendingClick.current), []);
   const pendingClick = sharedPendingClick ?? localPendingClick;
   const snapshot = useSoloNavigation(session);
   const service = soloNavigationFor(session);

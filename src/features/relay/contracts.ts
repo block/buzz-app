@@ -363,6 +363,9 @@ export interface ChannelQueries {
   /** Changes when discovery publishes new access or metadata evidence.
    * Message previews and activity do not change this revision. */
   discoveryRevision?(): number;
+  /** Counts losses of access to any channel, listed or not. `subscribeList`
+   * tells when it changes. */
+  accessLosses?(): number;
   /** Bounded discovery lookup; never inserts public previews into list(). */
   get?(channelId: string): ChannelSummary | undefined;
   resolve?(

@@ -4747,9 +4747,11 @@ it("passes the model and effort its owner asked for, and no other", async () => 
       asked("model", viewer, ["model", bot, "deep"], ["effort", bot, "max"]),
       asked("mismatch", viewer, ["model", bot, "deep"], ["effort", bot, "low"]),
       asked("unknown", viewer, ["model", bot, "gone"], ["effort", bot, "low"]),
+      // An ID from when the model was on another provider.
+      asked("earlier", viewer, ["model", bot, "other/deep"]),
     ],
   });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(7));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(8));
   expect(run.mock.calls[0]?.[0]).not.toHaveProperty("session");
   expect(
     run.mock.calls.map(([{ model, effort }]) => ({ model, effort })),
@@ -4762,6 +4764,7 @@ it("passes the model and effort its owner asked for, and no other", async () => 
     { model: "deep", effort: "max" },
     { model: "deep", effort: undefined },
     { model: undefined, effort: "low" },
+    { model: "deep", effort: undefined },
   ]);
 });
 
@@ -10251,6 +10254,47 @@ it("keeps core memory an agent writes through its handle, and refreshes it when 
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(reads + 1));
   await settle();
   await expect(service.core(bot)).resolves.toBe("after");
+});
+
+it("reads core again after a write that may or may not have been stored", async () => {
+  const { service, native, memories, run, emit, ctx } = await setup();
+  const pages = bundledAgents(ctx);
+  await service.create({ type: "example/echo", name: "Echo" });
+  const agent = service.snapshot().agents.find((item) => item.pubkey === bot);
+  if (!agent) throw new Error("No agent");
+  // Stored, but the reply is lost.
+  native.remember.mockImplementation(async (member, _slug, body) => {
+    if (body !== null) memories.set(member.pubkey, body);
+    throw new Error("unconfirmed");
+  });
+  memories.set(bot, "before");
+  await expect(service.core(bot)).resolves.toBe("before");
+  await expect(
+    pages.writeMemory(agent, "core", "owner's", await memoryVersion("before")),
+  ).rejects.toThrow("may or may not have been saved");
+  await expect(service.core(bot)).resolves.toBe("owner's");
+  // The same for the agent's own write.
+  let wrote: Promise<unknown> = Promise.resolve();
+  run.mockImplementationOnce(async ({ agent }) => {
+    wrote = agent.remember("core", "agent's", 0);
+    await wrote.catch(() => {});
+    await new Promise<void>(() => {});
+  });
+  emit({
+    events: [
+      event("m1", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  await expect(wrote).rejects.toThrow("unconfirmed");
+  await expect(service.core(bot)).resolves.toBe("agent's");
 });
 
 /** The Agents service as a bundled plugin, such as the Agents page, sees it. */

@@ -113,6 +113,8 @@ export type SearchGroup = {
   total?: number;
   empty?: ReactNode;
   notice?: ReactNode;
+  /** Put the notice above the rows: it says how they were searched for. */
+  noticeFirst?: boolean;
   /** Non-interactive visual status; callers own its live announcement. */
   headingStatus?: string | undefined;
   /** Why the group sits where it does, e.g. "Exact name". */
@@ -1237,6 +1239,12 @@ export function SearchChoices({
                 }
                 aria-pressed={scoped?.label === group?.label}
                 aria-controls={peekPanelId(undefined)}
+                // A click leaves the arrows and Enter working in the field.
+                // Chosen from the keyboard, the group keeps focus.
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  input.current?.focus();
+                }}
                 onClick={() => {
                   if (scoped?.label !== group?.label)
                     showScope(group?.label, false);
@@ -1318,6 +1326,7 @@ export function SearchChoices({
                       destinations,
                       empty,
                       notice,
+                      noticeFirst,
                       headingStatus,
                       why,
                       reranked,
@@ -1437,6 +1446,19 @@ export function SearchChoices({
                               </div>
                             )}
                             <div className="navigation-section-rows">
+                              {notice && noticeFirst && (
+                                <div
+                                  role={hasControls ? "row" : "presentation"}
+                                >
+                                  <div
+                                    role={
+                                      hasControls ? "gridcell" : "presentation"
+                                    }
+                                  >
+                                    {notice}
+                                  </div>
+                                </div>
+                              )}
                               {virtual ? (
                                 // Only the rows near the view are drawn; the
                                 // highlighted one stays, for the field to point at.
@@ -1456,7 +1478,7 @@ export function SearchChoices({
                                   renderRow(row, multiline),
                                 )
                               )}
-                              {(notice ||
+                              {((notice && !noticeFirst) ||
                                 (!destinations.length && !headingStatus)) && (
                                 <div
                                   role={hasControls ? "row" : "presentation"}
@@ -1466,7 +1488,7 @@ export function SearchChoices({
                                       hasControls ? "gridcell" : "presentation"
                                     }
                                   >
-                                    {notice}
+                                    {!noticeFirst && notice}
                                     {!destinations.length && (
                                       <p className="search-palette-group-empty">
                                         {empty ?? "No matching results."}

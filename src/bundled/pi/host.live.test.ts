@@ -23,7 +23,7 @@ const DEPS = process.env.PI_DEPS;
 const run = promisify(execFile);
 
 /** Serves the plugin's side over in-process streams, as Buzz would. */
-const DRIVER = `
+const HOST_FIXTURE = `
 import { spawn } from "node:child_process";
 import { rm, utimes, writeFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
@@ -134,7 +134,11 @@ const turn = (request, text) => ({ agent, key: "chan/root", at: 100, context: { 
 const held = () => { let release; const gate = new Promise((resolve) => (release = resolve)); return { gate, release }; };
 const abortable = (gate, signal) => Promise.race([gate, new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))]);
 const started = (events, request) => new Promise((resolve) => { const check = () => events.some((event) => event.type === "placed" && event.request === request) ? resolve() : setTimeout(check, 5); check(); });
+`;
 
+const DRIVER =
+  HOST_FIXTURE +
+  `
 let pi = start();
 await pi.rpc("open", { agent, tools });
 // A provider only a Pi package adds is not one Buzz's Pi has.
@@ -675,6 +679,83 @@ await pi.stop();
 console.log(JSON.stringify(out));
 `;
 
+const RECOVERY_DRIVER =
+  HOST_FIXTURE +
+  `
+const second = "a".repeat(64);
+const first = "1".repeat(64), later = "2".repeat(64), ignored = "3".repeat(64);
+const newRequest = "4".repeat(64), elsewhere = "5".repeat(64);
+const delivery = (request, text, key = request, who = agent) => ({
+  ...turn(request, text), key, agent: who, context: { channel: "chan", root: key },
+});
+const wait = (pi, delivered, who = agent) =>
+  pi.rpc("wait", { agent: who, submission: delivered.submission, request: delivered.request });
+let pi = start();
+for (const who of [agent, second]) await pi.rpc("open", { agent: who, tools, appRun: "before" });
+const paused = held(), entered = held();
+let remaining = 7;
+const leave = async (_context, options) => {
+  if (--remaining === 0) entered.release();
+  await abortable(paused.gate, options?.signal);
+  return fauxAssistantMessage("Late reply");
+};
+faux.setResponses(Array.from({ length: remaining }, () => leave));
+const before = await Promise.all([
+  pi.rpc("deliver", delivery(first, "first authorized mention")),
+  pi.rpc("deliver", delivery(later, "second authorized mention")),
+  pi.rpc("deliver", delivery(ignored, "unapproved mention")),
+  pi.rpc("once", turn("timer/one", "timer")),
+  pi.rpc("once", turn("watch/one", "watch")),
+  pi.rpc("deliver", delivery("plugin/one", "plugin wake")),
+  pi.rpc("deliver", delivery(elsewhere, "other agent", elsewhere, second)),
+]);
+await entered.gate;
+await pi.stop();
+
+pi = start();
+out.startup = await Promise.all([agent, second].map((agent) =>
+  pi.rpc("open", { agent, tools, appRun: "after" }),
+));
+const calls = faux.state.callCount;
+faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Answered")));
+const resumed = await pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resumed: true });
+const others = await Promise.all([
+  pi.rpc("deliver", { ...delivery(later, "continue second"), resumed: true }),
+  pi.rpc("deliver", delivery(newRequest, "new message")),
+  pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resumed: true }),
+]);
+out.settled = await Promise.all([wait(pi, resumed), wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
+out.submissions = [resumed, ...others];
+out.original = before;
+out.discarded = await Promise.all(before.slice(1, 6).map((item) => wait(pi, item)));
+out.calls = faux.state.callCount - calls;
+
+// The owner can still choose Resume after a newer turn discarded the old
+// native submission. A repeated delivery finds the replacement by request.
+faux.setResponses([fauxAssistantMessage("Manually resumed")]);
+const manual = { ...delivery(ignored, "continue unapproved mention"), resumed: true };
+const firstManual = await pi.rpc("deliver", manual);
+const duplicate = await pi.rpc("deliver", manual);
+out.manual = [firstManual, duplicate, await wait(pi, firstManual)];
+
+// The same Buzz runtime can lose its Pi host without losing a live turn.
+const live = held(), liveEntered = held();
+faux.setResponses([async (_context, options) => {
+  liveEntered.release();
+  await abortable(live.gate, options?.signal);
+  return fauxAssistantMessage("Late reply");
+}]);
+const unfinished = await pi.rpc("deliver", delivery("6".repeat(64), "live mention"));
+await liveEntered.gate;
+await pi.stop();
+pi = start();
+out.reopen = await pi.rpc("open", { agent, tools, appRun: "after" });
+faux.setResponses([fauxAssistantMessage("Recovered live turn")]);
+out.live = await wait(pi, unfinished);
+await pi.stop();
+console.log(JSON.stringify(out));
+`;
+
 /** Loads the Pi packages in a Pi folder's settings, then runs a turn on the
  * provider one adds, as the host does when Buzz starts it. A package that
  * hangs is in a Pi folder of its own, loaded with a short limit. */
@@ -866,6 +947,51 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       folders.map((folder) => rm(folder, { recursive: true, force: true })),
     );
   });
+
+  it("continues only approved mentions and starts dropped requests again when resumed", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "buzz-pi-recovery-"));
+    folders.push(folder);
+    await symlink(
+      join(DEPS ?? "", "node_modules"),
+      join(folder, "node_modules"),
+    );
+    await writeFile(join(folder, "host.mjs"), host);
+    await writeFile(join(folder, "driver.mjs"), RECOVERY_DRIVER);
+    const { stdout } = await run(
+      process.execPath,
+      [join(folder, "driver.mjs"), folder],
+      { cwd: folder, timeout: 20_000 },
+    );
+    const out = JSON.parse(stdout.trim());
+    expect(out.startup).toMatchObject([
+      { recoveryNeeded: true },
+      { recoveryNeeded: true },
+    ]);
+    expect(out.original[0]).toMatchObject(out.submissions[0]);
+    expect(out.submissions[1]).toMatchObject({
+      conversation: out.original[1].conversation,
+    });
+    expect(out.submissions[1].submission).not.toBe(out.original[1].submission);
+    expect(out.original[6]).toMatchObject(out.submissions[3]);
+    expect(out.settled.map(({ status }: { status: string }) => status)).toEqual(
+      Array(4).fill("done"),
+    );
+    expect(out.discarded).toEqual(
+      Array(5).fill({ status: "unanswered", reason: "aborted" }),
+    );
+    expect(out.calls).toBe(4);
+    expect(out.manual[0]).toEqual(out.manual[1]);
+    expect(out.manual[0].conversation).toBe(out.original[2].conversation);
+    expect(out.manual[2]).toMatchObject({
+      status: "done",
+      text: "Manually resumed",
+    });
+    expect(out.reopen).toMatchObject({ recoveryNeeded: false });
+    expect(out.live).toMatchObject({
+      status: "done",
+      text: "Recovered live turn",
+    });
+  }, 25_000);
 
   it("runs, steers, ends and resumes turns", async () => {
     const folder = await mkdtemp(join(tmpdir(), "buzz-pi-live-"));

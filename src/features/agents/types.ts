@@ -1424,10 +1424,10 @@ export type AgentType<Config = unknown> = {
   ): Promise<Uint8Array>;
   /** Per-run deadline in milliseconds, up to 30 minutes; defaults to 60 seconds. */
   timeoutMs?: number;
-  /** Its turns run in this page, so closing or reloading the app stops them.
-   * With this, a mention turn still working or waiting then is kept, and given
-   * to `run` marked `resumed` if the owner chooses to resume it, to carry on in
-   * the conversation's saved session, or in a new one shown the conversation. */
+  /** Closing or reloading the app stops its turns. Buzz keeps each mention
+   * still working or waiting and gives it to `run` marked `resumed` when the
+   * owner resumes it or automatic resume allows it. A harness with durable
+   * work must wait for that delivery before continuing an interrupted turn. */
   resumes?: boolean;
   /** Calls `listener` when the harness can sign in again, such as after a
    * sign-in finishes (never when credentials go), with which agents that

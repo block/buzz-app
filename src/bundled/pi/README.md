@@ -173,11 +173,14 @@ Responses transport is verified.
 - Pi packages load from a local folder or from where `pi install npm:…`
   put them, never from git, and only their `pi.durable` parts, when the host
   starts. See [`EXTENSIONS.md`](EXTENSIONS.md).
-- Runs left unfinished when the app quit continue at the next turn. A
-  mention's run posts only what the agent sends, plus a report if it fails,
-  and shows no steps; its thread's session controls interrupt it. An
-  unaddressed watch's or timer's run is ended, and so is a plugin wake's
-  unless a run that continues shares its conversation.
+- At startup, Buzz offers to resume interrupted Pi mentions. With
+  **Resume interrupted agents automatically** on, eligible requests resume
+  without asking. A resumed request can rejoin its unfinished Pi run when
+  that run can continue on its own. Otherwise Pi uses the saved conversation
+  to pick up the work. Requests waiting for Resume or Dismiss stay paused
+  when a new message arrives. Watch, timer and plugin wake runs end with
+  the app. An unfinished mention saved only by an older version of Pi in
+  Buzz keeps its transcript and can be retried by sending a new message.
 - When the app quits or the host stops during a Buzz tool call, Pi tells the
   model the call may have run, so a `send` it makes again may be posted
   twice. A Stop or Interrupt ends the run instead.

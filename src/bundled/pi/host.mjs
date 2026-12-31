@@ -654,6 +654,17 @@ const Notices = defineDoc({
   initial: () => ({}),
   checkpointWhen,
 });
+/** The Buzz runtime that last let this store schedule work. A Pi host
+ * restarted by that runtime can recover its live deliveries. */
+const Recovery = defineDoc({
+  kind: "buzz.recovery",
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen,
+});
+const mentionRequest = (request) =>
+  request?.replace(/^(?<id>[0-9a-f]{64})\/resume\/\d+$/, "$<id>");
 /** The entry a noted turn that failed before Pi placed its prompt leaves in
  * its conversation: the notice and that failure. Pi shows a model nothing of
  * an entry of only a kind and data. */
@@ -2136,6 +2147,7 @@ export function serve({
         });
       }
       const live = await harness.inspect(context);
+      opened.recovery = (await harness.snapshot(Recovery, context)) ?? {};
       for (const submission of live.submissions)
         conversations.add(submission.conversationId);
       await prune(harness, live);
@@ -2510,7 +2522,11 @@ export function serve({
     const submission = await opened.harness.submission(id, context);
     const record = await submission?.status(context);
     return record?.requestId && record.entry
-      ? { type: "placed", request: record.requestId, entry: record.entry }
+      ? {
+          type: "placed",
+          request: mentionRequest(record.requestId),
+          entry: record.entry,
+        }
       : undefined;
   }
 
@@ -2918,6 +2934,102 @@ export function serve({
     return { submission: submission.id, conversation: conversation.id };
   }
 
+  /** All of an agent's conversations share one scheduler. Before any
+   * progress in a new Buzz runtime, withdraw old inputs and mark old tasks
+   * aborted while scheduling is still paused. Only this delivery can
+   * authorize keeping an old input. A run shared with other placed inputs
+   * has to end before the authorized request can be submitted again. */
+  async function recover(opened, resume) {
+    if (!opened.appRun || opened.recovery.appRun === opened.appRun) return;
+    opened.recovering ??= recoverPreviousApp(opened, resume).catch((error) => {
+      delete opened.recovering;
+      throw error;
+    });
+    await opened.recovering;
+  }
+
+  async function recoverPreviousApp(opened, resume) {
+    const { harness, appRun } = opened;
+    const { scheduling, submissions, tasks } = await harness.inspect(context);
+    if (scheduling !== "paused")
+      throw new Error(
+        "Pi started scheduling before interrupted work was checked",
+      );
+    const discarded = new Set(opened.recovery.discarded);
+    const places = resume && (await harness.snapshot(Places, context));
+    const conversation = places?.[resume?.key]?.conversation;
+    const candidate = submissions.findLast(
+      (input) =>
+        input.conversationId === conversation &&
+        input.type === "input" &&
+        mentionRequest(input.requestId) === resume?.request &&
+        !discarded.has(input.id),
+    );
+    const owners = new Map(tasks.map(({ record }) => [record.id, record]));
+    const belongs = (record) => {
+      if (candidate?.status !== "placed") return false;
+      for (let task = record; task; task = owners.get(task.owner))
+        if (
+          !task.abortRequested &&
+          task.conversationId === conversation &&
+          [task.trace, ...(task.links ?? [])].some(
+            (trace) => trace?.buzz === candidate.requestId,
+          )
+        )
+          return true;
+      return false;
+    };
+    const kept =
+      candidate &&
+      !submissions.some(
+        (input) =>
+          input !== candidate &&
+          input.status === "placed" &&
+          input.conversationId === conversation,
+      ) &&
+      (candidate.status !== "placed" ||
+        tasks.some(({ record }) => belongs(record)))
+        ? candidate
+        : undefined;
+    const liveDiscarded = [];
+    for (const input of submissions) {
+      if (input === kept || input.type === "write") continue;
+      await harness.abortSubmission(input.id, context, input.conversationId);
+      if (input.status === "placed") liveDiscarded.push(input.id);
+    }
+    for (const { record } of tasks)
+      if (!kept || !belongs(record))
+        await harness.abortTask(record.id, context);
+    const recovery = { appRun, discarded: liveDiscarded };
+    await harness.commit(async (tx) => {
+      Object.assign(await tx.doc(Recovery), recovery);
+    }, context);
+    opened.recovery = recovery;
+  }
+
+  /** An aborted input keeps its request ID. A resumed delivery can submit
+   * again in this conversation, with a stable ID across interrupted RPCs. */
+  async function submissionFor(opened, conversation, request, resumed) {
+    let id = request;
+    while (true) {
+      const held = await opened.storage.submissionByRequest(
+        conversation,
+        id,
+        context,
+      );
+      if (!held || !resumed) return { id, held };
+      if (
+        opened.recovery.discarded?.includes(held.id) &&
+        held.status === "placed"
+      ) {
+        const submission = await opened.harness.submission(held.id, context);
+        await submission.wait(context);
+      } else if (held.status !== "unanswered" || held.reason !== "aborted")
+        return { id, held };
+      id = `${request}/resume/${held.id}`;
+    }
+  }
+
   const methods = {
     async review(turn) {
       if (protectedAgent)
@@ -3133,9 +3245,10 @@ export function serve({
         : { ok: true, message: `Connected to ${model.modelId}` };
     },
     /** Opens the agent's storage, once, with its Buzz tools as they are now. */
-    async open({ agent, tools, hint, credential, compactAt, mcp }) {
+    async open({ agent, tools, hint, credential, compactAt, mcp, appRun }) {
       if (credential) credentials.set(agent, credential);
       const opened = await opening(agent);
+      if (appRun) opened.appRun = appRun;
       // Before anything resumes a run left unfinished.
       opened.compaction.use(compactAt);
       const listed = JSON.stringify([tools, hint]);
@@ -3144,7 +3257,10 @@ export function serve({
         opened.tools = listed;
       }
       if (mcp) await startMcp(opened, mcp);
-      return { mcpFailed: opened.mcp?.failed ?? {} };
+      return {
+        mcpFailed: opened.mcp?.failed ?? {},
+        recoveryNeeded: !!appRun && opened.recovery.appRun !== appRun,
+      };
     },
     /** The agent's Buzz conversations: each key's Pi conversation, and the
      * newest message it has been shown. Storage opened only to be read runs
@@ -3259,6 +3375,7 @@ export function serve({
       notice,
       refresh,
       gatewayTurn,
+      resumed,
       ...turn
     }) {
       const tools = {
@@ -3267,7 +3384,8 @@ export function serve({
       };
       // Listed as it arrives, so an Interrupt or a Stop that comes while it
       // waits, or while it is prepared, withdraws a gateway one.
-      const waiting = { request: turn.request };
+      const request = turn.request;
+      const waiting = { request };
       const unlist = listed(agent, key, waiting);
       let opened;
       try {
@@ -3282,6 +3400,8 @@ export function serve({
       const prior = opened.queues.get(key);
       const delivered = (async () => {
         await prior?.catch(() => undefined);
+        if (waiting.interrupted) return false;
+        await recover(opened, resumed ? { key, request } : undefined);
         const { harness } = opened;
         const place = (await harness.snapshot(Places, context))?.[key];
         let conversation =
@@ -3335,10 +3455,12 @@ export function serve({
               seen: Math.max(at, places[key]?.seen ?? 0),
             };
           }, context);
-          return submitted;
+          return turn.request === request
+            ? submitted
+            : { ...submitted, request: turn.request };
         };
         const prompt = refresh
-          ? (steers) => call("prompt", { agent, request: turn.request, steers })
+          ? (steers) => call("prompt", { agent, request, steers })
           : undefined;
         let bound;
         try {
@@ -3350,11 +3472,13 @@ export function serve({
           // and its prompt is not built again, so notes it would take stay
           // for the next turn. Its run, continuing, reads the memory and
           // messages it was given.
-          const held = await opened.storage.submissionByRequest(
+          const { id, held } = await submissionFor(
+            opened,
             conversation.id,
-            turn.request,
-            context,
+            request,
+            resumed,
           );
+          turn = { ...turn, request: id };
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
@@ -3475,6 +3599,7 @@ export function serve({
      * it is watched only for its usage, until it settles. */
     async once({ agent, gatewayTurn, ...turn }) {
       const opened = await agentOf(agent);
+      await recover(opened);
       opened.compaction.use(turn.compactAt);
       const conversation = await opened.harness.createConversation(
         { ownership: { kind: "ownerless" } },
@@ -3516,7 +3641,9 @@ export function serve({
           ({ id, type, conversationId, requestId }) => {
             const place = opened.contexts.get(conversationId);
             // A reset intent's write has a request id too.
-            return requestId && type === "input"
+            return requestId &&
+              type === "input" &&
+              !opened.recovery.discarded?.includes(id)
               ? [
                   {
                     submission: id,
@@ -3524,7 +3651,10 @@ export function serve({
                     ...(keys.has(conversationId)
                       ? { key: keys.get(conversationId) }
                       : {}),
-                    request: requestId,
+                    request: mentionRequest(requestId),
+                    ...(mentionRequest(requestId) !== requestId
+                      ? { durableRequest: requestId }
+                      : {}),
                     ...(replies[requestId]
                       ? { reply: replies[requestId] }
                       : {}),
@@ -3564,6 +3694,7 @@ export function serve({
       // Its run is in Pi's storage: the plugin opens the agent again.
       if (failed.has(agent)) return { status: "reopen" };
       const opened = await agentOf(agent);
+      await recover(opened);
       const result = await settle(opened, submission);
       if (
         request &&
@@ -3585,7 +3716,9 @@ export function serve({
       return result;
     },
     async abort({ agent, conversation }) {
-      const { harness } = await agentOf(agent);
+      const opened = await agentOf(agent);
+      await recover(opened);
+      const { harness } = opened;
       await (await harness.conversation(conversation, context))?.abort(context);
     },
     /** A session control on a conversation key's Pi conversation, if it has
@@ -3598,6 +3731,7 @@ export function serve({
       // would end with it.
       if (action === "interrupt") withdrawPending(agent, key);
       const opened = await agentOf(agent);
+      await recover(opened);
       const { harness } = opened;
       const find = async () => {
         const place = (await harness.snapshot(Places, context))?.[key];

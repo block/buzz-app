@@ -69,7 +69,29 @@ export type SavedConversation = Readonly<{
   /** New session was asked for, until a session replacing the newest one
    * is saved. */
   next?: "new";
+  /** With `reopens`: the newest session's last turn ended cleanly, so its
+   * next message may reopen it. */
+  clean?: Clean;
 }>;
+/** A session that ended its last turn cleanly: what it had been shown and
+ * the setup it ran on. */
+export type Clean = Readonly<{
+  id: string;
+  covered: number;
+  setup: string;
+  effort?: string;
+}>;
+const cleanOf = (value: unknown): Clean | undefined => {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, covered, setup, effort } = value as Record<string, unknown>;
+  if (typeof id !== "string" || !id || id.length > SESSION_ID_LIMIT)
+    return undefined;
+  if (typeof covered !== "number" || !Number.isFinite(covered))
+    return undefined;
+  if (typeof setup !== "string") return undefined;
+  if (effort !== undefined && typeof effort !== "string") return undefined;
+  return { id, covered, setup, ...(effort ? { effort } : {}) };
+};
 /** The longest session id kept; longer ones are taken as damaged. */
 const SESSION_ID_LIMIT = 256;
 
@@ -85,14 +107,17 @@ export function savedConversation(
   value: unknown,
 ): SavedConversation | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { at, sessions, next } = value as {
+  const { at, sessions, next, clean } = value as {
     at?: unknown;
     sessions?: unknown;
     next?: unknown;
+    clean?: unknown;
   };
   if (!validTime(at)) return undefined;
+  const marked = cleanOf(clean);
   const kept = {
     at,
+    ...(marked ? { clean: marked } : {}),
     // Kept as stored, however damaged, for `association` to refuse.
     ...("binding" in value ? { binding: value.binding } : {}),
     ...(next === "new" ? { next: "new" as const } : {}),
@@ -166,6 +191,9 @@ export type SessionStore = {
     }>,
   ): void;
   drop?(key: string): void;
+  /** With `reopens`: sets or clears the conversation's clean mark, keeping
+   * the rest; whether it was written and reads back so. */
+  mark?(key: string, clean: Clean | undefined): boolean;
 };
 
 /** Where a session's process comes from. */
@@ -290,6 +318,15 @@ export type SessionsOptions<S = unknown> = Readonly<{
   /** Called when a conversation's session opens, is sent a message, or
    * closes. */
   onChange?(): void;
+  /** Opt-in, unpinned: a conversation's next session reopens its saved one
+   * when that one's last turn ended cleanly on the same setup. */
+  reopens?: Readonly<{
+    /** What a session opened on `launch` in `cwd` runs on; a saved one
+     * reopens only on the same. */
+    setup(launch: Launch, cwd: string): string;
+    /** Whether saved session `id` may load in `process`. */
+    loads(id: string, process: AcpProcess): Promise<boolean>;
+  }>;
   /** Opt-in: an opening conversation resumes its saved record, through
    * `store.load`, when its `context` matches the pinned one. */
   resume?: true;
@@ -369,6 +406,10 @@ type Live = {
   at: number;
   timer?: ReturnType<typeof setTimeout>;
   retained?: boolean;
+  /** With `reopens`: the setup it runs on, saved with its clean mark. */
+  setup?: string;
+  /** Reopened from a clean mark, already shown what that mark covers. */
+  reopened?: boolean;
 };
 type Opened = Promise<{ live: Live; settled?: Promise<Settled> }>;
 
@@ -428,6 +469,13 @@ export class AgentSessions<S = unknown> {
   /** Conversations that have had a session, whose next new one may have been
    * prompted for the old one. */
   private readonly had = new Set<string>();
+  /** With `reopens`: what the message opening each conversation's session
+   * allows: no reopen for a request that was cut off, and the thinking level
+   * it runs on. */
+  private readonly wanted = new Map<
+    string,
+    Readonly<{ reopen: boolean; effort?: string }>
+  >();
   private disposed = false;
 
   private readonly stopped: Settled;
@@ -635,8 +683,12 @@ export class AgentSessions<S = unknown> {
       kept,
       build,
       route,
+      reopen = true,
       ...activity
     }: Readonly<{
+      /** With `reopens`: false for a request that was cut off, which never
+       * reopens a saved session. */
+      reopen?: boolean;
       /** With `pin`: builds the turn's prompt when it is sent, from the
        * session's boundary, in place of `text`. */
       build?: BuildPrompt<S>;
@@ -807,6 +859,8 @@ export class AgentSessions<S = unknown> {
       if (!first && fresh) text = await fresh();
       // Naming costs a model call: the harness names only the conversation's start.
       const naming = first ? named : undefined;
+      if (this.options.reopens)
+        this.wanted.set(key, { reopen, ...(effort ? { effort } : {}) });
       let live: Live;
       try {
         live = await this.open(
@@ -859,7 +913,8 @@ export class AgentSessions<S = unknown> {
           ...(current ? { current } : {}),
           ...(refresh
             ? {
-                refresh: () => refresh(!first),
+                // A reopened session was shown what its mark covers.
+                refresh: () => refresh(!first && !live.reopened),
               }
             : {}),
         },
@@ -1060,8 +1115,17 @@ export class AgentSessions<S = unknown> {
     const reset = saved?.next === "new";
     // A later message's session follows this one, as after any other.
     this.had.add(key);
+    // With `reopens`, an unbound session loads only once, on a clean mark;
+    // one held work bound loads as before.
+    const newest = reset ? undefined : saved?.sessions?.[0];
+    const loadable =
+      newest !== undefined &&
+      this.options.reopens &&
+      association(saved) === undefined
+        ? this.consume(key)?.id
+        : newest;
     return await work({
-      saved: reset ? undefined : saved?.sessions?.[0],
+      saved: loadable,
       reset,
       binding: reset ? undefined : association(saved),
       keep: (id, binding) => {
@@ -1652,17 +1716,18 @@ export class AgentSessions<S = unknown> {
     const room = pool.take(slot, !untimed);
     let opened: AcpSession | undefined;
     const tags = this.options.tags?.(conversation);
-    const open = (resume?: string) =>
+    const open = (resume?: string, load?: string) =>
       process.open({
         ...(tags ? { tags } : {}),
         onSession: (session) => (opened = session),
         cwd,
         systemPrompt: launch.systemPrompt,
         ...(title ? { title } : {}),
-        ...(named && !resume ? { named } : {}),
+        ...(named && !resume && !load ? { named } : {}),
         tools: this.options.tools,
         choice: this.options.choice,
         ...(resume ? { resume } : {}),
+        ...(load ? { load } : {}),
         ...(untimed ? { untimed } : {}),
         ...(launch.mcp ? { mcp: launch.mcp } : {}),
         ...(launch.subagents ? { subagents: true } : {}),
@@ -1682,8 +1747,8 @@ export class AgentSessions<S = unknown> {
     };
     // Untimed, it may never answer, and `shutdown` waits for it: stopping
     // gives up on it instead, as the process stopping next ends it.
-    const start = (resume?: string) => {
-      const opening = open(resume);
+    const start = (resume?: string, load?: string) => {
+      const opening = open(resume, load);
       if (!untimed) return opening;
       return Promise.race([
         opening,
@@ -1693,10 +1758,35 @@ export class AgentSessions<S = unknown> {
       ]);
     };
     let session: AcpSession | undefined;
+    const { reopens } = this.options;
+    const wanted = this.wanted.get(key);
+    this.wanted.delete(key);
+    const setup =
+      reopens && conversation !== undefined
+        ? reopens.setup(launch, cwd)
+        : undefined;
+    let reopened: Clean | undefined;
     try {
       await room;
       if (pinned)
         session = await this.resume(key, pinned, start, discard, process);
+      else if (setup !== undefined && wanted?.reopen !== false) {
+        reopened = await this.reopenable(key, setup, process, wanted?.effort);
+        if (reopened)
+          try {
+            session = await start(undefined, reopened.id);
+          } catch (error) {
+            // Its mark is consumed: a new session opens, in a process that
+            // runs, as a timed-out load stops the one it ran in.
+            console.warn(
+              `${this.options.label} could not reopen a session`,
+              error,
+            );
+            discard();
+            pool.release(slot);
+            return this.start(key, title, use, named, pinned, untimed, signal);
+          }
+      }
       session ??= await start().catch(async (error: unknown) => {
         // Other plugins hold servers too: make room once, and try again.
         const room =
@@ -1731,7 +1821,12 @@ export class AgentSessions<S = unknown> {
       systemPrompt: launch.systemPrompt,
       slot,
       at: Date.now(),
+      ...(setup !== undefined ? { setup } : {}),
+      ...(reopened ? { reopened: true } : {}),
     };
+    // Only once it has loaded is what its mark covers what it was shown.
+    if (reopened)
+      this.shown.set(key, Math.max(reopened.covered, this.shown.get(key) ?? 0));
     // Each turn runs on the current prompt. The session runs these one at a
     // time, so an older prompt never lands after a newer one. A failure fails
     // that turn undelivered, as a rule it no longer has would not hold for it,
@@ -1754,6 +1849,20 @@ export class AgentSessions<S = unknown> {
           session.parity?.commit(session.covered);
         }
       };
+    // Its mark is cleared before any work runs in it; one that can't be
+    // cleared runs nothing, and the conversation's next message opens anew.
+    if (setup !== undefined) {
+      const before = session.beforeTurn;
+      session.beforeTurn = async (untimed) => {
+        if (!this.unmark(key)) {
+          this.dropWhenIdle(key, live);
+          throw new Error(
+            `${this.options.label} could not save this conversation's session`,
+          );
+        }
+        await before?.(untimed);
+      };
+    }
     if (claim) {
       live.claim = claim;
       session.parity = this.parity(key, claim, session);
@@ -1905,12 +2014,78 @@ export class AgentSessions<S = unknown> {
     // Sending made it busy; a snapshot read when it opened is not.
     this.options.onChange?.();
     const settled = await sent;
+    // A final send settles before the prompt's own result: marked once the
+    // session is idle, and only when that result ended the turn cleanly.
+    if (live.setup !== undefined && settled.ok && !settled.stopped)
+      void live.session.idle().then(() => this.markClean(key, live));
     if (this.live.get(key) === live) {
       this.touch(key, live);
       if (!live.retained && !live.session.busy && this.stale(live, key))
         this.drop(key, live);
     }
     return signedOut(settled, live.claim?.pinned.generation);
+  }
+  /** Marks the conversation's session as one its next message may reopen,
+   * when its last turn ended cleanly and nothing has run in it since. */
+  private markClean(key: string, live: Live) {
+    const { session, setup } = live;
+    if (
+      setup === undefined ||
+      this.live.get(key) !== live ||
+      live.retained ||
+      session.working ||
+      !session.cleanly
+    )
+      return;
+    this.options.store?.mark?.(key, {
+      id: session.id,
+      covered: this.shown.get(key) ?? 0,
+      setup,
+      ...(session.effort ? { effort: session.effort } : {}),
+    });
+  }
+  /** Clears the conversation's clean mark: whether none is left. */
+  private unmark(key: string) {
+    const { store } = this.options;
+    if (!store || !savedConversation(store.get(key))?.clean) return true;
+    return store.mark?.(key, undefined) ?? false;
+  }
+  /** The clean mark of the conversation's newest saved session, when it is
+   * one a direct turn or the gateway may load, consumed so it loads once. */
+  consume(key: string) {
+    const saved = savedConversation(this.options.store?.get(key));
+    const clean = saved?.clean;
+    const eligible =
+      clean &&
+      saved.next === undefined &&
+      clean.id === saved.sessions?.[0] &&
+      association(saved) === undefined;
+    if (!this.unmark(key)) return undefined;
+    return eligible ? clean : undefined;
+  }
+  /** The conversation's newest saved session, when a new one in `process`
+   * may reopen it on `setup` and thinking level `effort`, consumed. */
+  private async reopenable(
+    key: string,
+    setup: string,
+    process: AcpProcess,
+    effort?: string,
+  ) {
+    const reopens = this.options.reopens;
+    const saved = savedConversation(this.options.store?.get(key));
+    const clean = saved?.clean;
+    if (
+      !reopens ||
+      !clean ||
+      clean.setup !== setup ||
+      // One put on a level goes back to the harness's own only when new.
+      (clean.effort && !effort && !this.options.choice().effort) ||
+      this.closes(clean.id, process) ||
+      !(await reopens.loads(clean.id, process).catch(() => false))
+    )
+      // A new session saved after it leaves its mark unread.
+      return undefined;
+    return this.consume(key);
   }
   /** Notes that the session took in a message or ended a turn, and what it
    * has been shown, and restarts its idle countdown. */
@@ -1936,6 +2111,7 @@ export class AgentSessions<S = unknown> {
         SAVED_SESSIONS,
       ),
       ...(saved && "binding" in saved ? { binding: saved.binding } : {}),
+      ...(saved?.clean?.id === id ? { clean: saved.clean } : {}),
       // New session holds until a session replacing the newest is saved.
       ...(saved?.next === "new" && id === sessions[0]
         ? { next: saved.next }

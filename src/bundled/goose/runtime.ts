@@ -214,6 +214,9 @@ export const running = (
 ): Config => followRecommended(value, config(value), candidate);
 
 const TITLE_LIMIT = 80;
+/** Changes each time goose's defaults are saved: an inheriting agent's
+ * saved session reopens only on the same. */
+const DEFAULTS_KEY = "buzz.goose.defaults-saved.v1";
 
 /** A watch's or timer's prompt, after a context naming the agent as a
  * conversation's first prompt does, so its session is listed as the agent's. */
@@ -697,6 +700,12 @@ export class GooseRuntime {
   /** Reopen inherited sessions on their next idle turn after Goose defaults save. */
   defaultsChanged() {
     this.defaultsRevision++;
+    // Kept across restarts, so a saved session never reopens on old defaults.
+    try {
+      this.storage.setItem(DEFAULTS_KEY, crypto.randomUUID());
+    } catch {
+      // Unsaved, sessions saved before still match: the same as a restart.
+    }
     for (const entry of this.agents.values())
       if (!entry.config.provider.trim()) entry.sessions.reconfigure();
   }
@@ -1171,6 +1180,8 @@ export class GooseRuntime {
             : (threadReference(event)?.rootId ?? event.id);
         notes = agent.notes?.(channel, noteRoot) ?? [];
         const built = wait && prepared ? await prompt(false, key, valid) : turn;
+        // A session reopened meanwhile was shown more than this was built for.
+        const since = entry.sessions.seen(key);
         const text = this.review(
           entry,
           built.text,
@@ -1278,6 +1289,8 @@ export class GooseRuntime {
         const waited = this.waits(entry, key);
         delivered = entry.sessions.deliver(key, text, shown, {
           ...options,
+          // A request that was cut off starts anew, as it always has.
+          reopen: !resumed,
           ...(chooseModel ? { route: chooseModel } : {}),
           ...activity,
           ...(wake ? { current } : {}),
@@ -1291,7 +1304,9 @@ export class GooseRuntime {
               JSON.stringify(this.installed(entry, channel, key) ?? null) ===
               built.choices;
             const ready =
-              wake || fresh || !same ? await prompt(fresh, key, valid) : built;
+              wake || fresh || !same || entry.sessions.seen(key) !== since
+                ? await prompt(fresh, key, valid)
+                : built;
             const text = this.review(
               entry,
               ready.text,
@@ -2267,6 +2282,33 @@ export class GooseRuntime {
       tools,
       process: { get },
       store: localSessions(this.storage, agent),
+      reopens: {
+        setup: (launch, cwd) =>
+          JSON.stringify([
+            cwd,
+            launch.subagents ?? false,
+            this.choice(entry),
+            entry.config.provider.trim()
+              ? ""
+              : (this.storage.getItem(DEFAULTS_KEY) ?? ""),
+            mcpId(entry),
+            addedKey(this.added()),
+          ]),
+        // goose starts a loaded session's saved extensions: only on the same.
+        loads: async (id, goose) =>
+          startedOn(
+            this.storage,
+            id,
+            await mcpPrint(
+              goose as GooseProcess,
+              pubkeyOf(agent),
+              mcpId(entry),
+              strictMcp(entry),
+              startList(entry.config).enabledInherited,
+              this.subagents(entry),
+            ),
+          ),
+      },
       started: (
         session,
         text,

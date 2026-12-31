@@ -168,6 +168,8 @@ function setup(
     extensionErrors?: Readonly<Record<string, string>>;
     /** Why the agent config's list is paused. */
     mcpPaused?: string;
+    /** Another run's storage, as after a restart. */
+    storage?: Storage;
   }> = {},
 ) {
   const fake = fakeSpawn({
@@ -297,10 +299,12 @@ function setup(
   } as unknown as RelayData;
   const core = vi.fn(async () => options.core);
   const data = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => void data.set(key, value),
-  } as Storage;
+  const storage =
+    options.storage ??
+    ({
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    } as Storage);
   /** Agent storage. */
   const agentStore: AgentStore = options.agentStore ?? memoryStorage();
   const runtime = new GooseRuntime(
@@ -2796,6 +2800,49 @@ describe("GooseRuntime", () => {
       ]);
     },
   );
+
+  it.each([
+    ["reopens its saved session after a restart", false],
+    ["opens a new session after a restart once goose's defaults changed", true],
+  ])("for an agent on goose's defaults, %s", async (_name, changed) => {
+    const before = setup();
+    const inherit = (f: ReturnType<typeof setup>) =>
+      f.runtime.sync([
+        {
+          ...f.agent,
+          config: { ...DEFAULT_CONFIG, provider: "" },
+        } as unknown as Agent,
+      ]);
+    inherit(before);
+    const first = message("1", "@Gander first");
+    await before.deliver(first);
+    await vi.waitFor(() =>
+      expect(
+        localSessions(before.storage, self).list()[0]?.[1].clean,
+      ).toBeDefined(),
+    );
+    if (changed) before.runtime.defaultsChanged();
+    before.runtime.dispose();
+    const after = setup({ storage: before.storage });
+    inherit(after);
+    try {
+      await after.deliver(
+        message("2", "@Gander next", {
+          tags: [
+            ["h", channel],
+            ["e", first.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(after.fake.geese[0]?.turns).toHaveLength(1),
+      );
+      expect(after.fake.geese[0]?.loaded).toEqual(changed ? [] : ["session-1"]);
+    } finally {
+      after.runtime.dispose();
+    }
+  });
 
   describe("on Recommended", () => {
     // Synthetic candidates, best first, both for goose.
@@ -6634,6 +6681,39 @@ describe("goose turns through the agent gateway", () => {
       // goose's own compaction, which has no open session to compact.
       expect(g.opens).toHaveLength(1);
       expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("forwards a conversation in a new session when its direct session has no clean mark", async () => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const store = localSessions(f.storage, self);
+      await vi.waitFor(() => expect(store.get(key)?.clean).toBeDefined());
+      // As Stop, a crash mid-turn, or a forwarded turn that crashed after
+      // consuming the mark but before keeping the session leave it.
+      expect(store.mark?.(key, undefined)).toBe(true);
+      await f.deliver(
+        message("2", "Again", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+          ],
+        }),
+        dispatched(),
+      );
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      const forwarded = f.fake.geese[1];
+      expect(forwarded?.loaded).toEqual([]);
+      expect(forwarded?.opened).toHaveLength(1);
     } finally {
       f.runtime.dispose();
     }

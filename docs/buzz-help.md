@@ -860,8 +860,16 @@ if that desktop app is up and running.
   the agent during its turns. Protected Goose agents always keep subagents off.
   Changing the setting closes idle Goose sessions immediately and starts fresh
   sessions once current work finishes, including messages that arrive meanwhile.
-  On gateway-forwarded turns, new delegates in a follow-up turn work normally,
-  while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
+  On gateway-forwarded turns and reopened goose sessions, new delegates in a
+  follow-up turn work normally, while resuming a prior turn's subagent cannot
+  reach the new turn's Buzz tools.
+- A goose conversation whose session closed while quiet, to make room for
+  another agent, or because Buzz restarted picks it up again on its next
+  message, with its earlier tool calls and results, and is shown only the
+  messages that came after. It starts a new session instead when its last
+  request didn't finish cleanly (Stop, an error, a limit or a crash), after
+  **New session**, or when its folder, provider, MCP servers or thinking level
+  changed.
 - When Buzz closes or reloads while agents are working, the next start asks
   whether to resume them. **Settings → Agent setup → Agent behavior → Resume
   interrupted agents automatically** (off by default, this device) resumes them

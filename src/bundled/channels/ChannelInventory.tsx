@@ -1452,7 +1452,7 @@ export function ChannelInventory({
       messageId: string | undefined,
       threadRootId?: string,
       revealReply?: string,
-      context?: "channel",
+      context?: "message",
     ) => {
       if (!viewer || relay.snapshot().session !== queries) return;
       const trigger =

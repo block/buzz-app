@@ -17,7 +17,7 @@ export function placeExactOpening(
 }
 
 /** How a row that knows no thread root opens its message: a top-level message
- * in the timeline, even before the conversation's rows are fresh; a reply whose
- * root is unknown is placed when it opens. */
+ * is found in the conversation's history before its replies place it; a reply
+ * whose root is unknown is left to the thread reader. */
 export const rootlessOpening = (item: { rootUnknown?: true | undefined }) =>
-  item.rootUnknown ? {} : { context: "channel" as const };
+  item.rootUnknown ? {} : { context: "message" as const };

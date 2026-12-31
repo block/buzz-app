@@ -179,24 +179,11 @@ test("hovering the sidebar Activity row previews recent conversations and opens 
   await unreadOnly.click();
   await rows.getByRole("button", { name: /reacted with heart/ }).click();
   await expect(card).toHaveCount(0);
-  // A top-level message shows in its conversation, its thread left closed.
-  await expect
-    .poll(() =>
-      page.evaluate(() => history.state.buzzNavigationV1.entry.target),
-    )
-    .toMatchObject({
-      channelId: "alpha",
-      messageId: target.id,
-      context: "channel",
-    });
   await expect(
     page
-      .getByRole("region", { name: "Channel message history", exact: true })
+      .getByRole("region", { name: "Thread messages", exact: true })
       .locator(`[data-message-id="${target.id}"]`),
   ).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Thread messages", exact: true }),
-  ).toHaveCount(0);
   await expect(inboxRow).not.toHaveAttribute("aria-current", "page");
   await inboxRow.hover();
   await unreadOnly.check();

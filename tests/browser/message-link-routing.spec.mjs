@@ -216,7 +216,7 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
   page,
   app,
 }) => {
-  const { root, plain, reply, activate } = await links(page, app);
+  const { plain, reply, activate } = await links(page, app);
   const linked = row(page, plain.id);
   for (const [index, mode] of ["decline", "fail", "invalid"].entries()) {
     await page.evaluate((mode) => {
@@ -227,8 +227,8 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
     await expect.poll(async () => (await state(page)).status).toBe("opened");
     expect(await offers(page)).toHaveLength(index + 1);
   }
-  // A link shown in the timeline is offered too; declined, its message stays
-  // there with its thread closed.
+  // A link known to be top-level is offered too; declined, a message with no
+  // replies stays in the timeline.
   await page.evaluate(() => {
     window.fixtureMessageLinks.mode = "decline";
   });
@@ -237,12 +237,13 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
     kind: "conversation",
     scope: scope(app),
     channelId: "alpha",
-    messageId: root.id,
+    messageId: plain.id,
     messageLink: true,
-    context: "channel",
+    context: "message",
   });
-  await expect(row(page, root.id)).toBeFocused();
-  expect((await offers(page)).at(-1)).toMatchObject({ messageId: root.id });
+  await expect.poll(async () => (await offers(page)).length).toBe(4);
+  expect((await offers(page)).at(-1)).toMatchObject({ messageId: plain.id });
+  await expect(linked).toBeFocused();
   await expect(page.getByLabel("Thread messages")).toHaveCount(0);
   // A declined reply still opens and settles when revisiting its reading place.
   await activate(0);

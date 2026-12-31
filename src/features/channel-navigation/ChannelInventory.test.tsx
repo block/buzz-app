@@ -1450,7 +1450,7 @@ it("closes a removed DM's menu and focuses its neighbor before the exit ends", a
 });
 
 it.each([
-  ["in the timeline", undefined],
+  ["as a top-level message, placed by its replies", undefined],
   ["where it is placed, as a reply whose root is unknown", true as const],
 ])("opens an Activity mention %s", async (_, rootUnknown) => {
   const message = "e".repeat(64);
@@ -1525,7 +1525,7 @@ it.each([
   const target = vi.mocked(h.navigator.open).mock.lastCall?.[0];
   expect(target).not.toHaveProperty("threadRootId");
   expect(target && "context" in target ? target.context : undefined).toBe(
-    rootUnknown ? undefined : "channel",
+    rootUnknown ? undefined : "message",
   );
 });
 

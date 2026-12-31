@@ -1150,6 +1150,14 @@ function ChannelWorkspace({
     !requestedThread
       ? requestedMessage
       : undefined;
+  // A message known to be top-level is found in the channel's history first;
+  // its replies then decide between its thread and the timeline.
+  const requestedTopLevel =
+    navigation?.target.kind === "conversation" &&
+    navigation.target.context === "message" &&
+    !requestedThread
+      ? requestedMessage
+      : undefined;
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
@@ -1543,6 +1551,7 @@ function ChannelWorkspace({
       !requestedMessage ||
       requestedThread === requestedMessage ||
       requestedInChannel ||
+      requestedTopLevel ||
       !currentId ||
       navigation.signal.aborted
     )
@@ -1578,6 +1587,7 @@ function ChannelWorkspace({
     requestedMessage,
     requestedThread,
     requestedInChannel,
+    requestedTopLevel,
     currentId,
     queries,
   ]);
@@ -1671,10 +1681,12 @@ function ChannelWorkspace({
     current &&
     !current.cached &&
     !membersRequested &&
-    navigation?.target.kind === "conversation" &&
-    navigation.target.context === "channel"
-      ? (requestedInChannel ??
-        (exact?.inTimeline ? undefined : requestedThread))
+    navigation?.target.kind === "conversation"
+      ? (requestedTopLevel ??
+        requestedInChannel ??
+        (navigation.target.context !== "channel" || exact?.inTimeline
+          ? undefined
+          : requestedThread))
       : undefined;
   // Each visit seeks again, Back and Forward included: the channel may have
   // dropped the older pages an earlier visit read.
@@ -1690,6 +1702,32 @@ function ChannelWorkspace({
     contextRoot,
     contextVisit.current.request,
   );
+  // Found or not, the message is placed once per visit, as any exact opening.
+  useLayoutEffect(() => {
+    if (
+      !navigation ||
+      !currentId ||
+      !requestedTopLevel ||
+      contextRoot !== requestedTopLevel ||
+      contextInTimeline === undefined ||
+      navigation.signal.aborted
+    )
+      return;
+    const placed = placeExactOpening(
+      queries.channels.window(currentId),
+      requestedTopLevel,
+    );
+    setExactOpening((last) =>
+      last?.request === navigation ? last : { request: navigation, ...placed },
+    );
+  }, [
+    navigation,
+    currentId,
+    requestedTopLevel,
+    contextRoot,
+    contextInTimeline,
+    queries,
+  ]);
   // A composer-focused opening focuses the conversation composer unless its
   // message opens in a thread, inline or not, which then owns focus, or the connection can
   // only read, leaving no box to focus. A live reader waits for the exact
@@ -1703,7 +1741,7 @@ function ChannelWorkspace({
     (!requestedMessage ||
       cached ||
       !!current?.cached ||
-      (contextRoot ? contextInTimeline !== undefined : !!exact));
+      (requestedInChannel ? contextInTimeline !== undefined : !!exact));
   // The conversation already shown keeps its composer mounted, so autofocus
   // cannot take it; request it once per opening.
   useOpeningFocus(
@@ -1723,7 +1761,6 @@ function ChannelWorkspace({
     ) {
       const {
         messageId: _message,
-        messageLink: _link,
         context: _context,
         ...target
       } = navigation.target;
@@ -1734,14 +1771,24 @@ function ChannelWorkspace({
   const contextSignal = navigation?.signal;
   const contextTarget = useMemo(
     () =>
-      contextRouted && contextRoot && contextInTimeline && contextSignal
+      contextRouted &&
+      !requestedTopLevel &&
+      contextRoot &&
+      contextInTimeline &&
+      contextSignal
         ? {
             messageId: contextRoot,
             signal: contextSignal,
             focus: false as const,
           }
         : undefined,
-    [contextRouted, contextRoot, contextInTimeline, contextSignal],
+    [
+      contextRouted,
+      requestedTopLevel,
+      contextRoot,
+      contextInTimeline,
+      contextSignal,
+    ],
   );
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members

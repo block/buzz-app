@@ -681,7 +681,7 @@ it("previews recent conversations and opens a row directly", async () => {
     messageId: newest.messageId,
     ...(newest.rootId
       ? { threadRootId: newest.rootId, messageLink: "thread" }
-      : { context: "channel" }),
+      : { context: "message" }),
   });
   // A top-level DM opens in the conversation's timeline, never as a thread.
   const dm = h.session.unread
@@ -697,7 +697,7 @@ it("previews recent conversations and opens a row directly", async () => {
     scope: h.scope,
     channelId: "dm-room",
     messageId: dm.messageId,
-    context: "channel",
+    context: "message",
   });
   // A mention with an unread reply previews the reply, so it opens the thread
   // even though the row resumes at the root.

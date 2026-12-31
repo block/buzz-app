@@ -186,7 +186,7 @@ export function SoloInventory({
     [navigator, scope],
   );
   const openMessage = useCallback(
-    (channelId: string, messageId?: string, context?: "channel") => {
+    (channelId: string, messageId?: string, context?: "message") => {
       if (handoff && handoff.session !== session) return;
       const destination =
         messageId && session.viewer

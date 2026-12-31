@@ -1,4 +1,3 @@
-import { rootlessOpening } from "../conversation/exact-opening";
 import { viewerMember } from "../relay/membership";
 import {
   REPLY_CORRELATION_MS,
@@ -235,7 +234,9 @@ export function bindMessageNotifications(
                     threadRootId: attention.rootId,
                     messageLink: "thread" as const,
                   }
-                : rootlessOpening({ rootUnknown: attention.reply })),
+                : attention.reply
+                  ? {}
+                  : { context: "channel" as const }),
             },
           },
           valid,

@@ -663,7 +663,7 @@ it("opens an unread mention from the shared activity popover in the timeline, wi
       kind: "conversation",
       channelId: id,
       messageId: message,
-      context: "channel",
+      context: "message",
     }),
   );
   expect(f.open.mock.lastCall?.[0]).not.toHaveProperty("threadRootId");

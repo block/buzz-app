@@ -128,6 +128,9 @@ describe("open target boundary", () => {
     expect(targetKey(target)).not.toBe(targetKey(thread));
     // The message alone, shown in its channel: not the visit that opens its
     // thread.
+    expect(
+      parseOpenTarget({ ...conversation, context: "message" }),
+    ).toMatchObject({ context: "message" });
     const alone = parseOpenTarget({ ...conversation, context: "channel" });
     expect(alone).toEqual({
       ...parseOpenTarget(conversation),

@@ -1,3 +1,5 @@
+import { usePlayWhilePointedAt } from "../../features/profiles/use-pointed-play";
+import { useAvatarAnimation } from "../../features/profiles/use-avatar-preview";
 import { useAvatarsStill } from "../../features/agents/PackedAgentAvatar";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { StillFrame } from "../../shared/design-system/ui/StillFrame";
@@ -627,6 +629,14 @@ function ProfileDetails({
     );
   // The portrait is 5rem (at most 240 device px), so the relay's 320 px
   // thumbnail already covers it and reuses the URL message rows have loaded.
+  const portrait = displayAgent ? undefined : profile?.picture;
+  const [play] = usePlayWhilePointedAt({}, portrait);
+  const animation = useAvatarAnimation(
+    portrait,
+    undefined,
+    session.media,
+    play,
+  );
   const picture = avatarMedia(profile?.picture, session.media) ?? null;
   const tabAvatar = useMemo(
     () => (
@@ -878,6 +888,8 @@ function ProfileDetails({
             }}
           >
             <AgentAvatar
+              animation={animation}
+              artworkSurface={animation ? "transparent" : "subtle"}
               session={session}
               agentPubkey={pubkey}
               channelId={context?.channelId}

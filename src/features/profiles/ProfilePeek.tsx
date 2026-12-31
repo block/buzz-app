@@ -114,7 +114,7 @@ function ProfilePeekContent({
 }) {
   const statusId = useId();
   const identityId = useId();
-  // The avatar beside the message stays still; an agent's preview plays it once
+  // The avatar beside the message stays still; the preview plays it once
   // each time it opens, and again when the portrait there is pointed at.
   const [play, point] = usePlayWhilePointedAt(
     {},
@@ -124,7 +124,7 @@ function ProfilePeekContent({
     ? agentAvatars.find((avatar) => avatar.url === avatarSource)
     : undefined;
   const animation = useAvatarAnimation(
-    agent ? avatarSource : undefined,
+    avatarSource,
     undefined,
     session?.media,
     play,
@@ -174,7 +174,7 @@ function ProfilePeekContent({
       fallback={name}
       size="fill"
       shape={agent ? "squircle" : "circle"}
-      artworkSurface={agent ? "transparent" : "subtle"}
+      artworkSurface={agent || animation ? "transparent" : "subtle"}
       statusBadgeSize="compact"
       statusBadge={presence === "unknown" ? undefined : presence}
     />

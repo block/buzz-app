@@ -209,7 +209,6 @@ it.each([
     "a person's preview of a built-in avatar",
     { agent: false, avatarSource: agentAvatars[0]?.url ?? "" },
   ],
-  ["a person's preview", { agent: false }],
   ["a preview without a session", { session: false }],
   [
     "an animation hosted elsewhere",

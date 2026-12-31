@@ -55,7 +55,7 @@ An agent's command watches run on the host as they do on the desktop: anyone who
 
 Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask about them, they are not automatically retried. During a graceful shutdown, an agent replies once in each thread where it had taken on a request the host knows it won't resume, saying the host stopped so the sender can mention it again. A crash posts no such reply, nor does a decision made after the restart. A mention still queued, not yet taken on by an agent, is dropped at the stop without a reply, so keep auto-resume on to keep those. A mention stopped with Stop, or one that finished as the host stopped, never resumes. Mentions posted while the host was down are answered either way. Pi agents resume the same way: Pi drops the run a stopped host left and starts the mention again as a new run, told that a tool call running when the host stopped may already have taken effect.
 
-After any restart, a goose agent opens a new session and is shown the thread again, so it keeps the conversation's messages but not its earlier tool calls and their results.
+After a restart, a goose agent picks its session up again if its last request finished cleanly and its setup didn't change. Otherwise it opens a new session and is shown the thread again, so it keeps the conversation's messages but not its earlier tool calls and their results.
 
 ## Decisions (Jev)
 

@@ -766,16 +766,16 @@ export class AgentSessions<S = unknown> {
           continue;
         }
         const live = this.live.get(key);
-        if (!live) break;
         // A pinned session opened before a local save takes no new message.
-        if (live.claim && this.stale(live, key)) {
+        if (live?.claim && this.stale(live, key)) {
           this.retire(key);
           break;
         }
-        // A turn on an idle session is chosen now, so its level is checked as
-        // a picked one is; a busy session's queue asks once the turn starts.
-        // Its place in line keeps a message that comes meanwhile behind it.
-        if (route && live.session.open && !live.session.busy) {
+        // A turn on an idle or closed session is chosen now, so its level is
+        // checked as a picked one is, before a reopen; a busy session's queue
+        // asks once the turn starts. Its place in line keeps a message that
+        // comes meanwhile behind it.
+        if (route && (!live?.session.open || !live.session.busy)) {
           place ??= this.join(key);
           const chosen = await route();
           if (place.stop.aborted)
@@ -785,6 +785,7 @@ export class AgentSessions<S = unknown> {
           route = undefined;
           continue;
         }
+        if (!live) break;
         const turn = this.turn(live.claim, model, effort, build, route);
         // A turn on a harness default runs only on a session Buzz never moved
         // off it, which a turn still ahead of it may yet do: decide when it can
@@ -1784,6 +1785,9 @@ export class AgentSessions<S = unknown> {
         if (reopened)
           try {
             session = await start(undefined, reopened.id);
+            // goose keeps a loaded session on the level saved with it.
+            if (reopened.effort)
+              session.chosen = { ...session.chosen, effort: reopened.effort };
           } catch (error) {
             console.warn(
               `${this.options.label} could not reopen a session`,

@@ -2220,6 +2220,92 @@ describe("AgentSessions reopening a clean session", () => {
     );
   });
 
+  it("reopens a session its route put on a level, when the next route names one", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions, store } = reopening();
+    await sessions.deliver("a", "one", 1, {
+      route: async () => ({ effort: "high" }),
+    });
+    await flush();
+    expect(store.get("a")?.clean?.effort).toBe("high");
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    await sessions.deliver("a", "two", 2, {
+      route: async () => ({ effort: "low" }),
+    });
+    await flush();
+    const [goose] = fake.geese;
+    expect(goose?.loaded).toEqual(["session-1"]);
+    expect(goose?.turns.at(-1)?.sessionId).toBe("session-1");
+    expect(store.get("a")?.clean?.effort).toBe("low");
+  });
+
+  it("opens a new session when the next route names no level, as an idle one does", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions, store } = reopening();
+    await sessions.deliver("a", "one", 1, {
+      route: async () => ({ effort: "high" }),
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    await sessions.deliver("a", "two", 2, { route: async () => ({}) });
+    await flush();
+    const [goose] = fake.geese;
+    expect(goose?.loaded).toEqual([]);
+    expect(goose?.turns.at(-1)?.sessionId).not.toBe("session-1");
+    expect(store.get("a")?.clean?.effort).toBeUndefined();
+  });
+
+  it("opens nothing and keeps the mark when a message stops while its route is chosen", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions, store } = reopening();
+    await sessions.deliver("a", "one", 1, {
+      route: async () => ({ effort: "high" }),
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const clean = store.get("a")?.clean;
+    let chosen!: () => void;
+    const delivered = sessions.deliver("a", "two", 2, {
+      route: () =>
+        new Promise((resolve) => {
+          chosen = () => resolve({ effort: "high" });
+        }),
+    });
+    await flush();
+    await sessions.interrupt("a");
+    chosen();
+    await expect(delivered).resolves.toMatchObject({ undelivered: true });
+    const [goose] = fake.geese;
+    expect(goose?.loaded).toEqual([]);
+    expect(goose?.opened).toHaveLength(1);
+    expect(store.get("a")?.clean).toEqual(clean);
+  });
+
+  it("chooses each first message's route once and opens one session for two at once", async () => {
+    const { fake, sessions } = setup();
+    const route = vi.fn(async () => ({ effort: "high" }));
+    await Promise.all([
+      sessions.deliver("a", "one", 1, { route }),
+      sessions.deliver("a", "two", 2, { route }),
+    ]);
+    await flush();
+    expect(route).toHaveBeenCalledTimes(2);
+    expect(fake.geese).toHaveLength(1);
+    expect(fake.geese[0]?.opened).toHaveLength(1);
+  });
+
+  it("opens a new session when an unrouted turn goes back to goose's own level", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening();
+    await sessions.deliver("a", "one", 1, {
+      route: async () => ({ effort: "high" }),
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    await sessions.deliver("a", "two", 2);
+    expect(fake.geese[0]?.loaded).toEqual([]);
+  });
+
   it("reopens a session another run saved, as after a restart", async () => {
     const storage = storageOf();
     const before = reopening(storage);

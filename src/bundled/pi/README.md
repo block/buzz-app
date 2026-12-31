@@ -179,7 +179,9 @@ Responses transport is verified.
   that run can continue on its own. Otherwise Pi uses the saved conversation
   to pick up the work. Requests waiting for Resume or Dismiss stay paused
   when a new message arrives. Watch, timer and plugin wake runs end with
-  the app. An unfinished mention saved only by an older version of Pi in
+  the app. Restarting Buzz can also end durable tasks started by a Pi
+  package, including tasks from completed mentions. Those tasks have no
+  Resume option. An unfinished mention saved only by an older version of Pi in
   Buzz keeps its transcript and can be retried by sending a new message.
 - When the app quits or the host stops during a Buzz tool call, Pi tells the
   model the call may have run, so a `send` it makes again may be posted

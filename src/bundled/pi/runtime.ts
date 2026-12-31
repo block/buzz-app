@@ -956,6 +956,10 @@ export class PiRuntime {
     const request = wake?.type === "plugin" ? `${WAKE}${wake.id}` : event.id;
     const resumed = trigger.type === "mention" && trigger.resumed === true;
     const resume = resumed ? crypto.randomUUID() : undefined;
+    const retry =
+      trigger.type === "mention" && trigger.retried
+        ? crypto.randomUUID()
+        : undefined;
     const stillCurrent = () =>
       !interrupted && (!(wake || resumed) || !current || current());
     let submitted: Delivered | false | undefined;
@@ -1150,6 +1154,7 @@ export class PiRuntime {
           steer: steerPrompt(text),
           request,
           ...(resume ? { resume } : {}),
+          ...(retry ? { retry } : {}),
           ...(saveReply ? { reply: where } : {}),
           refresh: true,
           // A mention's request row notes how it ran; a wake has none, so

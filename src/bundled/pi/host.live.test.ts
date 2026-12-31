@@ -33,7 +33,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import lockfile from "proper-lockfile";
 import { AuthFile, Compaction, serve } from "./host.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineExtension, defineTask, defineTool, GenerationTask, Harness, hook } from "@earendil-works/pi-durable";
+import { defineExtension, defineTask, defineTool, GenerationTask, Harness, hook, section } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 const originalOpen = Harness.open;
 let openedHarness;
@@ -43,8 +43,11 @@ Harness.open = async (...args) => {
   const owner = openedHarness;
   const conversation = owner.conversation.bind(owner);
   openedHarness.conversation = async (...args) => {
-    if (conversationRead?.owner === owner && conversationRead.id === args[0])
-      await conversationRead.gate;
+    if (conversationRead?.owner === owner && conversationRead.id === args[0]) {
+      const { gate } = conversationRead;
+      conversationRead = undefined;
+      await gate;
+    }
     const found = await conversation(...args);
     return found && new Proxy(found, { get: (target, key) => key === "submit"
       ? async (...rest) => { const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
@@ -96,7 +99,7 @@ const tools = [
 const out = {};
 let blockTools = false, rewriteTools = false, rewriteCommand = false, blockedMessages = [], statusGate, staleSnapshot = false, failRead = false;
 const hookEvents = [];
-function start(prompt = async () => undefined, extensions = [nesting], onEvent) {
+function start(prompt = async () => undefined, extensions = [nesting], onEvent, onTool) {
   const input = new PassThrough(), output = new PassThrough();
   const events = [], tools = [], pending = new Map();
   let id = 0;
@@ -121,6 +124,7 @@ function start(prompt = async () => undefined, extensions = [nesting], onEvent) 
         input.write(JSON.stringify({ id: message.id, result: result ?? false }) + "\\n"));
     } else if (message.method === "tool") {
       tools.push(message.params);
+      onTool?.(message.params);
       const final = message.params.arguments.final === true;
       input.write(JSON.stringify({ id: message.id, result: { content: [{ type: "text", text: "sent" }], ...(final ? { final } : {}) } }) + "\\n");
     } else if (message.id !== undefined) {
@@ -695,9 +699,21 @@ const newRequest = "4".repeat(64), elsewhere = "5".repeat(64);
 const delivery = (request, text, key = request, who = agent) => ({
   ...turn(request, text), key, agent: who, context: { channel: "chan", root: key },
 });
+const failing = delivery("7".repeat(64), "recover from provider failure");
 const wait = (pi, delivered, who = agent) =>
   pi.rpc("wait", { agent: who, submission: delivered.submission, request: delivered.request });
-let pi = start();
+const preparing = held();
+const pausePreparation = defineExtension({
+  name: "recovery-fixture",
+  sections: [section("pause-prepare", async ({ conversationId, read }, context) => {
+    const { messages } = await read.context(conversationId, context);
+    if (messages.some((message) => message.role === "user" && message.content === "first authorized mention")) {
+      preparing.release();
+      await abortable(held().gate, context.abortSignal);
+    }
+  })],
+});
+let pi = start(undefined, [nesting, pausePreparation]);
 for (const who of [agent, second]) await pi.rpc("open", { agent: who, tools, appRun: "before" });
 const paused = held(), entered = held();
 let remaining = 7;
@@ -715,43 +731,64 @@ const before = await Promise.all([
   pi.rpc("once", turn("watch/one", "watch")),
   pi.rpc("deliver", delivery("plugin/one", "plugin wake")),
   pi.rpc("deliver", delivery(elsewhere, "other agent", elsewhere, second)),
+  pi.rpc("deliver", failing),
 ]);
-await entered.gate;
+await Promise.all([preparing.gate, entered.gate]);
 await pi.stop();
 
-const resumedStep = held();
+const resumedTool = held();
+const handoff = held();
 pi = start(undefined, undefined, (event) => {
-  if (event.agent === agent && event.conversation === before[0].conversation && event.type === "step")
-    resumedStep.release();
+  if (event.agent === agent && event.conversation === before[0].conversation) {
+    if (event.type === "placed")
+      conversationRead = { owner: recoveringHarness, id: before[0].conversation, ...handoff };
+  }
+}, (tool) => {
+  if (tool.arguments.text === "Resumed update") resumedTool.release();
 });
 out.startup = [];
 for (const who of [second, agent])
   out.startup.push(await pi.rpc("open", { agent: who, tools, appRun: "after" }));
-// Hold the resumed delivery's conversation read so another delivery starts
-// the shared scheduler before the resumed RPC can acknowledge the input.
-conversationRead = { owner: openedHarness, id: before[0].conversation, ...held() };
+// Hold the delivery's conversation read after recovery replays placement,
+// so another delivery starts the scheduler before the resumed RPC returns.
+const recoveringHarness = openedHarness;
 const calls = faux.state.callCount;
 const response = ({ messages }) => {
   const resumed = messages.some((message) =>
     message.role === "user" && JSON.stringify(message.content).includes("first authorized mention"),
   );
-  return resumed && !messages.some((message) => message.role === "toolResult")
-    ? fauxAssistantMessage(fauxToolCall("nest", {}), { stopReason: "toolUse" })
-    : fauxAssistantMessage("Answered");
+  if (resumed && !messages.some((message) => message.role === "toolResult")) {
+    out.resumedSystem = messages.filter((message) => message.role === "system").map((message) => message.sections);
+    return fauxAssistantMessage(
+      [fauxToolCall("nest", {}), fauxToolCall("buzz_send", { text: "Resumed update" })],
+      { stopReason: "toolUse" },
+    );
+  }
+  if (JSON.stringify(messages).includes("continue other agent"))
+    out.elsewhereSystem = messages.filter((message) => message.role === "system").map((message) => message.sections);
+  return fauxAssistantMessage("Answered");
 };
 faux.setResponses(Array.from({ length: 5 }, () => response));
 const deliveries = Promise.all([
-  pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resume: "first resume" }),
+  pi.rpc("deliver", {
+    ...delivery(first, "duplicate first prompt"), resume: "first resume",
+    context: { channel: "current-channel", root: "current-root" },
+    instructions: "Current instructions", core: { text: "Current core memory" },
+  }),
   pi.rpc("deliver", { ...delivery(later, "continue second"), resume: "second resume" }),
   pi.rpc("deliver", delivery(newRequest, "new message", ignored)),
-  pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resume: "other resume" }),
+  pi.rpc("deliver", {
+    ...delivery(elsewhere, "continue other agent", elsewhere, second),
+    resume: "other resume", instructions: "Updated before continuing",
+  }),
 ]);
-await resumedStep.gate;
-conversationRead.release();
+await resumedTool.gate;
+handoff.release();
 conversationRead = undefined;
 const [resumed, ...others] = await deliveries;
 out.settled = await Promise.all([wait(pi, resumed), wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
 out.resumedEvents = pi.events.filter((event) => event.conversation === resumed.conversation);
+out.resumedToolContext = pi.tools.find((tool) => tool.arguments.text === "Resumed update")?.context;
 out.submissions = [resumed, ...others];
 out.original = before;
 out.discarded = await Promise.all(before.slice(1, 6).map((item) => wait(pi, item)));
@@ -767,20 +804,23 @@ out.manual = [firstManual, duplicate, await wait(pi, firstManual)];
 
 // A failed model call can also be offered after a lost Buzz connection.
 // Repeating the RPC after a failed resume must not spend another attempt.
-const failing = delivery("7".repeat(64), "recover from provider failure");
 const badModel = fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Bad model" });
-faux.setResponses([badModel, badModel]);
-const failed = await pi.rpc("deliver", failing);
+const failed = before[7];
 const failedResult = await wait(pi, failed);
-const retry = { ...failing, resume: "retry one" };
+faux.setResponses([badModel]);
+const retry = { ...failing, resume: "failed resume" };
 const retried = await pi.rpc("deliver", retry);
 const retriedResult = await wait(pi, retried);
 const repeated = await pi.rpc("deliver", retry);
+const duplicateOriginal = await pi.rpc("deliver", failing);
 faux.setResponses([fauxAssistantMessage("Recovered after failure")]);
-const recovered = await pi.rpc("deliver", { ...failing, resume: "retry two" });
+// Activity Retry keeps the mention ID, but carries a new attempt token.
+const activityRetry = { ...failing, retry: "activity retry" };
+const recovered = await pi.rpc("deliver", activityRetry);
 out.failedResume = {
-  failed, failedResult, retried, retriedResult, repeated, recovered,
+  failed, failedResult, retried, retriedResult, repeated, recovered, duplicateOriginal,
   result: await wait(pi, recovered),
+  repeatedRetry: await pi.rpc("deliver", activityRetry),
 };
 
 // The same Buzz runtime can lose its Pi host without losing a live turn.
@@ -797,6 +837,47 @@ pi = start();
 out.reopen = await pi.rpc("open", { agent, tools, appRun: "after" });
 faux.setResponses([fauxAssistantMessage("Recovered live turn")]);
 out.live = await wait(pi, unfinished);
+await pi.stop();
+
+// Stop a retained turn during handoff, after a concurrent delivery has
+// started the shared scheduler.
+pi = start();
+await pi.rpc("open", { agent, tools, appRun: "after" });
+const stopRequest = "8".repeat(64);
+const stopTurn = delivery(stopRequest, "stop this mention");
+const stopping = held();
+faux.setResponses([async (_context, options) => {
+  stopping.release();
+  await abortable(held().gate, options?.signal);
+}]);
+const originalStop = await pi.rpc("deliver", stopTurn);
+await stopping.gate;
+await pi.stop();
+const stopHandoff = held(), restarted = held();
+pi = start(undefined, undefined, (event) => {
+  if (event.type === "placed" && event.request === stopRequest)
+    conversationRead = { owner: openedHarness, id: originalStop.conversation, ...stopHandoff };
+});
+await pi.rpc("open", { agent, tools, appRun: "stop-test" });
+const answer = async ({ messages }, options) => {
+  if (JSON.stringify(messages).includes("stop this mention")) {
+    restarted.release();
+    await abortable(held().gate, options?.signal);
+  }
+  return fauxAssistantMessage("Other answer");
+};
+faux.setResponses([answer, answer]);
+const pendingStop = pi.rpc("deliver", { ...stopTurn, resume: "stop resume" });
+const other = await pi.rpc("deliver", delivery("9".repeat(64), "other mention"));
+await restarted.gate;
+await pi.rpc("cancel", { agent, key: stopTurn.key, request: stopRequest });
+stopHandoff.release();
+conversationRead = undefined;
+// The runtime follows a successful handoff with its normal Stop RPC.
+const stopped = await pendingStop;
+if (stopped) await pi.rpc("abort", { agent, conversation: stopped.conversation });
+out.stoppedResume = await wait(pi, originalStop);
+out.otherAfterStop = await wait(pi, other);
 await pi.stop();
 console.log(JSON.stringify(out));
 `;
@@ -1091,21 +1172,35 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       { recoveryNeeded: true },
     ]);
     expect(out.original[0]).toMatchObject(out.submissions[0]);
+    const live = out.resumedEvents.filter(
+      (event: { type: string }) =>
+        event.type === "placed" || event.type === "step",
+    );
+    expect(live[0]).toMatchObject({
+      type: "placed",
+      request: "1".repeat(64),
+    });
     expect(
-      out.resumedEvents.filter(
-        (event: { type: string }) =>
-          event.type === "placed" || event.type === "step",
-      ),
-    ).toMatchObject([
-      { type: "placed", request: "1".repeat(64) },
-      { type: "step", tool: "nest" },
-      { type: "step", tool: "bash" },
-    ]);
+      live
+        .slice(1)
+        .map(({ tool }: { tool: string }) => tool)
+        .sort(),
+    ).toEqual(["bash", "nest", "send"]);
+    expect(JSON.stringify(out.resumedSystem)).toContain("Current instructions");
+    expect(JSON.stringify(out.resumedSystem)).toContain("Current core memory");
+    expect(out.resumedToolContext).toMatchObject({
+      channel: "current-channel",
+      root: "current-root",
+    });
     expect(out.submissions[1]).toMatchObject({
       conversation: out.original[1].conversation,
     });
     expect(out.submissions[1].submission).not.toBe(out.original[1].submission);
-    expect(out.original[6]).toMatchObject(out.submissions[3]);
+    expect(out.submissions[3].conversation).toBe(out.original[6].conversation);
+    expect(out.submissions[3].submission).not.toBe(out.original[6].submission);
+    expect(JSON.stringify(out.elsewhereSystem)).toContain(
+      "Updated before continuing",
+    );
     expect(out.settled.map(({ status }: { status: string }) => status)).toEqual(
       Array(4).fill("done"),
     );
@@ -1121,6 +1216,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     });
     expect(out.failedResume.failedResult).toMatchObject({
       status: "unanswered",
+      reason: "aborted",
     });
     expect(out.failedResume.retriedResult).toMatchObject({
       status: "unanswered",
@@ -1129,6 +1225,9 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       out.failedResume.failed.submission,
     );
     expect(out.failedResume.repeated).toEqual(out.failedResume.retried);
+    expect(out.failedResume.duplicateOriginal.submission).toBe(
+      out.failedResume.failed.submission,
+    );
     expect(out.failedResume.recovered.submission).not.toBe(
       out.failedResume.retried.submission,
     );
@@ -1136,11 +1235,17 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       status: "done",
       text: "Recovered after failure",
     });
+    expect(out.failedResume.repeatedRetry).toEqual(out.failedResume.recovered);
     expect(out.reopen).toMatchObject({ recoveryNeeded: false });
     expect(out.live).toMatchObject({
       status: "done",
       text: "Recovered live turn",
     });
+    expect(out.stoppedResume).toMatchObject({
+      status: "unanswered",
+      reason: "aborted",
+    });
+    expect(out.otherAfterStop).toMatchObject({ status: "done" });
   }, 25_000);
 
   it("drains an interrupted afterRun hook while background aborts can finish independently", async () => {

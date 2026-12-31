@@ -47,6 +47,7 @@ import {
   defineDoc,
   defineExtension,
   defineTool,
+  GenerationTask,
   Harness,
   hook,
   ToolTask,
@@ -1784,12 +1785,15 @@ export function serve({
     };
   }
   /** Marks a key's pending deliveries, or only `request`'s, withdrawn. */
-  function withdrawPending(agent, key, request) {
+  async function withdrawPending(agent, key, request) {
+    const stopping = [];
     for (const waiting of pending.get(agent)?.get(key) ?? [])
       if (request === undefined || waiting.request === request) {
         waiting.interrupted = true;
         waiting.wake?.();
+        if (waiting.stopRetained) stopping.push(waiting.stopRetained());
       }
+    await Promise.all(stopping);
   }
   const calls = new Map();
   const reviews = new Map();
@@ -2896,6 +2900,23 @@ export function serve({
     }
   }
 
+  async function turnConfiguration(turn, steers) {
+    const chosen = await choose(turn);
+    return steers
+      ? {
+          ...(turn.pick?.model ? { model: chosen.model } : {}),
+          ...(turn.pick?.thinking
+            ? { thinkingLevel: chosen.thinkingLevel }
+            : {}),
+        }
+      : {
+          model: chosen.model,
+          thinkingLevel: chosen.thinkingLevel,
+          instructions: turn.instructions,
+          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
+        };
+  }
+
   /** Starts a request in a conversation configured for this turn. One that
    * steers a run working in it, `busy`, changes only what its owner picked,
    * as in Claude. The agent's `core` memory read for it is the
@@ -2911,20 +2932,7 @@ export function serve({
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
-    const chosen = await choose(turn);
-    const change = steers
-      ? {
-          ...(turn.pick?.model ? { model: chosen.model } : {}),
-          ...(turn.pick?.thinking
-            ? { thinkingLevel: chosen.thinkingLevel }
-            : {}),
-        }
-      : {
-          model: chosen.model,
-          thinkingLevel: chosen.thinkingLevel,
-          instructions: turn.instructions,
-          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
-        };
+    const change = await turnConfiguration(turn, steers);
     if (Object.keys(change).length)
       await conversation.configure(change, context);
     if (refresh) {
@@ -2978,7 +2986,8 @@ export function serve({
         "Pi started scheduling before interrupted work was checked",
       );
     const places = resume && (await harness.snapshot(Places, context));
-    const conversation = places?.[resume?.key]?.conversation;
+    const place = places?.[resume?.key];
+    const conversation = place?.conversation;
     const candidate = submissions.findLast(
       (input) =>
         input.conversationId === conversation &&
@@ -2999,7 +3008,8 @@ export function serve({
           return true;
       return false;
     };
-    const kept =
+    let kept =
+      !resume?.waiting.interrupted &&
       candidate?.status === "placed" &&
       !submissions.some(
         (input) =>
@@ -3010,6 +3020,28 @@ export function serve({
       tasks.some(({ record }) => belongs(record))
         ? candidate
         : undefined;
+    if (kept) {
+      // A prepared model request can have a frozen prompt and model. If
+      // either changed, continue with a fresh input in the saved conversation.
+      const saved = await harness.conversation(conversation, context);
+      // Model selection errors belong to this delivery, not the recovery
+      // barrier that all of the agent's conversations have to cross.
+      const change = await turnConfiguration(resume.turn, false).catch(
+        () => undefined,
+      );
+      const generation = tasks.find(
+        ({ record }) =>
+          record.kind === GenerationTask.definition.name && belongs(record),
+      )?.record;
+      if (
+        saved &&
+        change &&
+        !resume.waiting.interrupted &&
+        (await canKeepPrompt(saved, generation, change, resume.turn.core?.text))
+      )
+        await saved.configure(change, context);
+      else kept = undefined;
+    }
     const discarded = {};
     for (const input of submissions) {
       if (input === kept || input.type === "write") continue;
@@ -3019,16 +3051,36 @@ export function serve({
         discarded[input.conversationId].push(input.id);
       }
     }
-    for (const { record } of tasks) {
-      if (kept && belongs(record)) continue;
+    const abort = async (record) => {
       if ((await harness.abortTask(record.id, context)) === "marked")
         trackAbort(opened, record, owners);
+    };
+    for (const { record } of tasks) {
+      if (kept && belongs(record)) continue;
+      await abort(record);
+    }
+    if (kept) {
+      // Refresh before any conversation can start the shared scheduler.
+      opened.contexts.set(conversation, resume.tools);
+      opened.cores.set(conversation, resume.turn.core?.text);
+      let stopping;
+      resume.waiting.stopRetained = () =>
+        (stopping ??= (async () => {
+          // Stop can arrive before deliver returns its conversation. Mark
+          // only this run's tasks, without starting the paused scheduler.
+          for (const { record } of tasks)
+            if (belongs(record)) await abort(record);
+        })());
     }
     const recovery = { appRun, discarded };
     await harness.commit(async (tx) => {
       const doc = await tx.doc(Recovery);
       Object.assign(doc, recovery);
       if (kept) {
+        (await tx.doc(Places))[resume.key] = {
+          ...place,
+          context: resume.tools,
+        };
         doc.resumes ??= {};
         doc.resumes[`${conversation}/${resume.request}`] = {
           delivery: resume.delivery,
@@ -3040,10 +3092,40 @@ export function serve({
       // Another conversation can start the scheduler as soon as this
       // recovery completes. Restore the request before its first step.
       const state = await watch(opened, conversation);
-      state.attach(kept);
-      await state.sent();
+      if (!resume.waiting.interrupted) {
+        state.attach(kept);
+        await state.sent();
+      }
+      if (resume.waiting.interrupted) await resume.waiting.stopRetained();
     }
     opened.recovery = recovery;
+  }
+
+  async function canKeepPrompt(conversation, generation, change, core) {
+    const checkpoint = generation?.state.checkpoint;
+    const prepared =
+      checkpoint?.phase === "retry" ? checkpoint.poll : checkpoint;
+    if (prepared?.cutoff === undefined) return true;
+    if (
+      prepared.model?.provider !== change.model.provider ||
+      prepared.model?.modelId !== change.model.modelId ||
+      (prepared.thinkingLevel ?? "off") !== change.thinkingLevel
+    )
+      return false;
+    const { messages } = await conversation.context(context, {
+      at: prepared.cutoff,
+    });
+    const sectionValue = (key) =>
+      messages.findLast(
+        (message) =>
+          message.role === "system" && message.sections?.[key] !== undefined,
+      )?.sections[key];
+    return (
+      (change.instructions === undefined ||
+        sectionValue("instructions") ===
+          `<instructions>\n${change.instructions}\n</instructions>`) &&
+      (core === undefined || sectionValue(CORE) === core)
+    );
   }
 
   function trackAbort(opened, record, owners) {
@@ -3070,11 +3152,11 @@ export function serve({
     opened.aborting.delete(conversation);
   }
 
-  /** An unanswered input keeps its request ID. Each Buzz Resume can create
-   * a replacement, but an RPC retry for the same delivery uses the same ID
-   * even if Pi took it and failed before the host could answer. */
-  async function submissionFor(opened, conversation, request, resume) {
-    if (!resume)
+  /** A Resume or Activity Retry can replace the last unanswered input.
+   * Repeating the same delivery uses the same ID even if Pi took it and
+   * failed before the host could answer. */
+  async function submissionFor(opened, conversation, request, delivery) {
+    if (!delivery)
       return {
         id: request,
         held: await opened.storage.submissionByRequest(
@@ -3089,12 +3171,12 @@ export function serve({
       const prior = doc.resumes?.[key];
       const id = prior?.request ?? request;
       const held = await tx.submissionByRequest(conversation, id);
-      if (prior?.delivery === resume || held?.status === "done")
+      if (prior?.delivery === delivery || held?.status === "done")
         return { id, held };
       const next =
         held?.status === "unanswered" ? `${request}/resume/${held.id}` : id;
       doc.resumes ??= {};
-      doc.resumes[key] = { delivery: resume, request: next };
+      doc.resumes[key] = { delivery, request: next };
       return next === id ? { id, held } : { id: next };
     }, context);
   }
@@ -3445,6 +3527,7 @@ export function serve({
       refresh,
       gatewayTurn,
       resume,
+      retry,
       request,
       ...parameters
     }) {
@@ -3472,8 +3555,21 @@ export function serve({
         if (waiting.interrupted) return false;
         await recover(
           opened,
-          resume ? { key, request, delivery: resume } : undefined,
+          resume
+            ? {
+                key,
+                request,
+                delivery: resume,
+                tools,
+                turn: parameters,
+                waiting,
+              }
+            : undefined,
         );
+        if (waiting.interrupted) {
+          await waiting.stopRetained?.();
+          return false;
+        }
         const { harness } = opened;
         const place = (await harness.snapshot(Places, context))?.[key];
         let conversation =
@@ -3498,7 +3594,10 @@ export function serve({
         }
         opened.conversations.add(conversation.id);
         await finishDiscarded(opened, conversation.id);
-        if (waiting.interrupted) return false;
+        if (waiting.interrupted) {
+          await waiting.stopRetained?.();
+          return false;
+        }
         // The conversation's tools follow a turn only once Pi takes it, so
         // one dropped before then leaves the running turn's.
         const accept = async () => {
@@ -3535,7 +3634,7 @@ export function serve({
             opened,
             conversation.id,
             request,
-            resume,
+            resume ?? retry,
           );
           const turn = { ...parameters, request: durableRequest };
           // Recorded once Pi has the turn: one that could not start leaves the
@@ -3807,7 +3906,7 @@ export function serve({
       // A gateway turn not yet submitted, waiting for the run this ends or
       // being prepared, is withdrawn with it, as one steered into that run
       // would end with it.
-      if (action === "interrupt") withdrawPending(agent, key);
+      if (action === "interrupt") await withdrawPending(agent, key);
       const opened = await agentOf(agent);
       await recover(opened);
       const { harness } = opened;
@@ -3885,7 +3984,8 @@ export function serve({
      * being prepared, is never submitted. Any other is unchanged, and its
      * run is stopped once it has one. */
     async cancel({ agent, key, request }) {
-      if (typeof request === "string") withdrawPending(agent, key, request);
+      if (typeof request === "string")
+        await withdrawPending(agent, key, request);
     },
     /** Closes the agent's storage. Unfinished runs stay, and continue when it
      * opens again. */

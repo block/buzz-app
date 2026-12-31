@@ -841,8 +841,14 @@ export type ConversationWake = Readonly<
 export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
    * when its turn was working as the app closed or reloaded, which stopped it
-   * partway, and the owner chose to resume it (see `AgentType.resumes`). */
-  | Readonly<{ type: "mention"; event: RelayEvent; resumed?: true }>
+   * partway, and the owner chose to resume it (see `AgentType.resumes`).
+   * `retried` when the owner chose Retry in Activity. */
+  | Readonly<{
+      type: "mention";
+      event: RelayEvent;
+      resumed?: true;
+      retried?: true;
+    }>
   | ConversationWake
   /** One matching watch; an event that matches several runs once for each. */
   | Readonly<{

@@ -4746,6 +4746,28 @@ it("gives Pi the continuation prompt and keeps the replacement submission's repl
   }
 });
 
+it("sends an Activity Retry as a new Pi attempt for the same mention", async () => {
+  const f = setup({ wait: () => ({ status: "done" }) });
+  const event = reply("2", "Try again");
+  try {
+    const original = f.deliver({ type: "mention", event });
+    await original.run;
+    await f.settled(original);
+    const retry = f.deliver({ type: "mention", event, retried: true });
+    await retry.run;
+    await expect(f.settled(retry)).resolves.toEqual({ ok: true });
+    const [initial, tried] = f.host.requests("deliver");
+    expect(initial?.params).not.toHaveProperty("retry");
+    expect(tried?.params).toMatchObject({
+      request: event.id,
+      retry: expect.any(String),
+    });
+    expect(tried?.params).not.toHaveProperty("resume");
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
 it("uses a recovered community mention's saved destination and skips unknown destinations", async () => {
   const saved = "4".repeat(64);
   const legacy = "5".repeat(64);

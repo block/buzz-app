@@ -1,4 +1,5 @@
 import type { ChannelMessage } from "../../features/relay/contracts";
+import type { RelaySession } from "../../features/relay/session";
 import type { RelayData } from "../../features/relay/service";
 import {
   type CardLayout,
@@ -85,19 +86,25 @@ export function messageCard(message: Message) {
 
 export const INTEGRATION_SOURCE_TAG = "buzz:integration-source";
 
+export function isIntegrationSource(
+  profiles: RelaySession["profiles"],
+  source: string,
+) {
+  return (
+    !!profiles.owner?.(source) &&
+    !!profiles
+      .event?.(source)
+      ?.tags.some(
+        ([name, value]) => name === "t" && value === INTEGRATION_SOURCE_TAG,
+      )
+  );
+}
+
 export function fromIntegrationSource(relay: Pick<RelayData, "snapshot">) {
   return (message: Message) => {
     const connection = relay.snapshot();
     if (connection.status !== "ready") return false;
     const source = message.signerId ?? message.authorId;
-    const { profiles } = connection.session;
-    return (
-      !!profiles.owner?.(source) &&
-      !!profiles
-        .event?.(source)
-        ?.tags.some(
-          ([name, value]) => name === "t" && value === INTEGRATION_SOURCE_TAG,
-        )
-    );
+    return isIntegrationSource(connection.session.profiles, source);
   };
 }

@@ -2,12 +2,15 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createElement, type ComponentType } from "react";
 import type { Browser, BrowserViewProps } from "./api";
 import { BrowserHostView } from "./BrowserHostView";
+import { openLinksInBrowser as readOpenLinksInBrowser } from "./link-preference";
 import { createBrowserPlatform, type BrowserPlatform } from "./platform";
 import { BrowserSessions } from "./sessions";
 
 export class BrowserService implements Browser {
   readonly View: ComponentType<BrowserViewProps>;
   readonly supportsPark = true;
+  readonly supportsActions = true;
+  readonly openLinksInBrowser = readOpenLinksInBrowser;
 
   constructor(
     ctx: Context,

@@ -9,6 +9,7 @@ import {
   type IdentityArchives,
 } from "../relay/identity-archives";
 import { relayPartition } from "../relay/partition";
+import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 
 /** Community evidence, not process readiness or permission to grant access. */
 export function sameCommunityAgents(
@@ -128,7 +129,7 @@ export function createAgentChoices({
   const viewer = scope.slice(-64);
   const noArchives: IdentityArchiveSnapshot = Object.freeze({
     status: "unavailable",
-    archived: [],
+    archived: publishStable([]),
   });
   const empty: AgentChoicesSnapshot = {
     selectable: [],
@@ -145,10 +146,17 @@ export function createAgentChoices({
     complete: false,
     pending: false,
   };
-  let cached:
+  type BaseChoices = Omit<AgentChoicesSnapshot, "selectable" | "archives">;
+  let cachedBase:
     | {
         legacy: AgentLibrarySnapshot;
         local: ReturnType<LocalAgents["snapshot"]> | undefined;
+        value: BaseChoices;
+      }
+    | undefined;
+  let cached:
+    | {
+        base: BaseChoices;
         archive: IdentityArchiveSnapshot;
         value: AgentChoicesSnapshot;
       }
@@ -158,109 +166,127 @@ export function createAgentChoices({
     const legacy = library.snapshot(),
       local = native?.snapshot(),
       archive = archives?.snapshot() ?? noArchives;
-    if (
-      cached?.legacy === legacy &&
-      cached.local === local &&
-      cached.archive === archive
-    )
+    let base: BaseChoices;
+    if (cachedBase?.legacy === legacy && cachedBase.local === local) {
+      base = cachedBase.value;
+    } else {
+      const choices = new Map<string, Choice>();
+      if (legacy.status === "ready")
+        for (const row of legacy.identities)
+          choices.set(row.pubkey, { ...row, managed: false });
+      if (local?.status === "ready")
+        for (const row of sameCommunityAgents(local.hosted ?? [], scope)) {
+          choices.set(row.pubkey, {
+            pubkey: row.pubkey,
+            name: row.name,
+            ...(row.picture ? { avatar: row.picture } : {}),
+            ...choices.get(row.pubkey),
+            managed: false,
+            messageable: true,
+            execution: "remote",
+            ...(row.runtime ? { runtime: row.runtime } : {}),
+          });
+        }
+      if (local?.status === "ready")
+        for (const row of sameCommunityAgents(local.agents, scope)) {
+          // Keep existing source names in serialized mentions; the shared name
+          // resolver supplies native display labels independently.
+          choices.set(row.pubkey, {
+            pubkey: row.pubkey,
+            name: row.name,
+            ...choices.get(row.pubkey),
+            ...(row.picture ? { avatar: row.picture } : {}),
+            managed: true,
+            managedName: row.name,
+            execution: row.execution ?? "local",
+            ...(row.type ? { type: row.type } : {}),
+          });
+        }
+      // After every source, so none of them offers one whose Delete started.
+      if (local?.status === "ready")
+        for (const row of sameCommunityAgents(local.agents, scope)) {
+          const choice = choices.get(row.pubkey);
+          if (row.deleting && choice)
+            choices.set(row.pubkey, { ...choice, deleting: true });
+        }
+      const ready = legacy.status === "ready" || local?.status === "ready";
+      const localFailed = local?.status === "error";
+      const errors = [
+        legacy.error,
+        localFailed ? local.error : undefined,
+      ].filter(Boolean);
+      const transient =
+        legacy.transient && !localFailed ? (true as const) : undefined;
+      const templateSource =
+        !local || local.status === "unavailable" ? legacy : local;
+      const identities = [...choices.values()];
+      const templates: TemplateChoices = {
+        status: templateSource.status,
+        identities: identities
+          .filter((agent) => templateSource === legacy || agent.managed)
+          .map((agent) => ({
+            ...agent,
+            name: agent.managedName ?? agent.name,
+          })),
+        complete:
+          templateSource.status === "ready" &&
+          !templateSource.error &&
+          !(templateSource === legacy && legacy.revalidating),
+        pending:
+          templateSource === legacy
+            ? legacy.status === "idle" ||
+              (legacy.status === "loading" && !legacy.transient) ||
+              (!!legacy.revalidating && !legacy.error)
+            : local?.status === "loading",
+        ...(templateSource.error ? { error: templateSource.error } : {}),
+      };
+      base = {
+        templates,
+        status: ready
+          ? "ready"
+          : errors.length
+            ? "error"
+            : legacy.status === "loading" || local?.status === "loading"
+              ? "loading"
+              : legacy.status === "idle"
+                ? "idle"
+                : "unavailable",
+        pending:
+          legacy.status === "idle" ||
+          (legacy.status === "loading" && !legacy.transient) ||
+          (!!legacy.revalidating && !legacy.error) ||
+          local?.status === "loading",
+        complete:
+          legacy.status === "ready" &&
+          !legacy.error &&
+          !legacy.revalidating &&
+          (!local ||
+            local.status === "ready" ||
+            local.status === "unavailable"),
+        definitions: legacy.status === "ready" ? legacy.definitions : [],
+        identities,
+        ...(errors.length ? { error: errors.join(" ") } : {}),
+        ...(transient ? { transient } : {}),
+      };
+      cachedBase = { legacy, local, value: base };
+    }
+    if (cached?.base === base && cached.archive === archive)
       return cached.value;
-    const choices = new Map<string, Choice>();
-    if (legacy.status === "ready")
-      for (const row of legacy.identities)
-        choices.set(row.pubkey, { ...row, managed: false });
-    if (local?.status === "ready")
-      for (const row of sameCommunityAgents(local.hosted ?? [], scope)) {
-        choices.set(row.pubkey, {
-          pubkey: row.pubkey,
-          name: row.name,
-          ...(row.picture ? { avatar: row.picture } : {}),
-          ...choices.get(row.pubkey),
-          managed: false,
-          messageable: true,
-          execution: "remote",
-          ...(row.runtime ? { runtime: row.runtime } : {}),
-        });
-      }
-    if (local?.status === "ready")
-      for (const row of sameCommunityAgents(local.agents, scope)) {
-        // Keep existing source names in serialized mentions; the shared name
-        // resolver supplies native display labels independently.
-        choices.set(row.pubkey, {
-          pubkey: row.pubkey,
-          name: row.name,
-          ...choices.get(row.pubkey),
-          ...(row.picture ? { avatar: row.picture } : {}),
-          managed: true,
-          managedName: row.name,
-          execution: row.execution ?? "local",
-          ...(row.type ? { type: row.type } : {}),
-        });
-      }
-    // After every source, so none of them offers one whose Delete started.
-    if (local?.status === "ready")
-      for (const row of sameCommunityAgents(local.agents, scope)) {
-        const choice = choices.get(row.pubkey);
-        if (row.deleting && choice)
-          choices.set(row.pubkey, { ...choice, deleting: true });
-      }
-    const ready = legacy.status === "ready" || local?.status === "ready";
-    const localFailed = local?.status === "error";
-    const errors = [legacy.error, localFailed ? local.error : undefined].filter(
-      Boolean,
-    );
-    const transient =
-      legacy.transient && !localFailed ? (true as const) : undefined;
-    const templateSource =
-      !local || local.status === "unavailable" ? legacy : local;
-    const templates: TemplateChoices = {
-      status: templateSource.status,
-      identities: [...choices.values()]
-        .filter((agent) => templateSource === legacy || agent.managed)
-        .map((agent) => ({ ...agent, name: agent.managedName ?? agent.name })),
-      complete:
-        templateSource.status === "ready" &&
-        !templateSource.error &&
-        !(templateSource === legacy && legacy.revalidating),
-      pending:
-        templateSource === legacy
-          ? legacy.status === "idle" ||
-            (legacy.status === "loading" && !legacy.transient) ||
-            (!!legacy.revalidating && !legacy.error)
-          : local?.status === "loading",
-      ...(templateSource.error ? { error: templateSource.error } : {}),
-    };
+    const selectable =
+      cached?.base === base &&
+      isStableArray(archive.archived) &&
+      cached.archive.archived === archive.archived
+        ? cached.value.selectable
+        : base.identities.filter(
+            (agent) =>
+              !agent.deleting && !archiveHides(archives, agent.pubkey, viewer),
+          );
     const value: AgentChoicesSnapshot = {
-      templates,
-      status: ready
-        ? "ready"
-        : errors.length
-          ? "error"
-          : legacy.status === "loading" || local?.status === "loading"
-            ? "loading"
-            : legacy.status === "idle"
-              ? "idle"
-              : "unavailable",
-      pending:
-        legacy.status === "idle" ||
-        (legacy.status === "loading" && !legacy.transient) ||
-        (!!legacy.revalidating && !legacy.error) ||
-        local?.status === "loading",
-      complete:
-        legacy.status === "ready" &&
-        !legacy.error &&
-        !legacy.revalidating &&
-        (!local || local.status === "ready" || local.status === "unavailable"),
-      definitions: legacy.status === "ready" ? legacy.definitions : [],
-      identities: [...choices.values()],
-      selectable: [...choices.values()].filter(
-        (agent) =>
-          !agent.deleting && !archiveHides(archives, agent.pubkey, viewer),
-      ),
+      ...base,
+      selectable,
       archives: archive,
-      ...(errors.length ? { error: errors.join(" ") } : {}),
-      ...(transient ? { transient } : {}),
     };
-    cached = { legacy, local, archive, value };
+    cached = { base, archive, value };
     return value;
   };
   const usesLegacy = (source: SelectionSource) =>

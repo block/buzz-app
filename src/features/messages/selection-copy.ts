@@ -353,7 +353,15 @@ function anchor(
   return link(format, href, label, plain, quiet);
 }
 
+/** A link label for a quiet name, `@.Name`. HTML and Markdown labels dot only
+ * the leading `@`, the one dot a paste strips, so the name reads back whole. */
 const quietLabel = (label: string) => label.replace(/^@(?!\.)/, "@.");
+
+/** A quiet name's plain text, `@.Name`, with every `@` inside the name dotted
+ * too, so a name such as `Sam @Bob` can't paste into a plain-text reader as a
+ * typed `@Bob` that notifies him. */
+export const quietPlainText = (name: string) =>
+  `@.${name.replaceAll("@", "@.")}`;
 
 function sourceTokenHtml(source: string): string {
   return `<span data-source="${escapeHtml(source)}">${escapeHtml(source)}</span>`;
@@ -384,7 +392,8 @@ function link(
   // its label or link still names them without notifying them.
   if (quiet) {
     label = quietLabel(label);
-    plain = quietLabel(plain);
+    if (plain.startsWith("@"))
+      plain = quietPlainText(plain.replace(/^@\.?/, ""));
   }
   if (format === "html")
     return `<a${quiet ? " data-buzz-quiet" : ""} href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;

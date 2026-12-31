@@ -4055,6 +4055,14 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   position: relative;
   min-width: 0;
 }
+/* The space under a message's cards separates it from the next message. Its
+   reply summary belongs to it, so there the summary's own margin is enough. */
+.messageContent:has(~ [data-thread-summary], ~ .summaryLine)
+[data-sent][data-drawn],
+:is(.message, .replyBranchMessage):has(+ .replyBranchSummary)
+  [data-sent][data-drawn] {
+  margin-block-end: calc(-1 * var(--space-1));
+}
 .messageAttachments {
   display: flex;
   flex-direction: column;
@@ -4414,13 +4422,12 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: min(100%, var(--timeline-measure));
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1);
   margin: var(--space-2) auto;
   color: var(--text-unread-divider);
   @apply text-caption;
 }
-.newMessages::before,
-.newMessages::after {
+.newMessages::before {
   content: "";
   height: 1px;
   min-width: 0;

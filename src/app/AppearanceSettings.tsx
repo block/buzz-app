@@ -672,7 +672,7 @@ export function AppearanceSettings({
             />
             <PreferenceRow
               title="Sort messages by"
-              subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Sort messages in the search field changes only that search."
+              subtitle="Where the relay supports sorting, new searches of one conversation start in this order. Other searches start with most relevant. Sort messages in the search field changes only that search."
               trailing={
                 <Select
                   variant="compact"

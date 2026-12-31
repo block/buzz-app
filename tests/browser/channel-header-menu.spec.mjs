@@ -438,7 +438,12 @@ test.describe("dialog origin retirement", () => {
   async function start(page, app) {
     await page.goto(app.origin);
     await openPage(page, "Messages");
-    await page.getByRole("button", { name: "Beta", exact: true }).click();
+    // The saved sidebar layout moves Beta into Work and replaces its button,
+    // so a click started before the layout arrives is lost.
+    await page
+      .locator('[data-channel-row-section="group:work"]')
+      .getByRole("button", { name: "Beta", exact: true })
+      .click();
     await expect(
       page.getByRole("button", { name: "Manage members of Beta", exact: true }),
     ).toBeVisible();

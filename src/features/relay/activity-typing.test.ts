@@ -197,17 +197,21 @@ it("live typing is owner-recognized and self-suppressed, bypasses history/read v
     });
   const recognize = (key = agent) =>
     live.observer?.(
-      {
-        id: key.pubkey,
-        agent: key.pubkey,
-        createdAt: now,
-        plaintext: JSON.stringify({
-          kind: "turn_liveness",
-          channelId: "a",
-          turnId: key.pubkey,
-          timestamp: new Date().toISOString(),
-        }),
-      },
+      [
+        {
+          frame: {
+            id: key.pubkey,
+            agent: key.pubkey,
+            createdAt: now,
+            plaintext: JSON.stringify({
+              kind: "turn_liveness",
+              channelId: "a",
+              turnId: key.pubkey,
+              timestamp: new Date().toISOString(),
+            }),
+          },
+        },
+      ],
       generation,
     );
   try {
@@ -300,12 +304,16 @@ it.each(["cache", "dispose", "access", "reconnect"] as const)(
       owner.session.channels.subscribeWindow("a", () => {});
       connected();
       live.observer?.(
-        {
-          id: agent.pubkey,
-          agent: agent.pubkey,
-          createdAt: 1_800_000_000,
-          plaintext: JSON.stringify({ kind: "telemetry", channelId: "a" }),
-        },
+        [
+          {
+            frame: {
+              id: agent.pubkey,
+              agent: agent.pubkey,
+              createdAt: 1_800_000_000,
+              plaintext: JSON.stringify({ kind: "telemetry", channelId: "a" }),
+            },
+          },
+        ],
         generation,
       );
       expect(owner.session.agentActivity.snapshot().records).toHaveLength(1);
@@ -390,19 +398,23 @@ it("late retained trigger admission updates message and thread work synchronousl
       [2, "turn_completed"],
     ] as const) {
       live.observer?.(
-        {
-          id: String(seq).repeat(64),
-          agent: agent.pubkey,
-          createdAt: 1_800_000_000,
-          plaintext: JSON.stringify({
-            kind,
-            seq,
-            channelId: "a",
-            turnId: "work",
-            timestamp: new Date().toISOString(),
-            payload: { triggeringEventIds: [trigger.id] },
-          }),
-        },
+        [
+          {
+            frame: {
+              id: String(seq).repeat(64),
+              agent: agent.pubkey,
+              createdAt: 1_800_000_000,
+              plaintext: JSON.stringify({
+                kind,
+                seq,
+                channelId: "a",
+                turnId: "work",
+                timestamp: new Date().toISOString(),
+                payload: { triggeringEventIds: [trigger.id] },
+              }),
+            },
+          },
+        ],
         generation,
       );
     }

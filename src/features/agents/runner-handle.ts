@@ -185,7 +185,13 @@ export type RunnerHandleHost = {
     event: Pick<RelayEvent, "tags">,
   ): ChannelSummary | undefined;
   /** The agent wrote this memory through its handle. */
-  remembered(key: AgentKey, slug: string, body: string | null): void;
+  /** After a memory write; `body` is undefined when it failed, and so may or
+   * may not have been stored. */
+  remembered(
+    key: AgentKey,
+    slug: string,
+    body: string | null | undefined,
+  ): void;
   /** What each of the agent's watches spent over the last week. */
   spend?(key: AgentKey, signal: AbortSignal): Promise<AttentionSpend>;
   recentAttention?(key: AgentKey): Promise<readonly AttentionActivity[]>;
@@ -571,12 +577,12 @@ export function createRunnerHandle(
       },
       remember: async (slug: string, body: string | null, after: number) => {
         lifetime.throwIfAborted();
-        const event = await requireCustody(host).remember(
-          agent,
-          slug,
-          body,
-          after,
-        );
+        const event = await requireCustody(host)
+          .remember(agent, slug, body, after)
+          .catch((error: unknown) => {
+            host.remembered(agent.key, slug, undefined);
+            throw error;
+          });
         host.remembered(agent.key, slug, body);
         return event;
       },

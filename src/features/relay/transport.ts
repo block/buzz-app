@@ -388,7 +388,15 @@ export interface Signer {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<VerifiedEvent>;
   /** The host authenticates and sends exact bytes without exposing credentials to JS. */
-  request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
+  request(
+    url: string,
+    body: string,
+    signal?: AbortSignal,
+    verifyEvents?: boolean,
+  ): Promise<Response>;
+  /** True only for a Response whose event array already passed NIP-01 SHA-256
+   * and BIP-340 verification in-process on the native host before crossing IPC. */
+  isResponseVerified?(response: Response): boolean;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(
     file: File,
@@ -434,6 +442,15 @@ export async function parseEvents(
   verify: EventVerifier,
   signal?: AbortSignal,
 ): Promise<RelayEvent[]> {
+  return parseResponseEvents(raw, verify, signal);
+}
+
+async function parseResponseEvents(
+  raw: unknown,
+  verify: EventVerifier,
+  signal?: AbortSignal,
+  verifiedResponse?: Response,
+): Promise<RelayEvent[]> {
   if (!Array.isArray(raw))
     throw new ReadError(
       "invalid-response",
@@ -459,6 +476,10 @@ export async function parseEvents(
       await yieldToHost();
       sliceStarted = performance.now();
     }
+  }
+  if (verifiedResponse) {
+    if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
+    return verify.admitPreVerified(verifiedResponse, prepared);
   }
   const events = await verify.settle(prepared, signal);
   if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
@@ -541,11 +562,17 @@ async function parsePresence(
   relay: string,
   verify: EventVerifier,
   signal: AbortSignal,
+  verifiedResponse?: Response,
 ) {
   if (!Array.isArray(raw) || raw.length > authors.length)
     throw new Error("Invalid presence snapshot");
   const values = new Map<string, "online" | "away" | "offline" | "unknown">();
-  for (const event of await parseEvents(raw, verify, signal)) {
+  for (const event of await parseResponseEvents(
+    raw,
+    verify,
+    signal,
+    verifiedResponse,
+  )) {
     const subjects = event.tags.filter(([tag]) => tag === "p");
     const subject = subjects[0]?.[1];
     let status: unknown = event.content;
@@ -1600,7 +1627,10 @@ export async function connectSignedTransport(
     signer.verifySignatures,
     undefined,
     signer.verifyEvents,
+    signer.isResponseVerified,
   );
+  const attested = (response: Response) =>
+    signer.isResponseVerified?.(response) ? response : undefined;
   const presence = presenceObservation();
   const upload = signer.upload?.bind(signer);
   return {
@@ -1625,6 +1655,7 @@ export async function connectSignedTransport(
           profiling,
           "presence",
           lane,
+          { verifyEvents: true },
         );
         if (!response.ok) {
           const failure = await readApiFailure(response);
@@ -1641,6 +1672,7 @@ export async function connectSignedTransport(
           relayAuthor,
           verify,
           bounded,
+          attested(response),
         );
       } finally {
         release();
@@ -1703,10 +1735,13 @@ export async function connectSignedTransport(
             profiling,
             event.id,
             principal().api,
-            event.kind === ARTIFACT_KIND ? "artifact" : "request",
-            refusalText,
-            (event.kind === 9000 || event.kind === 9007) &&
-              migrationSource(event.tags) !== undefined,
+            {
+              kind: event.kind === ARTIFACT_KIND ? "artifact" : "request",
+              reason: refusalText,
+              migrationWrite:
+                (event.kind === 9000 || event.kind === 9007) &&
+                migrationSource(event.tags) !== undefined,
+            },
           ).catch((error) => {
             if (error instanceof ApiPaused || error instanceof ApiNotSent)
               throw new PublishNotSent(error.message);
@@ -1726,13 +1761,14 @@ export async function connectSignedTransport(
           profiling,
           "profile-search",
           principal().api,
-          "read",
+          { kind: "read", verifyEvents: true },
         );
         if (!result.ok) throw await readResponseError(result);
-        return parseEvents(
+        return parseResponseEvents(
           parseJsonResponse(sized(await result.text())),
           verify,
           signal,
+          attested(result),
         );
       }),
     query: (filters, signal, requestId = "read", priority = "foreground") =>
@@ -1745,15 +1781,16 @@ export async function connectSignedTransport(
           profiling,
           requestId,
           principal().api,
-          "read",
+          { kind: "read", verifyEvents: true },
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(
+          parseResponseEvents(
             parseJsonResponse(sized(await result.text())),
             verify,
             signal,
+            attested(result),
           ),
         );
       }),
@@ -1768,10 +1805,19 @@ async function signedPost(
   profiling: RelayProfiler,
   id: string,
   admission: Parameters<typeof admittedApiRequest>[0],
-  kind: ApiWork = "request",
-  reason?: (body: unknown, status: number) => string | undefined,
-  migrationWrite = false,
+  options: {
+    kind?: ApiWork;
+    reason?: (body: unknown, status: number) => string | undefined;
+    migrationWrite?: boolean;
+    verifyEvents?: boolean;
+  } = {},
 ) {
+  const {
+    kind = "request",
+    reason,
+    migrationWrite = false,
+    verifyEvents = false,
+  } = options;
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
@@ -1779,7 +1825,9 @@ async function signedPost(
       admission,
       () =>
         profiling.measureAsync("http.fetch", id, () =>
-          signer.request(url, body, signal),
+          verifyEvents && signer.isResponseVerified
+            ? signer.request(url, body, signal, true)
+            : signer.request(url, body, signal),
         ),
       signal,
       reason,

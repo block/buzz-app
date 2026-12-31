@@ -1722,32 +1722,24 @@ it.for([
     await user.click(screen.getByRole("tab", { name: "Settings" }));
     expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
     expect(screen.getByText("Workspace")).toBeVisible();
-    // Confirmed deletion waits for login before provider or community removal.
+    // Signed out, Delete starts no sign-in: it says so and offers the way out.
     await settingsOverview();
     await act(() => identity.service.signOut());
     await user.click(screen.getByRole("button", { name: "Delete agent" }));
     const deletion = screen.getByRole("dialog", { name: "Delete Browser?" });
-    const remove = within(deletion).getByRole("button", { name: "Delete" });
     const beforeDelete = requestsTo("delete-agent").length;
     const beforeDeleteLogin = signIns.mock.calls.length;
-    signInGate = deferred();
-    try {
-      await user.click(remove);
-      await waitFor(() =>
-        expect(signIns).toHaveBeenCalledTimes(beforeDeleteLogin + 1),
-      );
-      expect(remove).toHaveAttribute("aria-disabled", "true");
-      expect(requestsTo("delete-agent")).toHaveLength(beforeDelete);
-      expect(agents.find(browserKey)).toBeDefined();
-    } finally {
-      await act(async () => {
-        signInGate?.resolve();
-        await signInGate?.promise;
-      });
-      signInGate = undefined;
-    }
+    await user.click(within(deletion).getByRole("button", { name: "Delete" }));
+    expect(
+      await within(deletion).findByText(/Sign in to Builderlab first/),
+    ).toBeVisible();
+    expect(agents.find(browserKey)).toBeDefined();
+    await user.click(
+      within(deletion).getByRole("button", { name: "Remove from Buzz anyway" }),
+    );
     await waitFor(() => expect(agents.find(browserKey)).toBeUndefined());
-    expect(requestsTo("delete-agent")).toHaveLength(beforeDelete + 1);
+    expect(signIns).toHaveBeenCalledTimes(beforeDeleteLogin);
+    expect(requestsTo("delete-agent")).toHaveLength(beforeDelete);
   } finally {
     catalogLoad?.resolve();
     backupHandoff.resolve();

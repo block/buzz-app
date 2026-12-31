@@ -9,6 +9,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { TranscriptTab } from "../../features/agents/transcript-tab";
+import type { TranscriptAddress } from "../../features/profiles/target";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -995,6 +997,7 @@ describe("History focus", () => {
     rows = [row("c1"), row("c2")],
     props: Partial<AgentViewProps<Config>> = {},
     replays: TabsRuntime["replays"] = () => undefined,
+    address?: TranscriptAddress,
   ) {
     const runtime = fakeRuntime({
       conversations: () => rows,
@@ -1013,6 +1016,13 @@ describe("History focus", () => {
         save={async () => {}}
         {...props}
       />,
+      address && {
+        wrapper: ({ children }) => (
+          <TranscriptTab value={{ name: "P", address }}>
+            {children}
+          </TranscriptTab>
+        ),
+      },
     );
     return rows;
   }
@@ -1062,6 +1072,18 @@ describe("History focus", () => {
     expect(back()).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows only the transcript its own tab names", async () => {
+    history(
+      async (_, key) => ({ turns: [], missing: key === "c2" ? 1 : 0 }),
+      undefined,
+      {},
+      undefined,
+      { agent: "p1", channelId: "c2" },
+    );
+    expect(await screen.findByText(/this history is incomplete/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
   });
 });
 

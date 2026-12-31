@@ -4,13 +4,15 @@
 // the relay: the agents service refreshes it when an agent's community
 // connects or its connection recovers, and the runner when the agent writes
 // memory and when a run ends.
-import { coreOf, MemoryReads } from "../agent-harness/core-memory";
+import {
+  coreOf,
+  MemoryReads,
+  READ_TIMEOUT_MS,
+} from "../agent-harness/core-memory";
 import type { AgentReads } from "./reads";
 
 /** How long a start waits on the one read a device with nothing cached makes. */
 const FIRST_READ_MS = 5_000;
-/** How long a refresh nothing waits on may take. */
-const REFRESH_MS = 10_000;
 /** Every cache on this page, so leaving a community can clear their copies.
  * Held weakly: nothing tears a cache down, so one its owner dropped (a rebuilt
  * service) is collected and pruned here rather than kept alive. */
@@ -85,22 +87,30 @@ export class CoreMemoryCache {
   async refresh(pubkey: string): Promise<void> {
     const reads = this.reads(pubkey);
     if (!reads) return;
-    await this.read(reads, pubkey, AbortSignal.timeout(REFRESH_MS)).catch(
+    // Nothing waits on it, so it may take as long as any read.
+    await this.read(reads, pubkey, AbortSignal.timeout(READ_TIMEOUT_MS)).catch(
       (error: unknown) =>
         console.warn("Could not refresh the agent's core memory", error),
     );
   }
 
-  /** Keeps what the agent just wrote, ahead of any read still under way. */
-  wrote(pubkey: string, slug: string, body: string | null) {
+  /** Keeps what the agent just wrote, ahead of any read still under way. An
+   * undefined `body` is a write that failed, and may or may not be stored:
+   * nothing read before it is kept, so the next start reads again. */
+  wrote(pubkey: string, slug: string, body: string | null | undefined) {
     const reads = this.reads(pubkey);
-    if (!reads) return;
-    this.memoryReads.forget(reads.connection, pubkey);
+    if (reads) this.memoryReads.forget(reads.connection, pubkey);
     if (slug !== "core" || body === null) return;
-    this.scopes.set(pubkey, reads.scope);
-    const key = this.key(reads.scope, pubkey);
+    // A failed write may have lost the connection too.
+    const scope =
+      reads?.scope ??
+      (body === undefined ? this.scopes.get(pubkey) : undefined);
+    if (scope === undefined) return;
+    this.scopes.set(pubkey, scope);
+    const key = this.key(scope, pubkey);
     this.claim(key);
-    this.latest.set(key, body);
+    if (body === undefined) this.latest.delete(key);
+    else this.latest.set(key, body);
   }
 
   /** Reads and keeps the `core` memory, unless a partial listing missed it or

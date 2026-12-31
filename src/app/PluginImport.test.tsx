@@ -1768,6 +1768,7 @@ it("rejects publisher drift and refuses an update after its queue confirmation e
   const installImport = vi.fn(async () => true);
   let validationError: string | undefined;
   const queuedUpdate = {
+    adopt: () => true,
     validate: vi.fn(() => validationError),
     confirmed: vi.fn(() => undefined),
     settled: vi.fn(),
@@ -1953,6 +1954,8 @@ it("releases the serialized queue when a confirmed review unmounts and fails", a
   if (!queue) throw new Error("Expected an accepted fresh queue");
   expect(startReview(updates)?.token).toBe(token);
   const queuedUpdate = {
+    adopt: (release: { revision: string }) =>
+      updates.adoptRelease(queue.id, token, release),
     validate: () => (updates.isCurrentToken(token) ? undefined : "stale"),
     confirmed: () => updates.beginOperation(queue.id, token),
     settled: (outcome: "installed" | "updated" | "cancelled" | "unavailable") =>

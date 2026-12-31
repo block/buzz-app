@@ -74,6 +74,7 @@ import {
   canonicalPublicKey,
   formatPublicKey,
 } from "../../shared/identity/public-key";
+import { animatedAvatar, savedAnimation } from "../../shared/avatar-source";
 import { useAvatarAnimation } from "../../features/profiles/use-avatar-preview";
 import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
 import { AgentPortrait, useAgentPortraitSource } from "./AgentCard";
@@ -152,7 +153,13 @@ export function AgentDetails({
   // the header first shows, not under a covering pane, and again when the
   // portrait is pointed at; scrolling never plays it. Both share
   // one play.
-  const [header, play, point] = usePlayOnOpen<HTMLDivElement>(agent.picture);
+  const animated = Boolean(
+    pack || animatedAvatar(agent.picture) || savedAnimation(agent.picture),
+  );
+  const [header, play, point] = usePlayOnOpen<HTMLDivElement>(
+    animated ? agent.picture : undefined,
+    animated,
+  );
   const animatedBackdrop = useAvatarAnimation(
     pack ? undefined : agent.picture,
     agent.relay,
@@ -192,13 +199,19 @@ export function AgentDetails({
       return;
     }
     const measure = () => {
-      setFooterVisible(footer.childElementCount > 0);
+      const hasChildren = footer.childElementCount > 0;
+      setFooterVisible(hasChildren);
       setSignInVisible(
-        [...footer.children].some(
-          (sheet) =>
-            sheet.getAttribute("data-agent-access-required") !== "false",
-        ),
+        hasChildren &&
+          [...footer.children].some(
+            (sheet) =>
+              sheet.getAttribute("data-agent-access-required") !== "false",
+          ),
       );
+      if (!hasChildren) {
+        scroll.style.removeProperty("--agent-footer-height");
+        return;
+      }
       // Share the fields' usable width, excluding either side's scrollbar gutter.
       footer.style.width = `${scroll.clientWidth}px`;
       footer.style.left = `${scroll.offsetLeft + scroll.clientLeft}px`;

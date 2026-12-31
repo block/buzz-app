@@ -3,6 +3,7 @@
 import { listOf } from "./mcp-servers";
 import { notesOf } from "./plugin-notes";
 import { onRecommended, PRESET } from "./recommended";
+import { readErrorKind, RefusalError } from "../relay/errors";
 import type { RelayEvent } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import {
@@ -242,6 +243,60 @@ export async function communityConfig(
   return configs;
 }
 
+/** Max concurrent single-agent fallback lookups/adds (misses, creations, or
+ * `LABELED_CHANNEL_PAGE` overflow). */
+const FALLBACK_CONCURRENCY = 4;
+/** Bounded retries for a failed shared `agent-config` lookup before waiting
+ * for the next connection; never fans out into per-agent lookups. */
+const SHARED_LOOKUP_RETRIES = 2;
+const SHARED_LOOKUP_RETRY_MS = 250;
+
+function createLimiter(max: number, aborted: () => boolean) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(run: () => Promise<T>): Promise<T> => {
+    if (active >= max)
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      if (aborted()) throw new DOMException("Aborted", "AbortError");
+      return await run();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
+
+function wait(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isBatchIsolatedError(error: unknown) {
+  const kind = readErrorKind(error);
+  if (kind === "invalid-request" || kind === "invalid-response") return true;
+  if (error instanceof RefusalError) return true;
+  // `RelayStore.resolve` throws plain Errors for per-batch budget/capacity
+  // limits (for example an oversized or broken channel in the batch).
+  return (
+    error instanceof Error &&
+    (error.message === "Channel discovery exceeded its read budget" ||
+      error.message === "Channel metadata capacity unavailable" ||
+      error.message === "Too many search result channels")
+  );
+}
+
 /** Per-agent config channels over one community's sync and writer. */
 export function agentConfigs(
   input: Readonly<{
@@ -255,7 +310,8 @@ export function agentConfigs(
       | "archived"
       | "teams"
       | "owns"
-    >;
+    > &
+      Partial<Pick<ConfigChannels, "agents" | "ownsAll">>;
     sync: Pick<ConfigSync, "bind" | "unbind" | "dispose">;
     writer: ConfigWriter;
     read: SnapshotRead;
@@ -285,6 +341,12 @@ export function agentConfigs(
    * after a redaction. */
   const versions = new Map<string, number>();
   let disposed = false;
+  let lookupEpoch = 0;
+  let reconnectAbort = new AbortController();
+  const fallbackLimit = createLimiter(
+    FALLBACK_CONCURRENCY,
+    () => disposed || signal.aborted,
+  );
   const ops = teamOps({ ...input, signal });
   /** Each discovered team's History side, by team id. */
   const teamSides = new Map<string, WriteSide>();
@@ -396,23 +458,169 @@ export function agentConfigs(
   }
   type Group = ReturnType<typeof together>;
 
+  type BatchLookup = () => Promise<
+    ReadonlyMap<string, ConfigChannel> | undefined
+  >;
+  type BatchOwns = (pubkey: string) => Promise<boolean>;
+
+  /** Runs a shared batch read with bounded retries for transient/access-change
+   * errors. Returns `undefined` only for batch-isolated errors so callers can
+   * fall back to concurrency-capped targeted lookups; transport outages,
+   * denials and cancellations throw without fanning out. */
+  async function retryShared<T>(
+    run: (retrySignal: AbortSignal) => Promise<T>,
+  ): Promise<T | undefined> {
+    const retrySignal = AbortSignal.any([signal, reconnectAbort.signal]);
+    for (let attempt = 0; ; attempt++) {
+      if (disposed || retrySignal.aborted)
+        throw new DOMException("Aborted", "AbortError");
+      try {
+        return await run(retrySignal);
+      } catch (error) {
+        if (
+          disposed ||
+          retrySignal.aborted ||
+          !input.online() ||
+          readErrorKind(error) === "denied"
+        )
+          throw error;
+        if (isBatchIsolatedError(error)) return undefined;
+        if (attempt >= SHARED_LOOKUP_RETRIES) throw error;
+        // Access-change cancellations (`AbortError` while still online and
+        // un-aborted) retry on the next turn; transport errors back off.
+        const cancelled =
+          error instanceof DOMException && error.name === "AbortError";
+        await wait(
+          cancelled ? 0 : SHARED_LOOKUP_RETRY_MS * 2 ** attempt,
+          retrySignal,
+        );
+      }
+    }
+  }
+
+  /** One memoized `agent-config` lookup shared across a single attach or
+   * reconnect wave, scoped to `pubkeys` and invalidated if a newer connection
+   * or `agent-config` discovery arrives before a queued agent runs. */
+  function batchLookup(pubkeys: readonly string[]): BatchLookup | undefined {
+    const unique = [...new Set(pubkeys)];
+    const list = channels.agents;
+    if (unique.length <= 1 || !list) return undefined;
+    let state:
+      | {
+          epoch: number;
+          promise: Promise<ReadonlyMap<string, ConfigChannel> | undefined>;
+        }
+      | undefined;
+    return () => {
+      if (state?.epoch !== lookupEpoch)
+        state = {
+          epoch: lookupEpoch,
+          promise: retryShared((retrySignal) => list(retrySignal, unique)),
+        };
+      return state.promise;
+    };
+  }
+
+  /** One memoized strong `kind:0` NIP-OA ownership check shared across a wave. */
+  function batchOwns(pubkeys: readonly string[]): BatchOwns | undefined {
+    const unique = [...new Set(pubkeys)];
+    const list = channels.ownsAll;
+    if (unique.length <= 1 || !list) return undefined;
+    const members = new Set(unique);
+    let state:
+      | {
+          epoch: number;
+          promise: Promise<ReadonlySet<string> | undefined>;
+        }
+      | undefined;
+    return async (pubkey: string) => {
+      if (!members.has(pubkey))
+        return fallbackLimit(() => channels.owns(pubkey, signal));
+      if (state?.epoch !== lookupEpoch)
+        state = {
+          epoch: lookupEpoch,
+          promise: retryShared((retrySignal) => list(unique, retrySignal)),
+        };
+      const verified = await state.promise;
+      return verified
+        ? verified.has(pubkey)
+        : fallbackLimit(() => channels.owns(pubkey, signal));
+    };
+  }
+
+  /** Coalesces non-group binds that become ready in the same microtask turn
+   * into one `sync.bind` call without waiting on slower or exclusive peers. */
+  let pendingBinds: {
+    binding: ConfigBinding;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }[] = [];
+  function bindCoalesced(binding: ConfigBinding): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (!pendingBinds.length)
+        queueMicrotask(() => {
+          const batch = pendingBinds;
+          pendingBinds = [];
+          void sync.bind(batch.map((item) => item.binding)).then(
+            () => {
+              for (const item of batch) item.resolve();
+            },
+            (error: unknown) => {
+              for (const item of batch) item.reject(error);
+            },
+          );
+        });
+      pendingBinds.push({ binding, resolve, reject });
+    });
+  }
+
+  /** The agent's currently bound, active channel, or undefined unless the
+   * selected channel itself finished addMember + sync.bind. */
+  function boundChannel(pubkey: string) {
+    const current = selected.get(pubkey);
+    return current && !current.archived && bindings.has(pubkey)
+      ? current
+      : undefined;
+  }
+
+  /** Finds `agent`'s config channel: from the wave's shared lookup when
+   * attaching several agents, or via the concurrency-capped targeted `ensure`
+   * for single attaches, misses (always verifying before creating), or
+   * truncated pages. A failed shared lookup throws instead of fanning out. */
+  async function resolveChannel(
+    agent: ConfigAgent,
+    lookup?: BatchLookup,
+  ): Promise<ConfigChannel> {
+    if (lookup) {
+      const found = await lookup();
+      const matched = found?.get(agent.pubkey);
+      if (matched) return matched;
+    }
+    return fallbackLimit(() =>
+      channels.ensure(
+        "agent-config",
+        agentSubject(agent.pubkey),
+        `${agent.name} config`,
+        signal,
+      ),
+    );
+  }
+
   async function attach(
     agent: ConfigAgent,
     bind: (binding: ConfigBinding) => Promise<void>,
+    lookup?: BatchLookup,
+    owns?: BatchOwns,
   ) {
-    const channel = await channels.ensure(
-      "agent-config",
-      agentSubject(agent.pubkey),
-      `${agent.name} config`,
-      signal,
-    );
+    const channel = await resolveChannel(agent, lookup);
     if (disposed) return;
     selected.set(agent.pubkey, channel);
     const before = sidesOf.get(agent.pubkey)?.values().next().value;
     const moved = before && before.expected.channel !== channel.id;
     const previous = moved ? sidesOf.get(agent.pubkey) : undefined;
     if (moved) {
-      // An older channel is selected now: sync follows it.
+      // An older channel is selected now: sync follows it. Keep `sidesOf`
+      // intact until the new channel installs so a retried move still reseeds.
       sync.unbind(before.expected.channel);
       bindings.delete(agent.pubkey);
     }
@@ -429,9 +637,24 @@ export function agentConfigs(
       return;
     }
     // The agent reads its own config (NIP-AP), so it is a member first.
-    const member = await channels.addMember(channel.id, agent.pubkey, signal);
-    if (member.status !== "confirmed")
-      throw new Error(member.error ?? "The agent's membership is unconfirmed");
+    // A fresh strong lookup's verified roster already proves membership when
+    // present, so skip member administration, while still verifying fresh
+    // NIP-OA ownership proof before binding.
+    if (channel.cached || !channel.members?.includes(agent.pubkey)) {
+      const member = await fallbackLimit(() =>
+        channels.addMember(channel.id, agent.pubkey, signal),
+      );
+      if (member.status !== "confirmed")
+        throw new Error(
+          member.error ?? "The agent's membership is unconfirmed",
+        );
+    } else if (
+      !(owns
+        ? await owns(agent.pubkey)
+        : await fallbackLimit(() => channels.owns(agent.pubkey, signal)))
+    ) {
+      throw new Error("Not an agent you own");
+    }
     await bind({
       family: "agent-config",
       subject: agent.pubkey,
@@ -439,28 +662,38 @@ export function agentConfigs(
     });
     // A retirement while binding wins: the agent stays unsynced.
     if (disposed || selected.get(agent.pubkey) !== channel) return;
+    const sides = await installSides(agent, channel);
+    if (!sides) return;
+    for (const [side, local] of sides) {
+      const source = previous?.get(side);
+      if (source) await reseed(local, source);
+    }
+  }
+
+  /** Installs `agent`'s synced sides for its bound `channel` and migrates any
+   * side without a relay revision yet, leaving already-synced sides intact. */
+  async function installSides(agent: ConfigAgent, channel: ConfigChannel) {
     const sides = await sidesIn(agent, channel.id);
-    if (disposed || selected.get(agent.pubkey) !== channel) return;
+    if (disposed || selected.get(agent.pubkey) !== channel) return undefined;
     sidesOf.set(agent.pubkey, sides);
-    const binding: AgentBinding = {};
+    const current = bindings.get(agent.pubkey) ?? {};
+    const next: AgentBinding = { ...current };
     const moving: [Side, WriteSide][] = [];
     for (const [side, local] of sides) {
+      if (current[side]?.mode === "synced") continue;
       const synced =
         store.state(local.subject).head || store.hadVersion(local.subject);
       store.markBound(local.subject);
-      binding[side] = {
+      next[side] = {
         mode: synced ? "synced" : "migrating",
         subject: local.subject,
       };
       if (!synced) moving.push([side, local]);
     }
-    bindings.set(agent.pubkey, binding);
+    bindings.set(agent.pubkey, next);
     input.changed();
     for (const [side, local] of moving) await migrate(agent, side, local);
-    for (const [side, local] of sides) {
-      const source = previous?.get(side);
-      if (source) await reseed(local, source);
-    }
+    return sides;
   }
 
   /** A newly selected channel starts from a fresh strong read of the one it
@@ -509,18 +742,32 @@ export function agentConfigs(
     input.changed();
   }
 
-  function start(pubkey: string, group?: Group) {
+  function start(
+    pubkey: string,
+    options: Readonly<{
+      group?: Group;
+      lookup?: BatchLookup | undefined;
+      owns?: BatchOwns | undefined;
+      schemaOnly?: boolean;
+    }> = {},
+  ) {
+    const { group, lookup, owns, schemaOnly = false } = options;
     let bound = false;
     const bind = (binding: ConfigBinding) => {
       bound = true;
-      return group ? group.bind(binding) : sync.bind([binding]);
+      return group ? group.bind(binding) : bindCoalesced(binding);
     };
     queued.add(pubkey);
     const work: Promise<void> = (running.get(pubkey) ?? Promise.resolve())
       .then(() => {
         queued.delete(pubkey);
         const agent = agents.get(pubkey);
-        return agent && attach(agent, bind);
+        if (!agent) return;
+        if (schemaOnly) {
+          const current = boundChannel(pubkey);
+          if (current) return installSides(agent, current).then(() => {});
+        }
+        return attach(agent, bind, lookup, owns);
       })
       .catch((error: unknown) => {
         // Stays as it was: retried on the next connection or discovery.
@@ -567,13 +814,19 @@ export function agentConfigs(
           !queued.has(agent.pubkey),
       );
       for (const agent of list) agents.set(agent.pubkey, agent);
+      const unboundGained = gained.filter(
+        (agent) => !boundChannel(agent.pubkey),
+      );
       const group = together(added.length);
+      const wavePubkeys = [...added, ...unboundGained].map((a) => a.pubkey);
+      const lookup = batchLookup(wavePubkeys);
+      const owns = batchOwns(wavePubkeys);
       return Promise.all(
         list.map((agent) =>
           added.includes(agent)
-            ? start(agent.pubkey, group)
+            ? start(agent.pubkey, { group, lookup, owns })
             : gained.includes(agent)
-              ? start(agent.pubkey)
+              ? start(agent.pubkey, { lookup, owns, schemaOnly: true })
               : running.get(agent.pubkey),
         ),
       );
@@ -602,6 +855,7 @@ export function agentConfigs(
       );
       if (labels.includes("team-config")) void refreshTeams();
       if (!labels.includes("agent-config")) return;
+      lookupEpoch++;
       for (const pubkey of labels)
         if (agents.has(pubkey) && !running.has(pubkey)) void start(pubkey);
     },
@@ -611,17 +865,40 @@ export function agentConfigs(
      * channel is the sync's to confirm, and a channel selected while
      * disconnected reaches `discovered` through the sync's rediscovery. */
     async reconnected() {
+      // Cancel any pre-reconnect shared lookup or retry backoff so this wave
+      // and any queued agents start fresh on the new connection.
+      lookupEpoch++;
+      reconnectAbort.abort();
+      reconnectAbort = new AbortController();
       const idle = [...agents.keys()].filter(
         (pubkey) => !running.has(pubkey) && !settled(pubkey),
       );
-      const group = together(idle.length);
+      const alreadyQueued: Promise<void>[] = [];
+      const inFlight: string[] = [];
+      for (const [pubkey, work] of running) {
+        if (queued.has(pubkey)) alreadyQueued.push(work);
+        else inFlight.push(pubkey);
+      }
+      const idleGroup = together(idle.length);
+      const idleLookup = batchLookup(idle);
+      const idleOwns = batchOwns(idle);
+      const retryLookup = batchLookup(inFlight);
+      const retryOwns = batchOwns(inFlight);
       await Promise.all([
+        ...alreadyQueued,
         // An attach that began may have read before this connection or fail
-        // after it: one more begins once it settles.
-        ...[...running.keys()].map((pubkey) =>
-          queued.has(pubkey) ? running.get(pubkey) : start(pubkey),
+        // after it: one more begins once it settles, sharing one lookup wave
+        // and coalescing ready binds without waiting on a slow peer.
+        ...inFlight.map((pubkey) =>
+          start(pubkey, { lookup: retryLookup, owns: retryOwns }),
         ),
-        ...idle.map((pubkey) => start(pubkey, group)),
+        ...idle.map((pubkey) =>
+          start(pubkey, {
+            group: idleGroup,
+            lookup: idleLookup,
+            owns: idleOwns,
+          }),
+        ),
         refreshTeams(),
       ]);
     },
@@ -793,6 +1070,7 @@ export function agentConfigs(
     },
     dispose() {
       disposed = true;
+      reconnectAbort.abort();
       sync.dispose();
       input.dispose?.();
     },

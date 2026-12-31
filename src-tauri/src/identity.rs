@@ -29,7 +29,7 @@ const MALFORMED: &str = "Saved identity is malformed; nothing was changed. Keep 
 #[cfg(not(test))]
 const AMBIGUOUS: &str = "More than one saved identity matches in secure storage, so Buzz can't tell which to use; nothing was changed. Remove the extra Buzz entries with your keyring app, then retry.";
 
-const MAX_CONVERSATION_KEYS: usize = 256;
+const MAX_CONVERSATION_KEYS: usize = 1024;
 
 // Callers enforce their encoded-payload budget before reaching this helper.
 pub(crate) fn decrypt_with_conversation(conversation: &[u8; 32], content: &str) -> Result<String> {

@@ -4,6 +4,7 @@ import { memoryStorage } from "../../features/agents/test-fakes";
 import { workspaceCanvas } from "../../features/solo/workspace";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { READ_TIMEOUT_MS } from "../../features/agent-harness/core-memory";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
   createToolOperation,
@@ -3103,7 +3104,7 @@ describe("goose memory reads", () => {
       const first = call("mem_get", { slug: "core" });
       await vi.advanceTimersByTimeAsync(5_000);
       const second = body(call("mem_get", { slug: "core" }));
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 5_000);
       // The first caller's own bound passed; the read it started goes on.
       await expect(first).resolves.toMatchObject({ isError: true });
       reads[0]?.answer("shared");

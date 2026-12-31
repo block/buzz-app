@@ -368,6 +368,12 @@ export type PluginSelectProps = Readonly<{
    * settings row with the label as its title; `compact` hides the label.
    */
   variant?: "field" | "preference" | "compact" | undefined;
+  /**
+   * Trigger surface for `compact` and `preference` selects. Default `outlined`;
+   * `subtle` uses a quiet filled surface. Ignored on older hosts, which draw
+   * `outlined`.
+   */
+  appearance?: "outlined" | "subtle" | undefined;
   description?: ReactNode;
   error?: ReactNode;
   placeholder?: string | undefined;

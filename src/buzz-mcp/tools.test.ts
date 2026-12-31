@@ -3119,11 +3119,22 @@ it("deletes memory only at the version it was shown, and never core", async () =
   ).resolves.toBe("deleted mem/notes");
   // A tombstone, dated after the entry it deletes, checked against the writer.
   expect(client.remember).toHaveBeenCalledWith("mem/notes", null, 50);
+  vi.mocked(client.remember).mockRejectedValueOnce(new Error("timed out"));
+  await expect(
+    callTool(client, {}, "mem_rm", {
+      slug: "notes",
+      expected: await memoryVersion("old"),
+    }),
+  ).rejects.toThrow(
+    "mem/notes may or may not have been deleted: timed out. Read it before you try again.",
+  );
   expect(client.memories).toHaveBeenLastCalledWith("mem/notes", true);
   vi.mocked(client.memories).mockResolvedValue({ entries: [], partial: true });
   await expect(
     callTool(client, {}, "mem_rm", { slug: "gone", expected: "0".repeat(16) }),
-  ).rejects.toThrow("Memory mem/gone could not be read; try again.");
+  ).rejects.toThrow(
+    "mem/gone was not deleted: it could not be read first. Try again.",
+  );
   vi.mocked(client.memories).mockResolvedValue({ entries: [], partial: false });
   await expect(
     callTool(client, {}, "mem_rm", { slug: "gone", expected: "0".repeat(16) }),
@@ -3253,17 +3264,26 @@ it("never reports memory cut short by a limit as missing", async () => {
     callTool(client, {}, "mem_get", { slug: "notes" }),
   ).rejects.toThrow("Memory mem/notes could not be read; try again.");
   // A write needs the entry it replaces: a partial read that missed it, or a
-  // failed read, writes nothing.
-  await expect(
-    callTool(client, {}, "mem_set", { slug: "notes", text: "new" }),
-  ).rejects.toThrow("Memory mem/notes could not be read; try again.");
-  // A failed lookup reaches the caller as it is, so denial or a lost
-  // connection is not reported as a retryable read.
-  const denied = new Error("Buzz is not connected");
-  vi.mocked(client.memories).mockRejectedValueOnce(denied);
-  await expect(
-    callTool(client, {}, "mem_set", { slug: "notes", text: "new" }),
-  ).rejects.toBe(denied);
+  // failed read, writes nothing and says so.
+  const save = () =>
+    callTool(client, {}, "mem_set", { slug: "notes", text: "new" });
+  await expect(save()).rejects.toThrow(
+    "mem/notes was not saved: it could not be read first. Try again.",
+  );
+  // A failed lookup keeps its reason, so denial or a lost connection is not
+  // reported as a retryable read; a timeout is.
+  vi.mocked(client.memories).mockRejectedValueOnce(
+    new Error("Buzz is not connected"),
+  );
+  await expect(save()).rejects.toThrow(
+    /^mem\/notes was not saved: Buzz is not connected\.$/,
+  );
+  vi.mocked(client.memories).mockRejectedValueOnce(
+    new DOMException("signal timed out", "TimeoutError"),
+  );
+  await expect(save()).rejects.toThrow(
+    "mem/notes was not saved: signal timed out. Try again.",
+  );
   expect(client.remember).not.toHaveBeenCalled();
   partial([{ slug: "mem/a", body: "a", createdAt: 0 }]);
   await expect(callTool(client, {}, "mem_get", {})).resolves.toMatch(
@@ -3275,8 +3295,51 @@ it("never reports memory cut short by a limit as missing", async () => {
     callTool(client, {}, "mem_get", { slug: "notes" }),
   ).resolves.toBe("No memory mem/notes.");
   // Only a complete read that confirms the entry is missing writes it fresh.
-  await callTool(client, {}, "mem_set", { slug: "notes", text: "new" });
+  await save();
   expect(client.remember).toHaveBeenCalledWith("mem/notes", "new", 0);
+  // A write that fails may still have reached the community.
+  vi.mocked(client.remember).mockRejectedValueOnce(
+    new Error("Agent event unconfirmed"),
+  );
+  await expect(save()).rejects.toThrow(
+    "mem/notes may or may not have been saved: Agent event unconfirmed. Read it before you try again.",
+  );
+  // One the host says was not stored is not called doubtful.
+  vi.mocked(client.remember).mockRejectedValueOnce(
+    "Not stored: restricted: not a member.",
+  );
+  await expect(save()).rejects.toThrow(
+    /^mem\/notes was not saved: restricted: not a member\.$/,
+  );
+});
+
+it("reports a save when the read that follows it does not answer", async () => {
+  vi.useFakeTimers();
+  // AbortSignal.timeout runs on real time; put it on the fake clock.
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException("", "TimeoutError")),
+      ms,
+    );
+    return controller.signal;
+  });
+  try {
+    const { client } = fake();
+    vi.mocked(client.memories)
+      .mockResolvedValueOnce({ entries: [], partial: false })
+      .mockReturnValueOnce(new Promise(() => {}));
+    const reply = callTool(client, {}, "mem_set", {
+      slug: "notes",
+      text: "new",
+    });
+    await vi.waitFor(() => expect(client.memories).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(reply).resolves.toMatch(/^saved; version /);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
 
 it("answers MCP requests, reporting a failed call as a tool error", async () => {

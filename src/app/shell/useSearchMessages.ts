@@ -34,7 +34,9 @@ import {
 } from "../../features/relay/verified-profile";
 import { verifiedName } from "../../features/profiles/useVerifiedNames";
 import { normalizeName } from "../../features/search/person-match";
+import { isNamed } from "./named-person";
 import {
+  AUTHOR_PROMPT_RE,
   isHexPubkey,
   isViewerHandle,
   normalizeFromHandle,
@@ -49,6 +51,34 @@ const noAgentNames: ReadonlyMap<string, string> = new Map();
 export const PAGE_SIZE = 20;
 
 export type SearchSort = "relevance" | "newest";
+
+/**
+ * What `to:` and `is:dm` ask of a search: which conversations, and whose
+ * messages.
+ */
+export type SearchConstraints = Readonly<{
+  /**
+   * The direct messages (and group chats) results may come from, by channel
+   * id: `is:dm`, or `to:` a person. Empty allows none. Null does not limit.
+   */
+  directMessages: readonly string[] | null;
+  /** `to:` without `from:`: the viewer's own messages. */
+  sent: boolean;
+  /** `to:me` with `from:` someone else: never the viewer's own messages. */
+  received: boolean;
+}>;
+
+export const noConstraints: SearchConstraints = {
+  directMessages: null,
+  sent: false,
+  received: false,
+};
+
+/** The most channels one relay filter may name. Past it the relay is not asked
+ * to scope a read; hits are still limited to those conversations here. */
+const SCOPE_MAX = 2048;
+/** The most channels one `resolve` takes. */
+const RESOLVE_BATCH = 128;
 
 export type SearchMessage = Readonly<{
   id: string;
@@ -148,6 +178,14 @@ type Result = {
   moreError?: string;
 };
 
+/** A search's messages and the page that follows, for reopening it without
+ * asking again. They answer only the same search in the same session. */
+export type FoundMessages = {
+  session: RelaySession;
+  search: string;
+  result: Pick<Result, "messages" | "next">;
+};
+
 /** Returns the single non-empty channel tag on a searchable message kind. */
 export function searchChannelId(
   event: Pick<EventData, "kind" | "tags">,
@@ -207,17 +245,26 @@ async function readPage(
   filter: ReadFilter,
   page: number,
   signal: AbortSignal,
+  { directMessages, received }: SearchConstraints = noConstraints,
 ) {
   // Revalidate public previews on every scoped read. Joined members are
   // skipped by resolve; a retained public preview is not live authority.
-  if (channelId)
-    await session.channels.resolve?.([channelId], {
-      signal,
-      priority: "foreground",
-    });
-  if (channelId && !session.channels.get?.(channelId))
-    return { messages: [], more: false };
+  const scope = filter["#h"];
+  if (scope) {
+    for (let start = 0; start < scope.length; start += RESOLVE_BATCH)
+      await session.channels.resolve?.(
+        scope.slice(start, start + RESOLVE_BATCH),
+        { signal, priority: "foreground" },
+      );
+    const known = scope.filter((id) => session.channels.get?.(id));
+    if (!known.length) return { messages: [], more: false };
+    // The session refuses a read that names any conversation it still holds
+    // only from the cache, so one of those can't fail the search of the rest.
+    const live = known.filter((id) => !session.channels.get?.(id)?.cached);
+    filter = { ...filter, "#h": live.length ? live : known };
+  }
   const options = { signal, priority: "foreground", fresh: true } as const;
+  const direct = directMessages && new Set(directMessages);
   const { events, relayCount } = await session.readPage(
     [page > 1 ? { ...filter, page } : filter],
     options,
@@ -228,7 +275,10 @@ async function readPage(
   const current = await readLatestEdits(session, events, options);
   const messages = current.flatMap((event) => {
     const message = searchMessageFromEvent(session, event);
-    return message && (!channelId || message.channelId === channelId)
+    return message &&
+      (!channelId || message.channelId === channelId) &&
+      (!direct || direct.has(message.channelId)) &&
+      !(received && message.authorId === session.viewer)
       ? [message]
       : [];
   });
@@ -259,7 +309,8 @@ function appendPage(
 export const searchedText = (text: string) =>
   searchTextSyntax(text).fullText ? text : prefixSearchText(text);
 
-/** Finite, ranked results belong to this open palette, not a retained event view. */
+/** Finite, ranked results belong to this palette, which may keep them while it
+ * is closed, not to a retained event view. */
 export function useSearchMessages(
   session: RelaySession,
   query: string,
@@ -274,6 +325,10 @@ export function useSearchMessages(
   /** Pages the first relevance-ranked read asks for at once, so a reranker
    * sees more than one. Later pages are read one at a time. */
   rankedPages = 1,
+  /** `to:` and `is:dm`, which the caller resolves from the query. */
+  constraints: SearchConstraints = noConstraints,
+  /** What this search found before it closed. Read once. */
+  kept?: FoundMessages,
 ) {
   const ordinaryChannel = useCallback(
     (id: string, includePending = false) => {
@@ -302,13 +357,34 @@ export function useSearchMessages(
     () => new Map<string, string>(JSON.parse(agentKey)),
     [agentKey],
   );
+  // Rerun the search only when the constraints change, not on every new object.
+  const constraintKey = JSON.stringify(constraints);
+  const limits = useMemo(
+    () => JSON.parse(constraintKey) as SearchConstraints,
+    [constraintKey],
+  );
   const channelId = scopedChannelId ?? operatorChannelId;
+  // The conversations the relay is asked to read: the one named, limited to
+  // the direct messages allowed, or those messages themselves when they fit.
+  // Past SCOPE_MAX direct messages the relay reads everywhere and each page is
+  // narrowed here, so a page can come back short and Show more continues.
+  const direct = limits.directMessages;
+  const scope = useMemo(
+    () =>
+      channelId
+        ? direct && !direct.includes(channelId)
+          ? []
+          : [channelId]
+        : direct && direct.length <= SCOPE_MAX
+          ? direct
+          : null,
+    [channelId, direct],
+  );
   const unresolvedChannel =
     !scopedChannelId &&
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
     !channelId;
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<Result>();
   const authorKind =
     parsed.from && session.searchFrom
       ? parseAuthorKindFilter(parsed.from)
@@ -317,15 +393,13 @@ export function useSearchMessages(
     !!(parsed.from && normalizeFromHandle(parsed.from)) ||
     !!(parsed.in && normalizeInChannel(parsed.in)) ||
     parsed.since !== null ||
-    parsed.until !== null;
+    parsed.until !== null ||
+    direct !== null;
   // An unfinished author token is an identity prompt, not free-text search.
   // Both from:name and from:@name take the same picker path until an exact key
   // is selected (or the token is completed with a space).
   // `me` is the viewer and `people`/`agents` are author-kind filters, never names to pick.
-  const unfinishedAuthor = operatorMatches(
-    query,
-    /(?:^|\s)from:(@?)([^\s]*)$/gi,
-  ).at(-1);
+  const unfinishedAuthor = operatorMatches(query, AUTHOR_PROMPT_RE).at(-1);
   const authorPrompt =
     !!unfinishedAuthor &&
     !isHexPubkey(unfinishedAuthor[2] ?? "") &&
@@ -408,6 +482,7 @@ export function useSearchMessages(
       newest,
       verifiedRevision,
       firstPages,
+      constraintKey,
     }),
     [
       session,
@@ -419,10 +494,24 @@ export function useSearchMessages(
       newest,
       verifiedRevision,
       firstPages,
+      constraintKey,
     ],
   );
+  const asked = JSON.stringify([
+    parsed,
+    fullText,
+    channelId ?? null,
+    newest,
+    constraintKey,
+  ]);
+  const [result, setResult] = useState<Result | undefined>(() =>
+    kept?.session === session && kept.search === asked
+      ? { ...kept.result, owner }
+      : undefined,
+  );
+  const [keptOwner] = useState(result?.owner);
   // The copied result changes synchronously even if React has not committed it yet.
-  const copied = useRef<Result | undefined>(undefined);
+  const copied = useRef(result);
   // A page read belongs to the result it extends; a new search aborts it.
   const more = useRef<AbortController>(undefined);
   const replace = useCallback((next: Result | undefined) => {
@@ -445,8 +534,14 @@ export function useSearchMessages(
       }),
     [session, replace, ordinaryChannel],
   );
+  // Kept messages aren't searched again, so only a new search may abort their
+  // next page: nothing else would ask for it again.
+  useEffect(() => {
+    if (owner === keptOwner) return () => more.current?.abort();
+  }, [owner, keptOwner]);
   useEffect(() => {
     if (!canSearch || unresolvedChannel) return;
+    if (owner === keptOwner) return;
     const controller = new AbortController();
     // Typeahead waits for a brief typing pause; cancellation also owns the delay.
     const cancel = searchDebounce(() => {
@@ -456,9 +551,14 @@ export function useSearchMessages(
         ambiguousAuthor?: boolean;
         namedAuthor?: string;
       }> => {
+        // `to:` a person with no conversation with them, or none to search.
+        if (scope?.length === 0) return { messages: [] };
         let author: string | undefined;
         let namedAuthor: string | undefined;
-        if (parsed.from && !authorKind) {
+        if (!parsed.from && limits.sent) {
+          if (!session.viewer) return { messages: [] };
+          author = session.viewer;
+        } else if (parsed.from && !authorKind) {
           if (isHexPubkey(parsed.from)) {
             author = parsed.from.toLowerCase();
           } else if (isViewerHandle(parsed.from)) {
@@ -529,18 +629,12 @@ export function useSearchMessages(
                   : remoteNames
                     ? remoteNames.get(pubkey)
                     : verifiedName(session.profiles, pubkey));
-              return [
-                profile?.name,
-                profile?.username,
-                original?.name,
-                original?.username,
-                verified?.displayName,
-                verified?.username,
-                verified?.fullName,
-                agents.get(pubkey),
-              ].some(
-                (name) => name !== undefined && normalizeName(name) === handle,
-              );
+              return isNamed(typed, {
+                profile,
+                original,
+                verified,
+                called: agents.get(pubkey),
+              });
             };
             // Selectable agents are offered wherever the picker runs, so they
             // are always candidates, alongside members or relay matches.
@@ -615,7 +709,7 @@ export function useSearchMessages(
               }
             : {}),
           limit: PAGE_SIZE,
-          ...(channelId ? { "#h": [channelId] } : {}),
+          ...(scope ? { "#h": scope } : {}),
           ...(author ? { authors: [author] } : {}),
           ...(parsed.since !== null ? { since: parsed.since } : {}),
           ...(parsed.until !== null ? { until: parsed.until } : {}),
@@ -627,6 +721,7 @@ export function useSearchMessages(
             { ...filter, limit },
             1,
             controller.signal,
+            limits,
           );
         let pages = firstPages;
         let page: Awaited<ReturnType<typeof read>>;
@@ -690,6 +785,7 @@ export function useSearchMessages(
     channelId,
     unresolvedChannel,
     owner,
+    keptOwner,
     replace,
     scopedChannelId,
     agents,
@@ -697,6 +793,8 @@ export function useSearchMessages(
     authorKind,
     verification,
     firstPages,
+    limits,
+    scope,
   ]);
   const loadMore = useCallback(() => {
     const base = copied.current;
@@ -706,7 +804,7 @@ export function useSearchMessages(
     more.current = controller;
     const { moreError: _, ...rest } = base;
     replace({ ...rest, loadingMore: true });
-    void readPage(session, channelId, filter, page, controller.signal)
+    void readPage(session, channelId, filter, page, controller.signal, limits)
       .then((next) => {
         const previous = copied.current;
         if (controller.signal.aborted || !previous) return;
@@ -726,10 +824,16 @@ export function useSearchMessages(
           moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
         });
       });
-  }, [owner, replace, session, channelId, newestFirst]);
+  }, [owner, replace, session, channelId, newestFirst, limits]);
   // Typing a first short word after a filter asks nothing new, so the owner
   // stays, but its history doesn't answer that text.
   const current = canSearch && result?.owner === owner ? result : undefined;
+  // A typed name is resolved again: whose it is can change.
+  const keepable =
+    current &&
+    !current.error &&
+    !current.ambiguousAuthor &&
+    !current.namedAuthor;
   return {
     messages: (current?.messages ?? []).filter((message) =>
       ordinaryChannel(message.channelId),
@@ -746,6 +850,19 @@ export function useSearchMessages(
     namedAuthor: current?.namedAuthor,
     newestFirst,
     hasMore: !!current?.next,
+    /** These are the messages kept from before it closed. */
+    reopened: owner === keptOwner,
+    /** What to keep for reopening this search, once it has answered. */
+    found: keepable
+      ? {
+          session,
+          search: asked,
+          result: {
+            messages: current.messages,
+            ...(current.next ? { next: current.next } : {}),
+          },
+        }
+      : undefined,
     loadingMore: !!current?.loadingMore,
     moreError: current?.moreError,
     loadMore,

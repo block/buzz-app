@@ -151,7 +151,7 @@ fn native_command_permissions_isolate_webviews() {
         "relay_sign_reminder_deletion",
         "relay_agent_resolve",
         "relay_agent_log_proof",
-        "relay_agent_observer",
+        "relay_agent_observer_batch",
         "relay_agent_control",
         "relay_archive",
         "relay_agent_memories_read",

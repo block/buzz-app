@@ -26,6 +26,7 @@ import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { documentEditorDraft } from "./document-editor-markdown";
 import {
   copyDocument,
+  quietPlainText,
   serializeNode,
   spoilerDelimiter,
 } from "./selection-copy";
@@ -163,7 +164,10 @@ function humanised(node: EditorNode): EditorNode {
       return composerSchema.text(node.attrs.source, node.marks);
     // A quiet name pastes back as one, as a typed `@.Name` does.
     if (node.attrs.reference)
-      return composerSchema.text(`@.${node.attrs.reference.name}`, node.marks);
+      return composerSchema.text(
+        quietPlainText(node.attrs.reference.name),
+        node.marks,
+      );
     const link = node.attrs.recipient ? undefined : tokenLink(node);
     const buzz = link && parseBuzzLink(link.href);
     return link &&

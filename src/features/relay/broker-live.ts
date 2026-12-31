@@ -1,4 +1,8 @@
-import { observerFrame, observerGeneration } from "../agents/observer";
+import {
+  observerFrame,
+  observerGeneration,
+  type ObserverFrame,
+} from "../agents/observer";
 import {
   createEventVerifier,
   type PreparedEvent,
@@ -356,13 +360,21 @@ export function subscribeBrokerTraffic(
                 );
               }
             }
-          } else if (kind === "observer") {
+          } else if (kind === "observer-batch") {
             const record = data as {
-              frame?: unknown;
+              frames?: unknown;
               generation?: unknown;
             };
-            if (observer !== null && record.generation === observer)
-              callbacks.observer?.(observerFrame(record.frame), observer);
+            if (
+              observer !== null &&
+              record.generation === observer &&
+              Array.isArray(record.frames)
+            ) {
+              const frames: { frame: ObserverFrame }[] = [];
+              for (const raw of record.frames)
+                frames.push({ frame: observerFrame(raw) });
+              if (frames.length) callbacks.observer?.(frames, observer);
+            }
           } else if (kind === "state-delta") {
             const snapshot = liveSnapshot(data);
             const delta = data as {

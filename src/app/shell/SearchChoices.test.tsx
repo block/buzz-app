@@ -7,6 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
@@ -84,17 +85,12 @@ const destinations = Array.from({ length: 20 }, (_, index) => ({
   icon: ChatCircleIcon,
   run: () => run(index),
 }));
-const choices = (
-  place: SearchViews["place"],
-  rows = destinations,
-  holdFirst = false,
-) => (
+const choices = (place: SearchViews["place"], rows = destinations) => (
   <SearchChoices
     query=""
     onQueryChange={() => {}}
     input={createRef<HTMLElement>()}
     highlightEmpty
-    holdFirst={holdFirst ? () => true : undefined}
     views={{ resultsLabel: "Channels", place }}
     groups={[{ label: "Channels", destinations: rows }]}
   />
@@ -165,41 +161,6 @@ it("drops a highlight scrolled out of view while open, and arrows bring one back
   expect(screen.getByRole("option", { selected: true })).toBeVisible();
   fireEvent.keyDown(field, { key: "Enter" });
   expect(run).toHaveBeenCalledTimes(1);
-});
-
-it.each([
-  ["after", false],
-  ["before", true],
-])(
-  "never opens a hidden row for an Enter that waits for the first row, pressed %s the highlight scrolls away",
-  (_, enterFirst) => {
-    const place = { top: 0, key: "" };
-    const { rerender } = render(choices(place, destinations, true));
-    const field = screen.getByRole("combobox");
-    const scroller = document.querySelector(".search-palette-scroll");
-    if (!scroller) throw new Error("No results scroller");
-    const scrollAway = () => {
-      fireEvent.wheel(scroller);
-      scrollTop = 400;
-      fireEvent.scroll(scroller);
-    };
-    if (enterFirst) fireEvent.keyDown(field, { key: "Enter" });
-    scrollAway();
-    if (!enterFirst) fireEvent.keyDown(field, { key: "Enter" });
-    expect(run).not.toHaveBeenCalled();
-    // The first row can no longer give way.
-    rerender(choices(place, destinations, false));
-    expect(run).not.toHaveBeenCalled();
-  },
-);
-
-it("opens the first row for a waiting Enter once it can no longer give way", () => {
-  const place = { top: 0, key: "" };
-  const { rerender } = render(choices(place, destinations, true));
-  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-  expect(run).not.toHaveBeenCalled();
-  rerender(choices(place, destinations, false));
-  expect(run).toHaveBeenCalledWith(0);
 });
 
 it("keeps a highlight still in view at the kept place", () => {
@@ -647,6 +608,29 @@ it("says how much of a group Top results shows and opens the rest from its heade
   fireEvent.click(channels.getByRole("button", { name: "Show all Channels" }));
   expect(screen.getAllByRole("option")).toHaveLength(6);
   expect(field).toHaveFocus();
+});
+
+it("moves through a clicked group from the field", async () => {
+  const user = userEvent.setup();
+  render(
+    <SearchChoices
+      query="channel"
+      onQueryChange={() => {}}
+      input={createRef<HTMLInputElement>()}
+      groups={[
+        { label: "Channels", destinations: destinations.slice(0, 2) },
+        { label: "Pages", destinations: destinations.slice(2, 4) },
+      ]}
+      peek={{ ranked: true, preview: () => null }}
+    />,
+  );
+  const field = screen.getByRole("combobox");
+  await user.click(screen.getByRole("button", { name: /^Pages/ }));
+  expect(field).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(
+    screen.getByRole("option", { name: "channel-3", selected: true }),
+  ).toBeVisible();
 });
 
 it("drops a highlight a pinned heading covers, so Enter never opens a hidden row", () => {

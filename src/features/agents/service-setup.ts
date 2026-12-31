@@ -217,7 +217,12 @@ export async function setup({
             { id: "high", label: "High" },
           ],
         },
-        { id: "deep", label: "Deep", efforts: [{ id: "max", label: "Max" }] },
+        {
+          id: "deep",
+          aliases: ["other/deep"],
+          label: "Deep",
+          efforts: [{ id: "max", label: "Max" }],
+        },
       ],
     }),
     run,

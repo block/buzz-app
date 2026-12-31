@@ -236,7 +236,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       memories: readMemory,
       coreMemory: async (agent, signal) => {
         try {
-          return coreOf(await readMemory(agent, signal));
+          return coreOf(await readMemory(agent, signal, "core"));
         } catch (error) {
           signal.throwIfAborted();
           console.warn("Mesh could not read the agent's memory", error);

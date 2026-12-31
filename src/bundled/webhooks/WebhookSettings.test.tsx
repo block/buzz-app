@@ -1372,6 +1372,7 @@ it("adds a newly created webhook to the list", async () => {
     screen.getByText("There are no integrations in this community yet."),
   ).toBeTruthy();
   profiles.push(profile(AGENT, "PagerDuty", VIEWER));
+  await ready();
   create();
   await within(integrations()).findByRole("heading", { name: "1 integration" });
   expect(

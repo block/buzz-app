@@ -2419,17 +2419,20 @@ end of the browser toolbar instead of stacking a second bar above the view:
 - Check `ctx.browser.supportsActions === true` before relying on `actions`.
   Older hosts omit the marker and ignore `actions`, so render a fallback bar
   only when `ctx.browser.supportsActions !== true`.
-- `BrowserView` renders `actions` inside an error boundary reset when `url`
-  changes, so a throwing control falls back to nothing and does not tear down
-  the live browser session. `actions` is presentation only and grants no host
-  authority.
+- `BrowserView` renders `actions` inside an error boundary and a local
+  `<Suspense fallback={null}>` boundary (with the error boundary reset when
+  `url` changes), so a throwing or suspending control falls back to nothing
+  without blocking navigation or tearing down the live browser session.
+  `actions` is presentation only and grants no host authority.
 - Popups opened from `actions` should use `ui.Select`, `ui.Menu`, or
   `ui.Popover` so the host automatically yields the native browser view while
   they are open; custom popups without those roles or attributes render behind
   the native guest.
-- Check `ctx.browser.openLinksInBrowser?.() === true` in panel link matchers
-  before claiming a web link, so links respect the user's **Open links in your
-  browser** device setting. Older hosts omit the method.
+- Return `false` from panel link matchers when
+  `ctx.browser.openLinksInBrowser?.() === true` so web links respect the user's
+  **Open links in your browser** device setting and open in their external
+  browser instead of claiming the panel. Older hosts omit the method, so
+  matchers keep their normal behavior there.
 
 ## Common mistakes
 

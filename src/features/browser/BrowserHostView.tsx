@@ -1,4 +1,5 @@
 import {
+  Suspense,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -528,7 +529,7 @@ export function BrowserHostView({
         {actions != null && typeof actions !== "boolean" && actions !== "" ? (
           <div className={styles.actions}>
             <ContributionBoundary fallback={null} resetIdentity={url}>
-              {actions}
+              <Suspense fallback={null}>{actions}</Suspense>
             </ContributionBoundary>
           </div>
         ) : null}

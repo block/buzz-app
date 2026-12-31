@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Context } from "@deepseek-ai/cordis";
-import { useState } from "react";
+import { Suspense, use, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -1952,6 +1952,65 @@ it("renders toolbar actions, yields the native guest to an open toolbar select, 
     expect(
       within(toolbar).getByRole("combobox", { name: "Environment" }),
     ).toBeInTheDocument();
+  } finally {
+    await context.fiber.dispose();
+  }
+});
+
+it("keeps navigation and guest attach available while toolbar actions suspend", async () => {
+  const { platform: base, attaches, detaches } = recordingPlatform();
+  const attached = deferred<void>();
+  const platform: BrowserPlatform = {
+    ...base,
+    async attach(...args) {
+      const id = await base.attach(...args);
+      attached.resolve();
+      return id;
+    },
+  };
+  const label = deferred<string>();
+  function AsyncAction({ promise }: { promise: Promise<string> }) {
+    return (
+      <IconButton
+        aria-label={use(promise)}
+        icon={<GaugeIcon size={16} />}
+        onClick={() => {}}
+      />
+    );
+  }
+  const context = new Context();
+  new BrowserService(context, platform);
+  try {
+    await act(async () => {
+      render(
+        <Suspense fallback={<div>outer fallback</div>}>
+          <context.browser.View
+            url="https://app.example/report"
+            actions={<AsyncAction promise={label.promise} />}
+          />
+        </Suspense>,
+      );
+    });
+    await attached.promise;
+    const toolbar = screen.getByRole("toolbar", { name: "Browser controls" });
+    expect(screen.queryByText("outer fallback")).toBeNull();
+    expect(
+      within(toolbar).getByRole("textbox", { name: "Address" }),
+    ).toBeInTheDocument();
+    expect(attaches).toHaveLength(1);
+    expect(
+      within(toolbar).queryByRole("button", { name: "Inspect" }),
+    ).toBeNull();
+
+    await act(async () => {
+      label.resolve("Inspect");
+      await label.promise;
+    });
+    expect(
+      within(toolbar).getByRole("button", { name: "Inspect" }),
+    ).toBeInTheDocument();
+    expect(attaches).toHaveLength(1);
+    expect(detaches).toEqual([]);
   } finally {
     await context.fiber.dispose();
   }

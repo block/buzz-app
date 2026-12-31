@@ -1,4 +1,5 @@
 import {
+  Suspense,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -7,6 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
+import { ContributionBoundary } from "../conversation/ContributionBoundary";
 import {
   ArrowsClockwiseIcon,
   CaretLeftIcon,
@@ -79,7 +81,8 @@ function hostOverlayOpen(viewport: BrowserBounds): boolean {
     if (
       popup.matches('[role="tooltip"]') ||
       (popup.matches('[role="presentation"]') &&
-        popup.querySelector(':scope > [role="tooltip"]'))
+        popup.querySelector(':scope > [role="tooltip"]')) ||
+      popup.closest('[hidden], [inert], [aria-hidden="true"], [data-closed]')
     )
       continue;
     const box = popup.getBoundingClientRect();
@@ -103,6 +106,7 @@ export function BrowserHostView({
   builderlab,
   canResumeUrl,
   label,
+  actions,
   openSignIn,
   platform,
   sessions,
@@ -368,6 +372,7 @@ export function BrowserHostView({
         "open",
         "aria-modal",
         "data-open",
+        "data-closed",
         "role",
         "inert",
         "hidden",
@@ -520,6 +525,13 @@ export function BrowserHostView({
           <span className={styles.status} title={status.title}>
             {status.title}
           </span>
+        ) : null}
+        {actions != null && typeof actions !== "boolean" && actions !== "" ? (
+          <div className={styles.actions}>
+            <ContributionBoundary fallback={null} resetIdentity={url}>
+              <Suspense fallback={null}>{actions}</Suspense>
+            </ContributionBoundary>
+          </div>
         ) : null}
       </div>
       {error && !page ? (

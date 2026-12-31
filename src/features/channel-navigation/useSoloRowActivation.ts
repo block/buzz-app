@@ -19,7 +19,13 @@ export function useSoloRowActivation(
   const click = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pending = pendingClick ?? click;
   const pointer = useRef<string | undefined>(undefined);
-  useEffect(() => () => clearTimeout(click.current), []);
+  useEffect(
+    () => () => {
+      // Shared clicks may outlive a row replacement; the list owner clears them.
+      if (!pendingClick) clearTimeout(click.current);
+    },
+    [pendingClick],
+  );
   return {
     onPointerDown(event: PointerEvent<HTMLButtonElement>) {
       pointer.current = event.pointerType;

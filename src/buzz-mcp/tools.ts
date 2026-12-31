@@ -1839,7 +1839,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!result.saved)
       throw new Error(
         {
-          unreadable: `Memory ${key} could not be read; try again.`,
+          unreadable: `${key} was not saved: it could not be read first. Try again.`,
           missing: `No memory ${key} to replace; leave out expected to create it.`,
           exists: `${key} exists. Read it with mem_get, keep what still holds, and pass its version as expected.`,
           changed: `${key} changed since version ${expected}. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
@@ -1871,7 +1871,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       throw new Error(
         {
           core: "core cannot be deleted; replace it with mem_set.",
-          unreadable: `Memory ${key} could not be read; try again.`,
+          unreadable: `${key} was not deleted: it could not be read first. Try again.`,
           missing: `No memory ${key}.`,
           changed: `${key} changed since version ${expected}. Read it again with mem_get before you delete it.`,
         }[result.problem],

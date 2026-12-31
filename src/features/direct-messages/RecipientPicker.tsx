@@ -449,7 +449,7 @@ export function RecipientPicker({
   const listed = visible && !atLimit;
   const channelsOnly = channelOptions.length > 0 && needle.startsWith("#");
   // Someone who should lead the list may still arrive, so meanwhile no channel
-  // is highlighted and Enter waits, unless the user moves to one.
+  // is highlighted and Enter does nothing, unless the user moves to one.
   const awaitingPeople =
     channelsOnSearch &&
     !channelsOnly &&
@@ -460,7 +460,6 @@ export function RecipientPicker({
     keys,
     onChoose: chooseKey,
     open: listed,
-    pending: awaitingPeople,
     passOver: awaitingPeople ? (key) => channelKeys.includes(key) : undefined,
     onOpen: () => setOpen(true),
   });

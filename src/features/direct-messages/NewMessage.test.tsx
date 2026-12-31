@@ -3241,7 +3241,7 @@ describe("channels in To", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("highlights no channel, and holds Enter, while people still load", async () => {
+  it("highlights no channel, and Enter picks nothing, while people still load", async () => {
     const t = withChannels();
     let finish = () => {};
     t.directMessages.people.mockImplementation(async (query) => {
@@ -3274,6 +3274,15 @@ describe("channels in To", () => {
       expect(t.directMessages.people.mock.calls.at(-1)?.[0]).toBe("wren"),
     );
     await act(async () => finish());
+    // The early Enter is not kept: Wren is highlighted, not chosen.
+    expect(await screen.findByRole("option", { name: "Wren" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Remove Wren" }),
+    ).not.toBeInTheDocument();
+    await t.user.keyboard("{Enter}");
     expect(
       await screen.findByRole("button", { name: "Remove Wren" }),
     ).toBeVisible();

@@ -99,6 +99,7 @@ export function useVerifiedNames(
  * `useVerifiedNames`, and whether this lookup may still name some of `people`
  * for the first time: an expired answer still names its person while it is read
  * again. A read that fails ends only its own lookup: the next one waits again.
+ * `incomplete` says a lookup ended with someone still unchecked.
  */
 export function useVerifiedLookup(
   session: VerifiedNamesSession,
@@ -113,7 +114,11 @@ export function useVerifiedLookup(
     /** "foreground" when rows wait for the names. */
     priority?: "foreground" | "background";
   } = {},
-): { names: ReadonlyMap<string, VerifiedProfile>; pending: boolean } {
+): {
+  names: ReadonlyMap<string, VerifiedProfile>;
+  pending: boolean;
+  incomplete: boolean;
+} {
   const { profiles } = session;
   const read = session.directMessages?.verified;
   const searched = session.directMessages?.searched;
@@ -195,9 +200,11 @@ export function useVerifiedLookup(
     }
     return named.size ? named : none;
   }, [profiles, authority, subjects, landed, heads]);
+  const unchecked = namesPending(session, people, Infinity);
   return {
     names,
-    pending: !lookup.ended && namesPending(session, people, Infinity),
+    pending: !lookup.ended && unchecked,
+    incomplete: lookup.ended && unchecked,
   };
 }
 

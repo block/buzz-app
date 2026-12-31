@@ -1,12 +1,7 @@
 import { useChannelIdentityNames } from "../identity-names/react";
+import { useAgentIdentities } from "../agents/use-known";
 import type { MessageLinkOrigin } from "./MessageRow";
-import {
-  useCallback,
-  useContext,
-  useRef,
-  useSyncExternalStore,
-  type RefObject,
-} from "react";
+import { useCallback, useContext, useRef, type RefObject } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -23,8 +18,6 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
 import type { ActivityPresentation } from "./activity-presentation";
-
-const noSubscribe = () => () => {};
 
 /** The visible history owns navigation and controls for its exact request. */
 export function ActivityGroupActions({
@@ -76,16 +69,13 @@ export function ActivityGroupActions({
     tracking ? session.agentActivity : undefined,
     channelId,
   );
-  const choices = useSyncExternalStore(
-    tracking ? session.agentChoices.subscribe : noSubscribe,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session, tracking);
   const resolveName = useChannelIdentityNames(session, group.latest.channelId);
   const named = (agent: string) =>
     resolveName(
       agent,
       profiles.get(agent)?.name ??
-        choices.identities.find((row) => row.pubkey === agent)?.name ??
+        identities.find((row) => row.pubkey === agent)?.name ??
         agent.slice(0, 10),
     );
   const notify = useToastNotification();

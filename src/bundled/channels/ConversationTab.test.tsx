@@ -575,9 +575,13 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
     for (const listener of listeners) listener();
   };
   const profiles = new Map();
+  const emptyChoices = { identities: [] };
   const session = {
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
-    agentChoices: { snapshot: () => undefined, subscribe: () => () => {} },
+    agentChoices: {
+      snapshot: () => emptyChoices,
+      subscribe: () => () => {},
+    },
     unread: unreadEvidence,
     live: {
       subscribe: () => () => {},
@@ -829,6 +833,7 @@ it("lets the tab supply Solo chat identity without repeating a visible heading",
   const snapshot = { status: "ready", channels: [channel] };
   const idle = () => () => {};
   const profiles = new Map();
+  const emptyChoices = { identities: [] };
   const session = {
     unread: unreadEvidence,
     channels: {
@@ -837,7 +842,7 @@ it("lets the tab supply Solo chat identity without repeating a visible heading",
       subscribeList: idle,
     },
     profiles: { snapshot: () => profiles, subscribe: idle },
-    agentChoices: { snapshot: () => undefined, subscribe: idle },
+    agentChoices: { snapshot: () => emptyChoices, subscribe: idle },
   } as unknown as RelaySession;
   render(
     <ConversationTab
@@ -868,6 +873,7 @@ it("tells the composer when its tab is shown, apart from whether showing visits"
   const snapshot = { status: "ready", channels: [channel] };
   const idle = () => () => {};
   const profiles = new Map();
+  const emptyChoices = { identities: [] };
   const session = {
     unread: unreadEvidence,
     channels: {
@@ -876,7 +882,7 @@ it("tells the composer when its tab is shown, apart from whether showing visits"
       subscribeList: idle,
     },
     profiles: { snapshot: () => profiles, subscribe: idle },
-    agentChoices: { snapshot: () => undefined, subscribe: idle },
+    agentChoices: { snapshot: () => emptyChoices, subscribe: idle },
   } as unknown as RelaySession;
   const tab = (active: boolean) => (
     <ConversationTab

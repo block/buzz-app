@@ -19,9 +19,10 @@
   }
 
   /* Each filter keeps the hue of what it names: people, conversations and
-     agents as their results show them, dates orange. A chosen filter leads
-     with its dot; Ask keeps its icon in the same hue. */
-  .search-palette [data-operator="from"] {
+     agents as their results show them, dates orange. is: names no kind of
+     result, so it stays neutral. A chosen filter leads with its dot; Ask
+     keeps its icon in the same hue. */
+  .search-palette :is([data-operator="from"], [data-operator="to"]) {
     --filter-fill: var(--surface-categorical-green);
     --filter-fill-hover: var(--surface-categorical-green-hover);
     --filter-ink: var(--text-categorical-green);
@@ -126,6 +127,17 @@
   @media (max-width: 480px) {
     .search-palette {
       --search-palette-outset: var(--space-2);
+    }
+    /* Two or more chosen filters take their own line above the typed text,
+       so their names stay readable. */
+    .search-palette .search-field:has(.search-palette-author-prefix > * + *) {
+      flex-wrap: wrap;
+    }
+    .search-palette-author-prefix:has(> * + *) {
+      flex: 1 0 100%;
+      flex-wrap: wrap;
+      row-gap: var(--space-2);
+      max-width: 100%;
     }
   }
 

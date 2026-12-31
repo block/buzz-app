@@ -153,11 +153,6 @@ export async function listGatewayIntegrations(
   return integrations;
 }
 
-export const DELIVERY_MODES: readonly (readonly [DeliveryMode, string])[] = [
-  ["channel_subscriptions", "Channel subscriptions"],
-  ["caller_selects_channel", "Provider selects the destination channel"],
-];
-
 export const UPDATE_BEHAVIOURS: readonly (readonly [
   UpdateBehaviour,
   string,

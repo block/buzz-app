@@ -2,6 +2,7 @@
 // so each keeps the same promise: nothing another session wrote since the
 // writer read an entry is lost without the writer hearing of it. Callers word
 // the outcome for their own reader.
+import { abortable } from "../shared/abortable";
 import type { Memories } from "./client";
 
 export type MemoryStore = Readonly<{
@@ -36,6 +37,56 @@ export type MemoryDelete =
       problem: "core" | "unreadable" | "missing" | "changed";
     }>;
 
+/** A failure's message, to go inside a sentence. */
+const why = (reason: unknown) =>
+  (reason instanceof Error ? reason.message : String(reason)).replace(
+    /\.$/,
+    "",
+  );
+
+/** The read before a write. When it fails nothing has been sent, and the
+ * error says so. */
+async function readBefore(store: MemoryStore, key: string, done: string) {
+  try {
+    return await store.memories(key, true);
+  } catch (reason) {
+    // Only a timeout is worth trying again; denial or a lost connection isn't.
+    const late = reason instanceof Error && reason.name === "TimeoutError";
+    throw new Error(
+      `${key} was not ${done}: ${why(reason)}.${late ? " Try again." : ""}`,
+      { cause: reason },
+    );
+  }
+}
+
+/** The host starts the error of a write that certainly was not stored with
+ * this (`app_agent_remember`). */
+const NOT_STORED = "Not stored: ";
+/** How long a saved write waits on the read that looks for a conflict. */
+const READ_BACK_MS = 10_000;
+
+/** The write itself. A failure may follow the community taking it, so only
+ * one the host marks says it was lost. */
+async function send(
+  store: MemoryStore,
+  key: string,
+  body: string | null,
+  after: number,
+) {
+  try {
+    await store.remember(key, body, after);
+  } catch (reason) {
+    const done = body === null ? "deleted" : "saved";
+    const message = why(reason);
+    throw new Error(
+      message.startsWith(NOT_STORED)
+        ? `${key} was not ${done}: ${message.slice(NOT_STORED.length)}.`
+        : `${key} may or may not have been ${done}: ${message}. Read it before you try again.`,
+      { cause: reason },
+    );
+  }
+}
+
 /** A memory's version: the start of the SHA-256 of its text. */
 export async function memoryVersion(body: string) {
   const digest = await crypto.subtle.digest(
@@ -57,7 +108,7 @@ export async function writeMemory(
 ): Promise<MemoryWrite> {
   // A write must be dated after the entry it replaces, so it waits for a
   // read that finds the entry or confirms there is none.
-  const { entries, deleted, partial } = await store.memories(key, true);
+  const { entries, deleted, partial } = await readBefore(store, key, "saved");
   const current = entries.find((entry) => entry.slug === key);
   if (!current && partial) return { saved: false, problem: "unreadable" };
   // Another session of this agent may have written it since this one read
@@ -69,18 +120,17 @@ export async function writeMemory(
     return { saved: false, problem: "changed" };
   // Recreating a deleted entry follows its tombstone.
   const tombstone = deleted?.find((entry) => entry.slug === key);
-  await store.remember(
-    key,
-    body,
-    current?.createdAt ?? tombstone?.createdAt ?? 0,
-  );
+  await send(store, key, body, current?.createdAt ?? tombstone?.createdAt ?? 0);
   const version = await memoryVersion(body);
   // The relay keeps the newest write without checking the version, so only
   // a read shows whether another session's write replaced this one. The
   // read is from the writer, so any head other than this text, even one
   // that restores the text this write replaced, is newer. A read that fails
   // cannot tell.
-  const readBack = await store.memories(key, true).catch(() => undefined);
+  const readBack = await abortable(
+    store.memories(key, true),
+    AbortSignal.timeout(READ_BACK_MS),
+  ).catch(() => undefined);
   const now = readBack?.entries.find((entry) => entry.slug === key);
   if (now && now.body !== body)
     return { saved: true, version, conflict: "replaced" };
@@ -97,7 +147,7 @@ export async function deleteMemory(
   expected: string,
 ): Promise<MemoryDelete> {
   if (key === "core") return { deleted: false, problem: "core" };
-  const { entries, partial } = await store.memories(key, true);
+  const { entries, partial } = await readBefore(store, key, "deleted");
   const current = entries.find((entry) => entry.slug === key);
   if (!current && partial) return { deleted: false, problem: "unreadable" };
   if (!current) return { deleted: false, problem: "missing" };
@@ -105,6 +155,6 @@ export async function deleteMemory(
   // is lost.
   if (expected !== (await memoryVersion(current.body)))
     return { deleted: false, problem: "changed" };
-  await store.remember(key, null, current.createdAt);
+  await send(store, key, null, current.createdAt);
   return { deleted: true };
 }

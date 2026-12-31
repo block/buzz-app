@@ -7,7 +7,6 @@ import * as content from "../../features/notifications/content";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import { foldMessages } from "../../features/relay/fold";
 import type { InboxItem } from "../../features/relay/inbox";
-import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { keypair, message, signed } from "../../features/relay/testing";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
@@ -37,7 +36,6 @@ it("parses a row preview's Markdown once across renders", () => {
       item={item}
       identity={{ sender: "Sender", context: "Channel", profile: undefined }}
       session={{} as unknown as RelaySession}
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time={time}
     />
   );
@@ -76,7 +74,6 @@ it("shows a preview's resolved mentions as chips", () => {
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview"
     />,
@@ -291,7 +288,6 @@ it("shows a row's other unread senders on its avatar, naming the same ones, unti
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview"
     />
@@ -359,7 +355,6 @@ it("resolves a UUID channel HTTPS /open/message thread link to a channel chip wi
           },
         } as unknown as RelaySession
       }
-      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
       time="now"
       previewId="preview-https-thread"
     />,

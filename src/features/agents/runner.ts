@@ -36,7 +36,7 @@ import {
   type RunnerHandleHost,
 } from "./runner-handle";
 export type { Revision };
-import type { RoutedPick, TurnPick } from "./model-routes";
+import { pickedModel, type RoutedPick, type TurnPick } from "./model-routes";
 import type {
   LocalAgentActivity,
   StepOrigin,
@@ -367,8 +367,8 @@ async function pickFor(
   const effort = asked(EFFORT_TAG);
   if (!model && !effort) return {};
   try {
-    const offered = await type.models?.(agent);
-    const picked = offered?.models.find((item) => item.id === model);
+    const offered = await type.models?.(agent, model);
+    const picked = offered && pickedModel(offered.models, model);
     const runs =
       picked ?? offered?.models.find((item) => item.id === offered.current);
     return {
@@ -2909,7 +2909,9 @@ export class AgentRunners {
           const ticks = (stream: Stream) =>
             coveredSince(stream, channels) !== undefined &&
             through(stream) >= due(stream);
-          if (tick)
+          // After a sleep the socket can look connected but be dead: until it
+          // answers, the checkpoint stays where a reconnect reads from.
+          if (tick && this.host.online?.(agent) !== false)
             for (const stream of streams.filter(ticks)) {
               const checkpoint = this.checkpoints[stream.key];
               if (checkpoint && !checkpoint.upper && checkpoint.through < now) {

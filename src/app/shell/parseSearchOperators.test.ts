@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import {
+  PERSON_PROMPT_RE,
+  AUTHOR_PROMPT_RE,
+  CHANNEL_PROMPT_RE,
   isChannelUuid,
   isHexPubkey,
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
+  operatorMatches,
   parseAuthorKindFilter,
   parseSearchOperators,
   searchTextSyntax,
@@ -36,7 +40,15 @@ const localSeconds = (time: string | null) =>
 
 it.each(conformance.cases)("conforms to the portable grammar: $name", (row) => {
   const parsed = parseSearchOperators(row.query, new Date(conformance.now));
-  expect({ ...parsed, ...searchTextSyntax(parsed.text) }).toEqual({
+  const { text, from, in: inValue, since, until } = parsed;
+  expect({
+    text,
+    from,
+    in: inValue,
+    since,
+    until,
+    ...searchTextSyntax(parsed.text),
+  }).toEqual({
     text: row.text,
     from: row.from,
     in: row.in,
@@ -54,6 +66,18 @@ it("recognizes me as the viewer, in any case, with or without @", () => {
     assert.equal(isViewerHandle(value), false);
 });
 
+/** What a query with no operators parses to, apart from its text. */
+const noOperators = {
+  from: null,
+  in: null,
+  to: null,
+  is: [],
+  since: null,
+  until: null,
+  invalidDates: [],
+  invalidFlags: [],
+};
+
 const assert = {
   equal: (actual: unknown, expected: unknown) =>
     expect(actual).toEqual(expected),
@@ -64,10 +88,7 @@ const assert = {
 it("leaves plain text unchanged", () => {
   assert.deepEqual(parseSearchOperators("  deploy  "), {
     text: "deploy",
-    from: null,
-    in: null,
-    since: null,
-    until: null,
+    ...noOperators,
   });
 });
 
@@ -127,24 +148,15 @@ it("rejects impossible calendar dates", () => {
 it("does not treat hyphen or slash adjacent tokens as operators", () => {
   assert.deepEqual(parseSearchOperators("built-in:react hooks"), {
     text: "built-in:react hooks",
-    from: null,
-    in: null,
-    since: null,
-    until: null,
+    ...noOperators,
   });
   assert.deepEqual(parseSearchOperators("sign-in:flow broken"), {
     text: "sign-in:flow broken",
-    from: null,
-    in: null,
-    since: null,
-    until: null,
+    ...noOperators,
   });
   assert.deepEqual(parseSearchOperators("https://x.com/in:foo"), {
     text: "https://x.com/in:foo",
-    from: null,
-    in: null,
-    since: null,
-    until: null,
+    ...noOperators,
   });
 });
 
@@ -193,3 +205,87 @@ it.each([
     ).toBe(localSeconds(since));
   },
 );
+
+it("reads a space after from:, in: or to: before an @name or #channel", () => {
+  const parsed = parseSearchOperators(
+    "deploy from: @alice in: #general to: @bob",
+  );
+  assert.equal(parsed.from, "@alice");
+  assert.equal(parsed.in, "#general");
+  assert.equal(parsed.to, "@bob");
+  assert.equal(parsed.text, "deploy");
+});
+
+it("leaves a spaced operator without an @name or #channel as text", () => {
+  // Only a complete @name or #channel is joined; `from:` alone names nobody.
+  for (const query of ["from: alice", "from: @", 'from: "alice"'])
+    assert.equal(parseSearchOperators(query).from, null);
+  assert.equal(parseSearchOperators("from: alice").text, "from: alice");
+});
+
+it("joins from: and to: only to an @name, so from: #1234 is text", () => {
+  for (const query of ["from: #1234", "to: #1234"]) {
+    const parsed = parseSearchOperators(query);
+    assert.equal([parsed.from, parsed.to, parsed.text], [null, null, query]);
+    assert.equal(operatorMatches(query, PERSON_PROMPT_RE).length, 0);
+    assert.equal(operatorMatches(query, AUTHOR_PROMPT_RE).length, 0);
+  }
+  assert.equal(parseSearchOperators("in: #1234").in, "#1234");
+});
+
+it("does not read a spaced operator inside quotes", () => {
+  const parsed = parseSearchOperators('"from: @alice" deploy');
+  assert.equal(parsed.from, null);
+  assert.equal(parsed.text, '"from: @alice" deploy');
+});
+
+it("opens the person picker on a spaced from: or to:", () => {
+  for (const [query, token, value] of [
+    ["deploy from: @al", "from: @", "al"],
+    ["to:@al", "to:@", "al"],
+    ["in: @al", "in: @", "al"],
+
+    // The sign alone opens it, as in the unspaced from:@ and in:@.
+    ["deploy from: @", "from: @", ""],
+
+    ["to: @", "to: @", ""],
+
+    ["in: @", "in: @", ""],
+  ] as const) {
+    const match = operatorMatches(query, PERSON_PROMPT_RE).at(-1);
+    assert.equal([match?.[1], match?.[2]], [token, value]);
+  }
+  assert.equal(operatorMatches("in: #gen", PERSON_PROMPT_RE).length, 0);
+});
+
+it("opens the channel and author pickers on a spaced in: # or from: @", () => {
+  const channel = operatorMatches("deploy in: #", CHANNEL_PROMPT_RE).at(-1);
+  assert.equal([channel?.[1], channel?.[2]], ["#", ""]);
+  assert.equal(operatorMatches("in: @", CHANNEL_PROMPT_RE).length, 0);
+  const author = operatorMatches("deploy from: @", AUTHOR_PROMPT_RE).at(-1);
+  assert.equal([author?.[1], author?.[2]], ["@", ""]);
+});
+
+it("reads to: and is:, and the last to: wins", () => {
+  const parsed = parseSearchOperators("notes to:@alice to:@bob is:dm");
+  assert.equal(parsed.to, "@bob");
+  assert.deepEqual(parsed.is, ["dm"]);
+  assert.equal(parsed.text, "notes");
+});
+
+it("reads is: values in any case, once each", () => {
+  assert.deepEqual(parseSearchOperators("IS:DM is:dm").is, ["dm"]);
+});
+
+it("keeps is: values it does not read, and has:, as text", () => {
+  const parsed = parseSearchOperators("notes is:saved is: has:link");
+  assert.equal(parsed.text, "notes is:saved is: has:link");
+  assert.deepEqual(parsed.invalidFlags, ["is:saved"]);
+  assert.deepEqual(parsed.is, []);
+});
+
+it("lists date operators it cannot read, and keeps them as text", () => {
+  const parsed = parseSearchOperators("notes after:soon, during:2025");
+  assert.equal(parsed.text, "notes after:soon,");
+  assert.deepEqual(parsed.invalidDates, ["after:soon"]);
+});

@@ -1050,6 +1050,124 @@ async function narrowRenameFixture() {
   return { h, ...view };
 }
 
+async function narrowComposedRenameFixture() {
+  const h = fixture();
+  Object.assign(h.session, {
+    channelDetails: {
+      ...h.session.channelDetails,
+      available: true,
+      load: async () => {
+        throw new Error("Offline");
+      },
+    },
+  });
+  await h.register({
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Chats = ui.Chats;
+      assert(Chats);
+      return <Chats all />;
+    },
+  });
+  const open = vi.fn<Navigation["open"]>(async () => ({
+    status: "opened" as const,
+  }));
+  const navigator = { ...h.navigator, open } as Navigation;
+  const sidebar = {
+    list: { current: null },
+    savedLocation: undefined,
+    collapsed: [] as string[],
+    contributionOrder: [] as string[],
+    soloRegionOrder: undefined,
+    setContributionOrder: () => {},
+    toggle: () => {},
+    retryReveal: () => {},
+    revealAgain: () => {},
+    adjustScrollAnchor: () => {},
+    captureScrollAnchor: { current: undefined },
+  };
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <SoloInventory
+          session={h.session}
+          scope={h.scope}
+          navigator={navigator}
+          target={{ version: 1, kind: "home" }}
+          renderContents={(
+            _ordinary,
+            _header,
+            pendingClick,
+            composeOrdinary,
+          ) => (
+            <SoloRegions
+              session={h.session}
+              scope={h.scope}
+              navigator={navigator}
+              target={{ version: 1, kind: "home" }}
+              sidebar={sidebar}
+              pendingClick={pendingClick}
+              composeOrdinary={composeOrdinary}
+            />
+          )}
+        />
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.useFakeTimers();
+  return { h, open };
+}
+
+async function startAndRetryComposedRow(
+  h: ReturnType<typeof fixture>,
+  open: ReturnType<typeof vi.fn>,
+) {
+  const row = screen.getByRole("button", { name: "Chat" });
+  fireEvent.click(row, { detail: 1 });
+  expect(open).not.toHaveBeenCalled();
+  const region = h.service.snapshot().regions.find((item) => item.source);
+  if (!region) throw new Error("Missing live Solo region fixture");
+  await act(async () => h.service.retry(region.key));
+  return { row, replacement: screen.getByRole("button", { name: "Chat" }) };
+}
+
+it("opens a narrow chat after its composed Solo row rebinds while pending", async () => {
+  const { h, open } = await narrowComposedRenameFixture();
+  const { row, replacement } = await startAndRetryComposedRow(h, open);
+  expect(replacement).not.toBe(row);
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "conversation", channelId: "chat" }),
+  );
+});
+
+it("cancels a pending narrow chat when its rebound composed row is double-clicked", async () => {
+  const { h, open } = await narrowComposedRenameFixture();
+  const { row, replacement } = await startAndRetryComposedRow(h, open);
+  expect(replacement).not.toBe(row);
+  fireEvent.click(replacement, { detail: 1 });
+  fireEvent.click(replacement, { detail: 2 });
+  fireEvent.doubleClick(replacement);
+  expect(screen.getByRole("textbox", { name: "Chat name" })).toBeVisible();
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("cancels a pending narrow chat when its rebound composed row is right-clicked", async () => {
+  const { h, open } = await narrowComposedRenameFixture();
+  const { row, replacement } = await startAndRetryComposedRow(h, open);
+  expect(replacement).not.toBe(row);
+  fireEvent.contextMenu(replacement);
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(open).not.toHaveBeenCalled();
+});
+
 it("keeps the narrow drawer available for double-click rename and cancels the delayed navigation", async () => {
   const { open } = await narrowRenameFixture();
   const row = screen.getByRole("button", { name: "Owned" });

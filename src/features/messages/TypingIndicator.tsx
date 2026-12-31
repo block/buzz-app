@@ -1,4 +1,5 @@
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   channelTyping,
   useChannelTyping,
@@ -125,10 +126,7 @@ function useKnownAgents(
   session: AgentSession,
   entries: ReturnType<AgentSession["typing"]["snapshot"]>,
 ) {
-  const choices = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-  );
+  const identities = useAgentIdentities(session);
   const readAgentTypers = () => {
     const profiles = session.profiles.snapshot();
     return entries
@@ -142,12 +140,12 @@ function useKnownAgents(
     readAgentTypers,
   );
   const knownAgents = useMemo(() => {
-    const known = new Set(choices.identities.map(({ pubkey }) => pubkey));
+    const known = new Set(identities.map(({ pubkey }) => pubkey));
     for (const pubkey of agentTypers ? agentTypers.split(",") : [])
       known.add(pubkey);
     return known;
-  }, [choices, agentTypers]);
-  return { choices, knownAgents };
+  }, [identities, agentTypers]);
+  return { identities, knownAgents };
 }
 const threadRootsByRows = new WeakMap<readonly object[], ReadonlySet<string>>();
 /** Store snapshots call this on every notification; rows only change by identity. */
@@ -279,7 +277,7 @@ export function useConversationAgents(
   );
   // Typing and profiles elsewhere leave the open conversation alone.
   const entries = useChannelTyping(session.typing, channelId);
-  const { choices, knownAgents } = useKnownAgents(session, entries);
+  const { identities, knownAgents } = useKnownAgents(session, entries);
   const watchChannel = !threadRootId && !includeThreads;
   const subscribeChannel = useCallback(
     (listener: () => void) =>
@@ -373,7 +371,7 @@ export function useConversationAgents(
     replaced,
     agents,
     knownAgents,
-    choices,
+    identities,
   };
 }
 
@@ -433,7 +431,7 @@ export const TypingIndicator = memo(function TypingIndicator({
     replaced,
     agents: activeAgents,
     knownAgents,
-    choices,
+    identities,
   } = useConversationAgents(
     session,
     channelId,
@@ -704,7 +702,7 @@ export const TypingIndicator = memo(function TypingIndicator({
       ? `buzz://message?${new URLSearchParams({ channel: channelId, id: conversationRoot, thread: conversationRoot })}`
       : `buzz://channel/${encodeURIComponent(channelId)}`;
     const picture = profiles.get(pubkey)?.picture;
-    const agent = choices.identities.find((choice) => choice.pubkey === pubkey);
+    const agent = identities.find((choice) => choice.pubkey === pubkey);
     const remoteDetail = session.viewer
       ? remoteWorkDetail(agent?.execution, agent?.runtime)
       : undefined;

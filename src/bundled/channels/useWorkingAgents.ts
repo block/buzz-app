@@ -1,4 +1,5 @@
 import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
+import { useAgentIdentities } from "../../features/agents/use-known";
 import { breathing, localActivity } from "../../features/agents/local-activity";
 import { useSyncExternalStore } from "react";
 import { useProfiles } from "../../features/relay/react";
@@ -64,18 +65,14 @@ export function useWorkingAgents(
     ]),
   ];
   const typers = typingKeys ? typingKeys.split(",") : noAgents;
-  const library = useSyncExternalStore(
-    typers.length || localStates.size
-      ? session.agentChoices.subscribe
-      : noSubscribe,
-    typers.length || localStates.size
-      ? session.agentChoices.snapshot
-      : () => undefined,
+  const identities = useAgentIdentities(
+    session,
+    typers.length > 0 || localStates.size > 0,
   );
   const typingAgents = typers.filter(
     (key) =>
       !localStates.has(key) &&
-      library?.identities.some((identity) => identity.pubkey === key),
+      identities.some((identity) => identity.pubkey === key),
   );
   const agents = typingAgents.length
     ? [...new Set([...observed, ...typingAgents])].sort()
@@ -86,7 +83,7 @@ export function useWorkingAgents(
       ensure: false,
     }),
   );
-  for (const agent of library?.identities ?? [])
+  for (const agent of identities)
     if (agents.includes(agent.pubkey) && !names.get(agent.pubkey)?.name)
       names.set(agent.pubkey, { ...names.get(agent.pubkey), name: agent.name });
   const waiting =

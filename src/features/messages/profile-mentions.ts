@@ -6,6 +6,10 @@ import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { profileTarget } from "../profiles/target";
 
+/** A profile URL needs `nostr`, possibly written with character references. */
+export const mayHaveIdentityLink = (text: string) =>
+  /nostr|&#?[a-zA-Z0-9]+;/.test(text);
+
 /** The username the relay verified for `profile` on a completed check. A
  * cached verification may be stale, so it names nobody ahead of others. */
 export const checkedHandle = (profile: Profile | undefined) =>

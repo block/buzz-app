@@ -1,6 +1,6 @@
 {
   "id": "buzz.webhooks",
-  "name": "Webhooks",
+  "name": "Integrations",
   "apiVersion": 1,
   "description": "Read PagerDuty incidents, Datadog monitor alerts and other integration messages as cards, create webhooks, and choose which integrations post into a channel.",
   "discovery": {

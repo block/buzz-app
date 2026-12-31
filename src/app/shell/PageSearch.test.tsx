@@ -32,6 +32,7 @@ import {
   roster,
   scriptedTransport,
 } from "../../features/relay/testing";
+import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
@@ -1028,6 +1029,13 @@ it("opens a Settings section from overall search, never from a conversation's", 
       ),
     ).toHaveTextContent("Buzz");
     expect(retainVisibility).toHaveBeenCalled();
+    // A row that just arrived takes Enter only after a moment.
+    await vi.waitFor(() =>
+      expect(
+        within(dialog).getByRole("option", { selected: true }),
+      ).toHaveTextContent("Shortcuts"),
+    );
+    await new Promise((done) => setTimeout(done, SHIFT_GUARD_MS + 20));
     await user.keyboard("{Enter}");
     expect(select).toHaveBeenCalledExactlyOnceWith("settings", {
       section: "shortcuts",
@@ -1476,7 +1484,17 @@ it("does nothing on Replace once the person has switched community", async () =>
 
 /** A connected search whose viewer has joined `design`, `design-crit` and
  * `release-notes`, for the place search keeps between openings. */
-function memorySearch() {
+function memorySearch(
+  options: {
+    persistence?: Parameters<typeof createRelaySession>[1] extends
+      | infer O
+      | undefined
+      ? O extends { persistence?: infer P }
+        ? P
+        : never
+      : never;
+  } = {},
+) {
   const root = new Context();
   root.provide("pluginStatus", {
     isActive: () => true,
@@ -1490,20 +1508,34 @@ function memorySearch() {
     ["design", "design"],
     ["crit", "design-crit"],
     ["release", "release-notes"],
+    ["ops", "design-ops"],
+    ["review", "design-review"],
   ] as const;
-  const owner = createRelaySession({
-    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
-    query: async (filters) =>
-      filters.flatMap((filter) =>
-        filter.kinds?.includes(39000)
-          ? channels.map(([id, name]) =>
-              metadata(relay, id, name, 1_700_000_000, [["t", "stream"]]),
-            )
-          : filter.kinds?.includes(39002)
-            ? channels.map(([id]) => roster(relay, id, [viewer.pubkey]))
-            : [],
-      ),
-  });
+  const directoryReads: (readonly Record<string, unknown>[])[] = [];
+  const owner = createRelaySession(
+    {
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      query: async (filters) => {
+        if (
+          filters.some(
+            (filter) =>
+              filter.kinds?.includes(39000) && !filter["#d"] && !filter["#t"],
+          )
+        )
+          directoryReads.push(filters);
+        return filters.flatMap((filter) =>
+          filter.kinds?.includes(39000)
+            ? channels.map(([id, name]) =>
+                metadata(relay, id, name, 1_700_000_000, [["t", "stream"]]),
+              )
+            : filter.kinds?.includes(39002)
+              ? channels.map(([id]) => roster(relay, id, [viewer.pubkey]))
+              : [],
+        );
+      },
+    },
+    options.persistence ? { persistence: options.persistence } : undefined,
+  );
   const navigate = vi.fn(async () => {});
   const connection = {
     status: "ready",
@@ -1551,6 +1583,8 @@ function memorySearch() {
     bindings,
     shortcuts,
     navigate,
+    directoryReads,
+    relayPubkey: relay.pubkey,
     field,
     closed,
     async open() {
@@ -1607,6 +1641,35 @@ it("reopens with the text it was left on after opening a channel, and fresh afte
     await t.closed();
     await t.open();
     expect(t.field()).toHaveValue("");
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("reopens on the group shown, in the order it was in, until new text is typed", async () => {
+  const t = memorySearch();
+  const rows = () => screen.getAllByRole("option");
+  const names = () => rows().map((row) => row.textContent);
+  const shown = () => screen.getByRole("button", { pressed: true });
+  try {
+    await t.open();
+    await userEvent.type(t.field(), "design");
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Channels/ }),
+    );
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    const before = names();
+    // Choosing the last would rank it above all but an exact name.
+    await userEvent.click(rows()[3] as HTMLElement);
+    await t.closed();
+    await t.open();
+    await waitFor(() => expect(names()).toEqual(before));
+    expect(shown()).toHaveAccessibleName(/^Channels/);
+    expect(rows()[3]).toHaveAttribute("aria-selected", "true");
+    // The kept text is selected, so typing starts a new search.
+    await userEvent.keyboard("release");
+    expect(t.field()).toHaveValue("release");
+    expect(shown()).toHaveAccessibleName(/^Top results/);
   } finally {
     await t.dispose();
   }
@@ -1777,15 +1840,14 @@ it("keeps an empty search's place only while unread does not lead it", async () 
   }
 });
 
-it("goes back to Top results on Escape from a clicked group filter, and closes on the next", async () => {
+it("goes back to Top results on Escape from a group filter chosen by key, and closes on the next", async () => {
   const t = memorySearch();
   try {
     await t.open();
     await userEvent.type(t.field(), "design");
     const shown = () => screen.getByRole("button", { pressed: true });
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Channels/ }),
-    );
+    (await screen.findByRole("button", { name: /^Channels/ })).focus();
+    await userEvent.keyboard("{Enter}");
     expect(shown()).toHaveAccessibleName(/^Channels/);
     expect(shown()).toHaveFocus();
     await userEvent.keyboard("{Escape}");
@@ -1794,6 +1856,50 @@ it("goes back to Top results on Escape from a clicked group filter, and closes o
     expect(t.field()).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await t.closed();
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("fetches only recent directory changes when search opens with a persisted directory", async () => {
+  const now = Date.now();
+  const t = memorySearch({
+    persistence: {
+      read: async () => [],
+      write: async () => {},
+      remove: async () => {},
+      retain: async () => {},
+      clear: async () => {},
+      close() {},
+      publicDirectory: {
+        read: async (relayAuthor) => ({
+          relayAuthor,
+          fullAt: now - 30 * 60_000,
+          started: now - 30 * 60_000,
+          channels: [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              eventId: "1".repeat(64),
+              createdAt: Math.floor((now - 30 * 60_000) / 1000),
+              name: "open-cached",
+              channelType: "stream",
+            },
+          ],
+        }),
+        write: async () => {},
+        remove: async () => {},
+        clear: async () => {},
+      },
+    },
+  });
+  try {
+    await t.open();
+    await t.recentRows();
+    await waitFor(() => expect(t.directoryReads).toHaveLength(1));
+    expect(t.directoryReads[0]?.[0]).toMatchObject({
+      kinds: [39000],
+      since: expect.any(Number),
+    });
   } finally {
     await t.dispose();
   }

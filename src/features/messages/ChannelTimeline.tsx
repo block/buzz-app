@@ -4,6 +4,7 @@ import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
+import { afterIdle } from "../../shared/after-idle";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import { isThreadTitleLine } from "./thread-title-line";
 import { useThreadTitlePresentation } from "./thread-title-preference";
@@ -209,17 +210,6 @@ const TIMELINE_PLACE = "timeline";
 // the opening position with estimated heights.
 const OPEN_BUFFER_PX = 200;
 const SCROLL_BUFFER_PX = 1600;
-/** Run `callback` once the main thread is idle: within 500ms, or after 50ms
- * without idle callbacks. Returns a cancel. */
-function afterIdle(callback: () => void) {
-  if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(callback, { timeout: 500 });
-    return () => cancelIdleCallback(id);
-  }
-  const id = setTimeout(callback, 50);
-  return () => clearTimeout(id);
-}
-
 /** Virtua starts with 40px per row, so a viewport of tall messages mounts
  * most of a page only to discard it after measuring. Seed the default with a
  * bounded sample of recent rows. Leave every row unmeasured so Virtua still
@@ -247,9 +237,18 @@ function openingEstimate(
     const text = details
       ? (row.content.slice(0, 320).split(/\r?\n[ \t]*\r?\n/, 1)[0] ?? "")
       : row.content.slice(0, 1600);
-    const extraLines =
-      Math.floor(text.length / 80) + text.split("\n", 12).length - 1;
+    const lines = text.split("\n", details ? 12 : 40);
+    const extraLines = Math.floor(text.length / 80) + lines.length - 1;
     pixels += 40 + (details ? Math.min(extraLines, 3) : extraLines) * 20;
+    if (!details) {
+      let blankLines = 0;
+      let fences = 0;
+      for (const line of lines) {
+        if (!line.trim()) blankLines++;
+        else if (line.trimStart().startsWith("```")) fences++;
+      }
+      pixels += blankLines * 10 + Math.floor(fences / 2) * 28;
+    }
     // A clipped brief also has a Show more control and padding.
     if (details && (text.length < row.content.length || extraLines > 3))
       pixels += 60;
@@ -1841,12 +1840,12 @@ function Timeline({
       // one observation. A link-opening click is not directional scroll intent.
       const movedUp =
         previous &&
+        element.scrollTop < previous.offset &&
         (upwardGesture.current ||
           (!layoutOwned &&
             edge.current?.clientWidth === previous.width &&
             element.clientHeight === previous.viewport &&
-            element.scrollHeight >= previous.height)) &&
-        element.scrollTop < previous.offset;
+            element.scrollHeight >= previous.height));
       // One smooth key scroll or scrollbar drag can cross several frames.
       // Keep observed upward movement until scrollend or a newer intent, even
       // when its first event has not left the near-bottom threshold yet.
@@ -3554,12 +3553,12 @@ function Timeline({
             if (
               element &&
               settled.current &&
-              edge.current?.clientWidth === size.width &&
-              element.clientHeight === size.height &&
               !follow.current &&
               !restoredAnchor.current &&
               pendingRestore.current !== intent.current &&
-              heldReader.current?.intent !== intent.current
+              heldReader.current?.intent !== intent.current &&
+              edge.current?.clientWidth === size.width &&
+              element.clientHeight === size.height
             )
               // A size change refreshes geometry, never bottom-follow intent.
               savedPosition.current = {
@@ -3762,7 +3761,7 @@ function Timeline({
               <div className={styles.newMessages} data-new-messages-boundary>
                 <hr className="sr-only select-none" aria-label="New messages" />
                 <span className="select-none" aria-hidden="true">
-                  New messages
+                  New
                 </span>
               </div>
             );

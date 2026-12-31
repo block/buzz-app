@@ -1088,3 +1088,24 @@ it("keeps the local thumbnail until the uploaded image has loaded", () => {
   expect(sources()).toEqual([canonical]);
   expect(view.container.querySelector("img")).toBe(incoming);
 });
+
+it("puts a draft's link cards after its attachments, as the sent message does", () => {
+  const file = new File(["png"], "photo.png", { type: "image/png" });
+  render(
+    <ComposerAttachments
+      items={[{ id: "photo", file, status: "uploading" }]}
+      disabled={false}
+      remove={() => {}}
+      retry={() => {}}
+      media={() => undefined}
+      links={<span>link card</span>}
+      linksDrawn
+    />,
+  );
+  const row = screen.getByText("link card").closest("ul");
+  expect(
+    [...(row?.children ?? [])].map((li) =>
+      li.textContent?.includes("link card"),
+    ),
+  ).toEqual([false, true]);
+});

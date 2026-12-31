@@ -9,6 +9,7 @@ import type { WorkspaceSidebarComposition } from "./sidebar-environment";
 import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -121,6 +122,7 @@ export function SoloInventory({
   );
   const pendingClick =
     workspaceComposition?.pendingChatClick ?? standaloneClick;
+  useEffect(() => () => clearTimeout(standaloneClick.current), []);
   const preferences = useSyncExternalStore(
     session.sidebarPreferences.subscribe,
     session.sidebarPreferences.snapshot,

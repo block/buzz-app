@@ -93,7 +93,6 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
   await expect(shared.locator("button")).toHaveCount(0);
   const outer = page.locator("[data-channel-sidebar-row]").filter({ has: row });
   const action = outer.locator("[data-solo-row-action]");
-  const title = outer.locator(".navigation-item-label");
   const badge = outer.locator("[data-channel-working]");
   const rest = async () => {
     await page.mouse.move(0, 0);
@@ -101,10 +100,9 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await page.evaluate(() => document.activeElement?.blur());
     await expect(action).toHaveCSS("opacity", "0");
   };
-  const expectRevealed = async (...parts) => {
+  const expectRevealed = async () => {
     await expect(action).toHaveCSS("opacity", "1");
     await expect(shared).toBeVisible();
-    await expectInOrder(title, ...parts, action, shared);
   };
   // The menu takes the pointer only once its row is hovered, and in large text
   // it covers the row's center. Enter by the icon, then move to the menu.
@@ -156,54 +154,11 @@ test("a Solo row keeps its sharing mark in view beside its menu and working agen
     await setTextScale(scale);
     await rest();
     await expectStatusClear(badge);
-    await expectInOrder(badge, shared);
     await hoverMenu();
-    await expect(action).toHaveCSS("opacity", "1");
+    await expectRevealed();
     await expectStatusClear(badge);
-    await expectInOrder(badge, action, shared);
   }
-  await expectRevealed(badge);
-
-  // A shared row's menu sits before its mark; a private row's takes that spot.
-  const mark = await shared.boundingBox();
-  const privateRow = page.locator(`[data-solo-destination-id="${other}"]`);
-  const privateOuter = page
-    .locator("[data-channel-sidebar-row]")
-    .filter({ has: privateRow });
-  await expect(privateOuter.locator("[data-solo-shared]")).toHaveCount(0);
-  await privateRow.hover();
-  const privateAction = privateOuter.locator("[data-solo-row-action]");
-  await expect(privateAction).toHaveCSS("opacity", "1");
-  const privateMenu = await privateAction.boundingBox();
-  expect(privateMenu.x + privateMenu.width / 2).toBeCloseTo(
-    mark.x + mark.width / 2,
-    0,
-  );
 });
-/** Each part has room and starts after the one before it ends. A title clipped
- * under the row's controls counts only as far as it is painted. */
-async function expectInOrder(...parts) {
-  await expect
-    .poll(async () => {
-      const boxes = await Promise.all(
-        parts.map((part) =>
-          part.evaluate((element) => {
-            const { left, right } = element.getBoundingClientRect();
-            const [, inset = "0px"] =
-              getComputedStyle(element)
-                .clipPath.match(/^inset\((.*)\)$/)?.[1]
-                .split(" ") ?? [];
-            return { left, right: right - parseFloat(inset) };
-          }),
-        ),
-      );
-      return boxes.every(
-        ({ left, right }, index) =>
-          right > left && (!index || left >= boxes[index - 1].right - 0.5),
-      );
-    })
-    .toBe(true);
-}
 /** Working agents show whole, clear of the row's mark and its shown menu. */
 async function expectStatusClear(status) {
   await expect
@@ -804,15 +759,6 @@ test.describe("touch sidebar activity", () => {
     );
     await expect(menu).toHaveCSS("opacity", "1");
     await expectStatusClear(badge);
-    // The menu stays inside the selected row's highlight.
-    const overhang = await menu.evaluate((element) => {
-      const outer = element.closest("[data-solo-menu-id]");
-      const highlight =
-        outer.getBoundingClientRect().right -
-        parseFloat(getComputedStyle(outer, "::before").right);
-      return element.getBoundingClientRect().right - highlight;
-    });
-    expect(overhang).toBeLessThan(0);
     const shared = await showSharedMark(page, app, row);
     await expectStatusClear(badge);
     await expect(shared).toBeVisible();

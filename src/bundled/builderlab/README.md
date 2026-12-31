@@ -87,11 +87,12 @@ Model and Thinking remain visible but disabled while signed out. The action
 starts the shared native sign-in and shows a clickable loading spinner that
 cancels browser sign-in, matching the agent pane. Account verification keeps
 the spinner without cancellation. Login errors stay in the form; failed or
-cancelled sign-in preserves the draft for retry. Confirmed deletion still
-starts sign-in when needed and continues after it succeeds. Both flows share
-an existing sign-in attempt. Deletion's wait has no cancellation control;
-disabling the plugin or closing Buzz also cancels it. Sign-out lives in
-Identity → Organization sign-in, because community sign-in shares the session.
+cancelled sign-in preserves the draft for retry. Confirmed deletion never
+starts a sign-in. It waits while a saved sign-in is still loading; signed out,
+it fails at once with "Sign in to Builderlab first", like Stop, and Agents
+offers Remove from Buzz anyway. To have the provider remove the agent, sign in
+and delete again. Sign-out lives in Identity → Organization sign-in, because
+community sign-in shares the session.
 Beekeeper accepts an owner proof only from the Buzz key bound to the signed-in
 Builderlab account. After sign-in, and again before each activation, the plugin
 checks `/v1/buzz/nostr-identities/current` and binds an unbound account to this

@@ -2854,7 +2854,7 @@ it("stops a stalled startup notes read when its budget runs out, so another agen
     const stopped: (string | undefined)[] = [];
     // The agent's notes never answer, and stop only when told to. Another
     // agent's core memory takes 2.5 seconds, behind the session's real
-    // serialized memory reads.
+    // memory reads.
     const queue = createAgentMemories(
       (agent, signal, slug) =>
         agent === other

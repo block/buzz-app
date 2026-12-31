@@ -5143,6 +5143,125 @@ it.each(["channel", "thread", "message"] as const)(
   },
 );
 
+function deleteHeldMessage(
+  author: ReturnType<typeof keypair>,
+  event: RelayEvent,
+  channelId = "room",
+) {
+  return signed(author, {
+    kind: 5,
+    content: "",
+    created_at: event.created_at + 1,
+    tags: [
+      ["h", channelId],
+      ["e", event.id],
+      ["k", `${event.kind}`],
+    ],
+  });
+}
+
+it("clearUnreadLocal accepts a held deleted thread first message", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+  h.emit([deleteHeldMessage(h.viewer, root)]);
+
+  await unread.clearUnreadLocal(target);
+
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeUndefined();
+  expect(unread.snapshot(target).manual).toBe("none");
+});
+
+it("clearUnreadLocal accepts a thread first message deleted while the clear waits", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+
+  const held = h.holdSaveStarted();
+  const prior = unread.markUnreadLocal(h.target);
+  let clear: Promise<unknown> | undefined;
+  try {
+    await held.started;
+    clear = unread.clearUnreadLocal(target);
+    h.emit([deleteHeldMessage(h.viewer, root)]);
+  } finally {
+    held.release();
+  }
+  await Promise.all([prior, clear]);
+
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeUndefined();
+  expect(unread.snapshot(target).manual).toBe("none");
+});
+
+it("clearUnreadLocal refuses a deleted first message in another channel", async () => {
+  const h = setup();
+  h.grant("room");
+  h.grant("other");
+  const root = message(h.viewer, "other", "root", 11);
+  h.emit([root, deleteHeldMessage(h.viewer, root, "other")]);
+
+  await expect(
+    h.session.unread.clearUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: root.id,
+    }),
+  ).rejects.toThrow("Verified readable message evidence unavailable");
+});
+
+it("clearUnreadLocal refuses a thread first message that was never loaded", async () => {
+  const h = setup();
+  h.grant("room");
+
+  await expect(
+    h.session.unread.clearUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: "f".repeat(64),
+    }),
+  ).rejects.toThrow("Verified readable message evidence unavailable");
+});
+
+it("clearUnreadLocal refuses a deleted reply passed as a thread first message", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply, deleteHeldMessage(h.alice, reply)]);
+
+  await expect(
+    h.session.unread.clearUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: reply.id,
+    }),
+  ).rejects.toThrow("Verified readable message evidence unavailable");
+});
+
 it("exposes immutable verified member facts through the shared session without Inbox policy", async () => {
   const h = setup();
   h.grant("room");
@@ -6448,6 +6567,142 @@ it("a prepared thread read retries only captured replies and preserves root and 
   expect(unread.attention("room", later.id).unread).toBe(false);
 });
 
+it("prepareThreadRead reads replies and clears counts under a held deleted first message", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+  expect(unread.snapshot(target).observedCount).toBe(1);
+  h.emit([deleteHeldMessage(h.viewer, root)]);
+
+  await unread.prepareThreadRead("room", root.id)();
+
+  expect(unread.attention("room", reply.id).unread).toBe(false);
+  expect(unread.snapshot(target)).toMatchObject({
+    observedCount: 0,
+    manual: "none",
+  });
+  expect(h.journal()?.state.frontiers).toMatchObject({
+    [`thread:${root.id}`]: 12,
+    [`msg:${reply.id}`]: 12,
+  });
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeUndefined();
+});
+
+it("restores thread unread with Undo after its first message is deleted", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: "room",
+    messageId: reply.id,
+  });
+  const saved = await unread.prepareThreadRead("room", root.id)();
+  assert(saved.undo);
+  expect(unread.snapshot(target).manual).toBe("none");
+  h.emit([deleteHeldMessage(h.viewer, root)]);
+
+  await saved.undo();
+
+  expect(unread.attention("room", reply.id).unread).toBe(true);
+  expect(unread.snapshot(target).manual).toBe("local-only");
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeGreaterThan(0);
+});
+
+it("prepareThreadRead refuses a held deleted first message in another channel", () => {
+  const h = setup();
+  h.grant("room");
+  h.grant("other");
+  const root = message(h.viewer, "other", "root", 11);
+  h.emit([root, deleteHeldMessage(h.viewer, root, "other")]);
+
+  expect(() => h.session.unread.prepareThreadRead("room", root.id)).toThrow(
+    "Verified readable message evidence unavailable",
+  );
+});
+
+it("prepareThreadRead refuses a thread first message that was never loaded", () => {
+  const h = setup();
+  h.grant("room");
+
+  expect(() =>
+    h.session.unread.prepareThreadRead("room", "f".repeat(64)),
+  ).toThrow("Verified readable message evidence unavailable");
+});
+
+it("prepareThreadRead validates a malformed channel before capturing a read", () => {
+  const h = setup();
+
+  expect(() =>
+    h.session.unread.prepareThreadRead("not a channel", "f".repeat(64)),
+  ).toThrow("Invalid read channel");
+});
+
+it("prepareThreadRead refuses a held deleted first message after channel access is lost", () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  h.emit([root, deleteHeldMessage(h.viewer, root)]);
+  h.emit([roster(h.relay, "room", [], 20)]);
+
+  expect(() => h.session.unread.prepareThreadRead("room", root.id)).toThrow(
+    "Verified readable message evidence unavailable",
+  );
+});
+
+it("a prepared deleted-root read expires when channel access is revoked during save", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.viewer, "room", "root", 11);
+  const reply = message(h.alice, "room", "unread reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  const target = {
+    kind: "thread" as const,
+    channelId: "room",
+    rootId: root.id,
+  };
+  await unread.markUnreadLocal(target);
+  h.emit([deleteHeldMessage(h.viewer, root)]);
+  const read = unread.prepareThreadRead("room", root.id);
+  const held = h.holdSaveStarted();
+  const pending = read();
+  const result = expect(pending).rejects.toThrow("Reading observation expired");
+
+  try {
+    await held.started;
+    h.emit([roster(h.relay, "room", [], 20)]);
+  } finally {
+    held.release();
+  }
+  await result;
+  expect(h.journal()?.localUnread[`thread:${root.id}`]).toBeGreaterThan(0);
+});
+
 it.each(
   (["root", "reply"] as const).flatMap((removed) =>
     (["before-commit", "after-commit"] as const).map((phase) => ({
@@ -6472,25 +6727,18 @@ it.each(
     const held =
       phase === "before-commit" ? h.holdSaveStarted() : h.holdCommit();
     const pending = read();
-    const result =
-      phase === "before-commit"
-        ? expect(pending).rejects.toThrow("Reading observation expired")
-        : expect(pending).resolves.toMatchObject({ durability: "saved" });
+    const rejects = phase === "before-commit" && removed === "reply";
+    const result = rejects
+      ? expect(pending).rejects.toThrow("Reading observation expired")
+      : expect(pending).resolves.toMatchObject({ durability: "saved" });
     try {
       await ("started" in held ? held.started : held.committed);
-      h.emit([
-        signed(h.alice, {
-          kind: 5,
-          content: "",
-          created_at: 20,
-          tags: [["e", removed === "root" ? root.id : reply.id]],
-        }),
-      ]);
+      h.emit([deleteHeldMessage(h.alice, removed === "root" ? root : reply)]);
     } finally {
       held.release();
     }
     await result;
-    if (phase === "before-commit") expect(h.journal()).toEqual(before);
+    if (rejects) expect(h.journal()).toEqual(before);
     else
       expect(h.journal()?.state.frontiers).toEqual({
         [`thread:${root.id}`]: 12,

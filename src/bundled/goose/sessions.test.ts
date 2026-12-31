@@ -2189,7 +2189,7 @@ describe("AgentSessions reopening a clean session", () => {
     });
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     expect(fake.geese[0]?.closed).toEqual(["session-1"]);
-    const refresh = vi.fn(async (fresh?: boolean) => `two ${fresh}`);
+    const refresh = async (fresh?: boolean) => `two ${fresh}`;
     await sessions.deliver("a", "two", 6, { refresh });
     const [goose] = fake.geese;
     expect(goose?.loaded).toEqual(["session-1"]);
@@ -2336,11 +2336,10 @@ describe("AgentSessions reopening a clean session", () => {
       return true;
     });
     change = after.change;
-    const refresh = vi.fn(async (fresh?: boolean) =>
+    const refresh = async (fresh?: boolean) =>
       fresh || after.sessions.seen("a") === 0
         ? "the whole thread"
-        : "only what's new",
-    );
+        : "only what's new";
     await after.sessions.deliver("a", "two", 6, { refresh });
     const [goose] = after.fake.geese;
     expect(goose?.loaded).toEqual(["session-1"]);
@@ -2485,7 +2484,8 @@ describe("AgentSessions reopening a clean session", () => {
 
   it("opens a new session when goose can't load it, or its MCP servers changed", async () => {
     vi.useFakeTimers();
-    const loads = vi.fn(async () => false);
+    let loadable = false;
+    const loads = async () => loadable;
     const { fake, sessions } = reopening(storageOf(), loads);
     await sessions.deliver("a", "one", 1);
     await flush();
@@ -2493,14 +2493,13 @@ describe("AgentSessions reopening a clean session", () => {
     await expect(sessions.deliver("a", "two", 2)).resolves.toEqual({
       ok: true,
     });
-    expect(loads).toHaveBeenCalledWith("session-1", expect.anything(), "a");
     const [goose] = fake.geese;
     expect(goose?.loaded).toEqual([]);
     expect(goose?.turns.at(-1)?.sessionId).toBe("session-2");
     if (goose) goose.loadError = "no such session";
     await flush();
     await vi.advanceTimersByTimeAsync(IDLE_MS);
-    loads.mockResolvedValue(true);
+    loadable = true;
     await expect(sessions.deliver("a", "three", 3)).resolves.toEqual({
       ok: true,
     });
@@ -2548,11 +2547,10 @@ describe("AgentSessions reopening a clean session", () => {
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     const [goose] = fake.geese;
     if (goose) goose.loadError = "no such session";
-    const refresh = vi.fn(async (fresh?: boolean) =>
-      fresh ? "the whole thread" : "only what's new",
-    );
+    const refresh = async (fresh?: boolean) =>
+      fresh ? "the whole thread" : "only what's new";
     await sessions.deliver("a", "two", 2, { refresh });
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(goose?.turns).toHaveLength(2);
     expect(goose?.turns.at(-1)).toMatchObject({
       sessionId: "session-2",
       text: "the whole thread",

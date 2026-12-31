@@ -1826,16 +1826,14 @@ export class GooseRuntime {
           ? {
               load,
               resumes: async (goose: GooseProcess) => {
-                if (!printed || !startedOn(this.storage, load, printed))
-                  return false;
                 // goose reuses a deleted session's ID. A direct session opens
                 // anew when its owner is unknown; one the gateway keeps is
-                // kept, and this message fails.
-                const owner = await sessionOwner(
-                  goose,
-                  sessionTags(agent, key),
-                  load,
-                );
+                // kept, and this message fails. One on other MCP servers is
+                // not this one's to resume.
+                const owner =
+                  printed && startedOn(this.storage, load, printed)
+                    ? await sessionOwner(goose, sessionTags(agent, key), load)
+                    : "other";
                 if (owner === "failed" && !direct)
                   throw new Error("goose could not list its sessions");
                 if (owner === "other" && turn.saved)

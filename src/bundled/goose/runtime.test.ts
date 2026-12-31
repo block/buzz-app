@@ -7048,6 +7048,13 @@ describe("goose turns through the agent gateway", () => {
         expect(f.runtime.sessionState(agent, place)).toBe("idle"),
       );
       const [saved] = localSessions(f.storage, self).get(key)?.sessions ?? [];
+      const moved = {
+        ...DEFAULT_CONFIG,
+        scope: "thread",
+        provider: "databricks",
+        workspace: "~/elsewhere",
+      };
+      f.runtime.sync([{ ...f.agent, config: moved } as unknown as Agent]);
       await f.deliver(
         message("2", "Again", {
           tags: [
@@ -7055,18 +7062,63 @@ describe("goose turns through the agent gateway", () => {
             ["e", root.id, "", "reply"],
           ],
         }),
-        {
-          ...dispatched(),
-          config: {
-            ...DEFAULT_CONFIG,
-            scope: "thread",
-            provider: "databricks",
-            workspace: "~/elsewhere",
-          },
-        } as unknown as Partial<Delivery>,
+        { ...dispatched(), config: moved } as unknown as Partial<Delivery>,
       );
       await vi.waitFor(() => expect(g.calls).toContain("close 2"));
-      expect(f.fake.geese.at(-1)?.loaded).toEqual([saved]);
+      const goose = f.fake.geese.at(-1);
+      expect(goose?.loaded).toEqual([saved]);
+      const load = goose?.received.find(
+        (request) => request.method === "session/load",
+      );
+      expect(load?.params).toMatchObject({
+        sessionId: saved,
+        cwd: "/home/test/elsewhere",
+      });
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("refuses to compact a conversation the gateway keeps once its MCP servers changed, then opens anew", async () => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const saved = localSessions(f.storage, self).get(key);
+      const [id] = saved?.sessions ?? [];
+      // As if it had opened on other servers.
+      f.storage.setItem(
+        "buzz.goose.mcp-prints.v1",
+        JSON.stringify([[id, "other servers"]]),
+      );
+      await expect(f.runtime.session(agent, place, "compact")).rejects.toThrow(
+        "goose has no session to compact for this conversation",
+      );
+      expect(f.fake.geese.slice(1).flatMap((goose) => goose.opened)).toEqual(
+        [],
+      );
+      expect(localSessions(f.storage, self).get(key)).toEqual(saved);
+      const again = message("2", "Again", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+        ],
+      });
+      f.read.mockImplementation(async () => [root, again]);
+      await f.deliver(again, dispatched());
+      await vi.waitFor(() =>
+        expect(f.fake.geese.at(-1)?.turns).toHaveLength(1),
+      );
+      const goose = f.fake.geese.at(-1);
+      expect(goose?.loaded).toEqual([]);
+      expect(goose?.opened).toHaveLength(1);
+      expect(goose?.turns[0]?.text).toContain(root.content);
     } finally {
       f.runtime.dispose();
     }

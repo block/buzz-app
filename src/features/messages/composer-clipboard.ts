@@ -1680,8 +1680,9 @@ export function externalCopyDocument(
   if (!copy.querySelector(`${externalFormatting}, [${gridTable}]`)) return;
   if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
   if (plain !== undefined) matchEdgeSpaces(copy, plain);
-  escapeLinkBangs(copy);
+  // Before the escape below: a table's cells escape their own.
   gridTables(copy, plain ?? copy.textContent ?? "", mode);
+  escapeLinkBangs(copy);
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }
 
@@ -1696,8 +1697,15 @@ function gridTables(copy: Element, plain: string, mode: ComposerMarkdownMode) {
     const rows = gfmRows(table);
     if (!rows) continue;
     for (const br of table.querySelectorAll("br")) br.replaceWith(" ");
+    // What each cell shows: its links' labels, without their addresses.
+    const shown = (cell: Element) => {
+      const text = cell.cloneNode(true) as Element;
+      for (const link of text.querySelectorAll("a"))
+        link.replaceWith(...link.childNodes);
+      return serializeNode(text, "text");
+    };
     const fields = rows.map((row) =>
-      row.map((cell) => (cell ? serializeNode(cell, "text") : "")),
+      row.map((cell) => (cell ? shown(cell) : "")),
     );
     emboldenHeaders(rows);
     const markdown = gfmTable(
@@ -1722,7 +1730,7 @@ function gridTables(copy: Element, plain: string, mode: ComposerMarkdownMode) {
         beside.remove();
         beside = paragraph[side];
       }
-      if (beside?.tagName === "P")
+      if (beside && /^(P|DIV|TABLE)$/.test(beside.tagName))
         beside[side === "nextElementSibling" ? "before" : "after"](
           html.createElement("p"),
         );

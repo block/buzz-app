@@ -6023,6 +6023,28 @@ describe("a table beside other copied text", () => {
     );
   });
 
+  it("keeps a cell's link, its label and a bang before it", () => {
+    const h = mount();
+    paste(
+      h.input,
+      "Before\nPlan\tOwner\nRead!Roadmap\tone\ntwo",
+      '<p>Before</p><table><tr><td>Plan</td><td>Owner</td></tr><tr><td>Read!<a href="https://example.com/roadmap">Roadmap</a></td><td><p>one</p><p>two</p></td></tr></table>',
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **Plan** | **Owner** |\n| --- | --- |\n| Read\\![Roadmap](https://example.com/roadmap) | one two |",
+    );
+  });
+
+  it.each(["div", "p"])("keeps a %s after it from becoming a row", (tag) => {
+    const h = mount();
+    paste(
+      h.input,
+      "a\tb\n1\t2\nStatus | ready",
+      `<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table><${tag}>Status | ready</${tag}>`,
+    );
+    expect(h.markdown()).toMatch(/\| 1 \| 2 \|\n\nStatus \| ready$/);
+  });
+
   it("pastes as a table in a document", () => {
     const h = mount("", { markdownMode: "document" });
     paste(

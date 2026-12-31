@@ -344,10 +344,12 @@ if that desktop app is up and running.
   In a channel with a membership manager, adding someone can come back as
   **Requested**: the request was sent and the channel's membership manager
   decides. Your message is still sent.
-- **Pasted tables.** A table of up to 1,000 cells copied from a web page,
-  spreadsheet, document or chat app, on its own or with the text around it,
-  pastes as a Markdown table, keeping bold, italics, code and links. Its header cells are bold. Larger tables, and Paste
-  as plain text, keep the copied text instead.
+- **Pasted tables.** A simple table of up to 1,000 cells copied as formatted
+  content from a web page, spreadsheet or document, on its own or with the text
+  around it, pastes as a Markdown table, keeping bold, italics, code and links.
+  Its header cells are bold. Larger tables, page-layout tables, ones with merged
+  cells, copies that carry only plain text, and Paste as plain text, keep the
+  copied text instead.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to

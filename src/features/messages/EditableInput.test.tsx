@@ -5667,7 +5667,9 @@ it("keeps blank lines between wrapped paragraphs and around a table", () => {
     plain,
     "<p>Totals for <b>March</b></p><table><tr><td>Item</td><td>Cost</td></tr><tr><td>Rent</td><td>5</td></tr></table><p>Thanks</p>",
   );
-  expect(table.markdown()).toBe(plain.replace("March", "**March**"));
+  expect(table.markdown()).toBe(
+    "Totals for **March**\n\n| **Item** | **Cost** |\n| --- | --- |\n| Rent | 5 |\n\nThanks",
+  );
 });
 
 it("leaves a normal-weight span inside bold text unbolded", () => {
@@ -5970,6 +5972,85 @@ it("pastes a Google Docs heading as a bold line, though its text states a normal
     '<b style="font-weight:normal"><h1 dir="ltr"><span style="font-weight:400">Launch plan</span></h1><p><span style="font-weight:400">Notes</span></p></b>',
   );
   expect(h.markdown()).toBe("**Launch plan**\nNotes");
+});
+
+describe("a table beside other copied text", () => {
+  const span = (text: string, weight = 400) =>
+    `<span style="font-weight:${weight};white-space:pre-wrap;">${text}</span>`;
+  const cell = (text: string) =>
+    `<td style="overflow:hidden;">${text ? `<p dir="ltr">${span(text)}</p>` : "<br />"}</td>`;
+  const grid = (rows: string[][]) =>
+    `<div dir="ltr" align="left"><table><colgroup><col /></colgroup><tbody>${rows
+      .map((row) => `<tr style="height:0pt">${row.map(cell).join("")}</tr>`)
+      .join("")}</tbody></table></div>`;
+
+  it("pastes as a Markdown table from a Google Docs copy", () => {
+    // Both flavors have the shape of a real copy from Docs in Chrome.
+    const html = `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><h1 dir="ltr">${span("Fake heading test")}</h1><br /><p dir="ltr">${span("Bolded text", 700)}${span(", not bolded text")}</p><br /><ul><li dir="ltr"><p dir="ltr" role="presentation">${span("A list")}</p></li><li dir="ltr"><p dir="ltr" role="presentation">${span("Second item")}</p></li></ul><br /><br />${grid(
+      [
+        ["Here’s a table", "", ""],
+        ["", "As a test", ""],
+        ["", "With some", "Words in it"],
+      ],
+    )}<br /><p dir="ltr">${span("And a link ")}<a href="https://www.youtube.com/">${span("https://www.youtube.com/")}</a>${span(" ")}</p></b>`;
+    const plain =
+      "Fake heading test\n\nBolded text, not bolded text\n\nA list\nSecond item\n\n\nHere’s a table\n\n\n\n\n\nAs a test\n\n\n\n\nWith some\nWords in it\n\n\nAnd a link https://www.youtube.com/ \n";
+    const h = mount();
+    paste(h.input, plain, html);
+    const table =
+      "| **Here’s a table** |  |  |\n| --- | --- | --- |\n|  | As a test |  |\n|  | With some | Words in it |";
+    expect(h.markdown()).toContain(`- Second item\n\n${table}\n\n`);
+    expect(h.markdown()).toContain("**Fake heading test**");
+    expect(h.markdown().trimEnd()).toMatch(
+      /\n\nAnd a link https:\/\/www\.youtube\.com\/$/,
+    );
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("");
+  });
+
+  it("keeps lines right against the table out of its rows", () => {
+    const h = mount();
+    paste(
+      h.input,
+      "Before\na\tb|c\n1\t2\nAfter",
+      `<p>Before</p>${grid([
+        ["a", "b|c"],
+        ["1", "2"],
+      ])}<p>After</p>`,
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **a** | **b\\|c** |\n| --- | --- |\n| 1 | 2 |\n\nAfter",
+    );
+  });
+
+  it("pastes as a table in a document", () => {
+    const h = mount("", { markdownMode: "document" });
+    paste(
+      h.input,
+      "Before\na\tb\n1\t2",
+      `<p>Before</p>${grid([
+        ["a", "b"],
+        ["1", "2"],
+      ])}`,
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **a** | **b** |\n| --- | --- |\n| 1 | 2 |",
+    );
+  });
+
+  it.each([
+    ["with merged cells", "", ' colspan="2"'],
+    ["that lays out a page", ' role="presentation"', ""],
+  ])("stays text %s", (_, role, span) => {
+    const h = mount();
+    paste(
+      h.input,
+      "Hi\na\tb\n1\t2",
+      `<p><b>Hi</b></p><table${role}><tr><td${span}>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>`,
+    );
+    expect(h.markdown()).toContain("**Hi**");
+    expect(h.markdown()).not.toContain("|");
+  });
 });
 
 it.each([

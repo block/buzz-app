@@ -915,6 +915,10 @@ function styleBold(element: Element): boolean | undefined {
  * bold around it splits; removed once the copy is built. */
 const normalWeight = "data-normal-weight";
 
+/** Marks a copied table that can become a Markdown table: its merged cells and
+ * role are gone from the rebuilt copy. */
+const gridTable = "data-grid-table";
+
 /** `nodes` in one mark, split around what can't take it: text a normal-weight
  * style takes back out of bold, and links inside code, whose source code would
  * show literally. */
@@ -1147,6 +1151,13 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
     const start = Number(node.getAttribute("start"));
     if (tag === "OL" && Number.isInteger(start) && start > 1)
       block.setAttribute("start", String(start));
+    if (
+      node instanceof HTMLTableElement &&
+      !/^(presentation|none)$/i.test(node.getAttribute("role") ?? "") &&
+      !node.querySelector("table, pre, ul, ol, blockquote") &&
+      gfmRows(node)
+    )
+      block.setAttribute(gridTable, "");
     return [block];
   }
   if (externalLayout.test(tag)) {
@@ -1666,11 +1677,57 @@ export function externalCopyDocument(
     span.replaceWith(...span.childNodes);
   topBlocks(copy, plain === undefined && mode === "chat");
   if (plain !== undefined) unwrapLoneLine(copy, plain);
-  if (!copy.querySelector(externalFormatting)) return;
+  if (!copy.querySelector(`${externalFormatting}, [${gridTable}]`)) return;
   if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
   if (plain !== undefined) matchEdgeSpaces(copy, plain);
   escapeLinkBangs(copy);
+  gridTables(copy, plain ?? copy.textContent ?? "", mode);
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
+}
+
+/** Tables beside other copied text, as the Markdown source a table copied on
+ * its own pastes as. In chat an empty paragraph keeps the text around it from
+ * reading as more of its rows. */
+function gridTables(copy: Element, plain: string, mode: ComposerMarkdownMode) {
+  const html = copy.ownerDocument;
+  for (const table of [...copy.children]) {
+    if (!(table instanceof HTMLTableElement) || !table.hasAttribute(gridTable))
+      continue;
+    const rows = gfmRows(table);
+    if (!rows) continue;
+    for (const br of table.querySelectorAll("br")) br.replaceWith(" ");
+    const fields = rows.map((row) =>
+      row.map((cell) => (cell ? serializeNode(cell, "text") : "")),
+    );
+    emboldenHeaders(rows);
+    const markdown = gfmTable(
+      rows.map((row, r) =>
+        row.map((cell, i) => pastedCell(cell, fields[r]?.[i])),
+      ),
+    );
+    if (!mentionsOnly(markdown, plain)) continue;
+    const paragraph = html.createElement("p");
+    const source = html.createElement("span");
+    source.setAttribute("data-source", markdown);
+    source.textContent = markdown;
+    paragraph.append(source);
+    table.replaceWith(paragraph);
+    if (mode !== "chat") continue;
+    // One each side: Docs copies more line breaks than it shows, and the
+    // composer already sets a list or quote apart.
+    const besides = ["previousElementSibling", "nextElementSibling"] as const;
+    for (const side of besides) {
+      let beside = paragraph[side];
+      while (beside?.tagName === "P" && !beside.textContent) {
+        beside.remove();
+        beside = paragraph[side];
+      }
+      if (beside?.tagName === "P")
+        beside[side === "nextElementSibling" ? "before" : "after"](
+          html.createElement("p"),
+        );
+    }
+  }
 }
 
 type TableGrid = (HTMLTableCellElement | undefined)[][];

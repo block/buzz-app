@@ -1908,10 +1908,13 @@ it("shows the To error only beside a recipient, and clears it once the text beco
   const t = setup();
   t.mount();
   await screen.findByRole("option", { name: "Person 1" });
-  // With no recipient Send is held anyway, so the closed list shows no error.
+  // With no recipient Send is held anyway, for the reason under the message.
   await t.user.type(recipient(), "Person 3");
   await t.user.keyboard("{Escape}");
   expect(screen.queryByText(/is not a valid recipient/)).toBeNull();
+  expect(
+    screen.getByText("Choose a person or channel in To to send."),
+  ).toBeVisible();
   await t.user.clear(recipient());
   await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
   await t.user.type(recipient(), "Person 3");
@@ -2984,6 +2987,33 @@ describe("writing before choosing who it goes to", () => {
     expect(t.messages.send).not.toHaveBeenCalled();
   });
 
+  it("calls nobody outside a conversation that isn't chosen yet", async () => {
+    const t = setup();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    writeView(scope, unaddressed, {
+      text: "@Person 1 hello",
+      recipients: [
+        { pubkey: first.pubkey, name: first.name, start: 0, end: 9 },
+      ],
+    });
+    t.mount();
+    await ready();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("@Person 1 hello"),
+    );
+    const outside = { name: "People outside this DM" };
+    expect(
+      screen.queryByRole("status", { name: /^People outside/ }),
+    ).not.toBeInTheDocument();
+    // Once someone else is chosen, it is a DM Person 1 isn't in.
+    await t.user.click(recipient());
+    await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+    expect(await screen.findByRole("status", outside)).toHaveTextContent(
+      "Person 1",
+    );
+  });
+
   it("takes the draft to whoever is chosen, then sends it", async () => {
     const t = setup();
     const [first] = people;
@@ -3653,6 +3683,46 @@ describe("channels in To", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
     );
+  });
+
+  // Emptying To for the lookup shows the draft to nobody yet, which was not
+  // written for whoever is then picked instead of the channel.
+  it.each([
+    ["is looked up", "later"],
+    ["is read-only", "preview"],
+  ])(
+    "leaves the draft to nobody where it is when a draft's channel %s and To is given someone else",
+    async (_case, target) => {
+      const t = withChannels();
+      const [first] = people;
+      if (!first) throw new Error("No people");
+      writeView(scope, "direct-message:new-draft", "Private note");
+      t.mount(undefined, undefined, Date.now(), undefined, target);
+      await screen.findByText(
+        target === "later" ? /^Finding the channel/ : /^You can’t post in/,
+      );
+      await t.user.type(recipient(), "Person 1");
+      await t.user.click(
+        await screen.findByRole("option", { name: "Person 1" }),
+      );
+      await screen.findByRole("button", { name: "Remove Person 1" });
+      expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+      expect(send()).toBeDisabled();
+      expect(
+        mentionDraft(readView(scope, "direct-message:new-draft", null)).text,
+      ).toBe("Private note");
+    },
+  );
+
+  it("takes what was written during a channel lookup to whoever is picked instead", async () => {
+    const t = withChannels();
+    t.mount(undefined, undefined, Date.now(), undefined, "later");
+    await screen.findByText(/^Finding the channel/);
+    await t.user.type(screen.getByRole("textbox"), "For whoever");
+    await t.user.type(recipient(), "Person 1");
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() => expect(send()).toBeEnabled());
+    expect(screen.getByRole("textbox")).toHaveTextContent("For whoever");
   });
 
   it("will not send to a channel you can no longer post in", async () => {

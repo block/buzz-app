@@ -431,7 +431,10 @@ export function NewMessage({
               membersKnown: !!channelMembers?.includes(session.viewer ?? ""),
             },
           }
-        : {}),
+        : // Nobody is outside a conversation that isn't chosen yet.
+          recipients.length
+          ? {}
+          : { channel: { membersKnown: false } }),
       ...(partner ? { partner } : {}),
     }),
     [channel, channelMembers, recipients, partner, profiles, session.viewer],
@@ -449,7 +452,7 @@ export function NewMessage({
   // A draft opened from a person starts in the message, so To keeps its list
   // closed rather than open it only to lose focus.
   const [addressing] = useState(
-    () => !!intent?.to.length && untaken(scope, intent),
+    () => (!!intent?.to.length || !!intent?.channel) && untaken(scope, intent),
   );
   const [composerFocus, setComposerFocus] = useState(0);
   const focusComposer = useCallback(() => {
@@ -766,6 +769,23 @@ export function NewMessage({
     setError("");
     setUploadFailed(false);
   }
+  // Looking up a draft's channel empties To, which shows the draft to nobody
+  // yet. Unless it is edited there, it is not what the next pick is for.
+  const setAside = useRef<{ at: number; draft: string } | undefined>(undefined);
+  const unaddressedDraft = () =>
+    JSON.stringify(readView<unknown>(scope, NEW_MESSAGE_DRAFT, null));
+  function keepAside(at: number) {
+    if (setAside.current?.at !== at)
+      setAside.current = { at, draft: unaddressedDraft() };
+  }
+  function choose(people: Recipient[], to?: RecipientChannel) {
+    takeChoice();
+    const aside =
+      draftKey === NEW_MESSAGE_DRAFT &&
+      setAside.current?.draft === unaddressedDraft();
+    setAside.current = undefined;
+    change(people, aside, to);
+  }
   // The channel a choice names, once the list has it.
   const intended = intent?.channel
     ? channels.find((item) => item.id === intent.channel)
@@ -799,6 +819,7 @@ export function NewMessage({
         (recipients.length > 0 || channel || draftFor.length || draftForChannel)
       )
         change([], true);
+      if (!holding) keepAside(intent.at);
       return;
     }
     writeView(scope, "direct-message:addressed-at", intent.at);
@@ -809,6 +830,7 @@ export function NewMessage({
       // its own key, in Drafts & sent.
       if (!intended || !postableChannel(intended)) {
         change([], true);
+        keepAside(intent.at);
         setError(
           `${intended ? `You can’t post in #${intended.name} right now.` : "That channel isn’t available to you."} Its draft is kept in Drafts & sent. Choose a person or channel in To to send.`,
         );
@@ -1142,17 +1164,11 @@ export function NewMessage({
         selected={recipients}
         labels={named}
         disabled={locked}
-        onChange={(people) => {
-          takeChoice();
-          change(people);
-        }}
+        onChange={(people) => choose(people)}
         channelOptions={options}
         channelsOnSearch
         selectedChannel={channel}
-        onChannelChange={(picked) => {
-          takeChoice();
-          change([], false, picked);
-        }}
+        onChannelChange={(picked) => choose([], picked)}
         initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
@@ -1199,7 +1215,7 @@ export function NewMessage({
             earlier messages.
           </p>
         )}
-        {!addressedTo && !typed && !error && (
+        {!addressedTo && !resolvingChannel && !error && (
           <p role="status">Choose a person or channel in To to send.</p>
         )}
         {resolvingChannel && !error && (

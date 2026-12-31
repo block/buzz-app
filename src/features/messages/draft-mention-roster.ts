@@ -13,7 +13,7 @@ export type MentionRoster = {
   partner?: string | undefined;
   /** Set when the draft goes to a channel, whose members the recipients are,
    * so wording names a channel rather than a DM. Until its members are known,
-   * nobody is called outside it. */
+   * or while the draft goes to nobody yet, nobody is called outside it. */
   channel?: { membersKnown: boolean } | undefined;
 };
 

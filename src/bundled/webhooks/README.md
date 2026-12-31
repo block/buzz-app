@@ -64,7 +64,7 @@ Eligible channels can subscribe to all events, so limit them at the service.
 
 Choose **List for reuse** when you create an integration, or turn it on later on the integration’s page. It’s off by default, which only keeps the integration out of other people’s default list. It’s for integrations other channels can filter for themselves, so webhooks that choose their own destination don’t offer it.
 
-The setting is the sender’s own `channel_add_policy` (kind 10100), which its community’s sign-in server signs. Only an explicit `anyone` counts as listed. A sender that never set one can still be added by anyone, but is listed only under **Show all integrations**. Turning the setting off saves `owner_only`, so other people can’t add the sender to more channels. Channels that already use it keep it.
+The setting is the sender’s own `channel_add_policy` (kind 10100), which its community’s sign-in server signs. Only an explicit `anyone` counts as listed. A sender that never set one can still be added by anyone, but is listed only under **Show all integrations**. Turning the setting off saves `owner_only`, so other people can’t add the sender to more channels, and the add form says so. Channels that already use it keep it.
 
 ## Testing and cleanup
 

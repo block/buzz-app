@@ -5,7 +5,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import type { AgentKeys } from "./agent-keys";
 import { ErrorText, message } from "./fields";
-import { type AddPolicy, readAddPolicy, useAddPolicy } from "./integrations";
+import { type AddPolicy, saveAddPolicy, useAddPolicy } from "./integrations";
 import styles from "./Webhooks.module.css";
 
 const DESCRIPTIONS = {
@@ -56,14 +56,11 @@ export function ReuseSwitch({
     try {
       const authorization = await authorize(agent, signal);
       signal.throwIfAborted();
-      await keys.attest(agent, authorization, relay, next);
-      // A sign-in server that doesn't know this setting ignores it.
-      if ((await readAddPolicy(session, agent, "strong")) !== next)
-        throw new Error("The community’s sign-in server didn’t save it.");
+      await saveAddPolicy(session, keys, agent, authorization, relay, next);
       if (!signal.aborted) setSaved(next);
     } catch (reason) {
       if (signal.aborted) return;
-      setError(`Couldn’t change this setting. ${message(reason)}`);
+      setError(`Couldn’t confirm this change. ${message(reason)}`);
       // The change may still have gone through.
       setSaved(undefined);
       setRevision((count) => count + 1);

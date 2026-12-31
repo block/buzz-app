@@ -369,7 +369,12 @@ function SubscriptionDialog({
   const members = session.memberAdministration;
   const alreadyMember =
     !!picked && !!members.snapshot(channelId).authority.roles[picked];
-  const blocked = !alreadyMember && policy === "nobody";
+  // An unknown owner could still be the viewer, so leave that to the relay.
+  const ownerOnly =
+    policy === "owner_only" &&
+    !!integration?.owner &&
+    integration.owner !== session.viewer;
+  const blocked = !alreadyMember && (policy === "nobody" || ownerOnly);
   const filter = draftFilter(draft).trim();
   const changed = filter !== original?.filter.trim();
   const current = subscriptions.find((entry) => entry.agent === picked);
@@ -542,11 +547,10 @@ function SubscriptionDialog({
             <p className={styles.hint}>
               {alreadyMember
                 ? "This sender is already a channel member."
-                : blocked
-                  ? "This sender has disabled new invitations."
-                  : policy === "owner_only" &&
-                      session.viewer !== integration?.owner
-                    ? "Invitations are restricted. Check with the owner or a Buzz admin first."
+                : ownerOnly
+                  ? "Only its owner can add this integration to more channels. Ask them to add it here or list it for reuse."
+                  : blocked
+                    ? "This sender has disabled new invitations."
                     : "Adding this integration makes the sender a channel member."}
             </p>
           </div>

@@ -883,6 +883,19 @@ it("explains disabled invitations before trying to add a sender", async () => {
   expect(memberAdministration.run).not.toHaveBeenCalled();
 });
 
+it("explains an owner-only sender instead of offering an add the relay refuses", async () => {
+  await setup({ policy: "owner_only" });
+  await openAdd();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /Show all integrations/ }),
+  );
+  await choose("Integration", "GitHub repo (Owned by Rowan)");
+  await screen.findByText(/Only its owner can add/);
+  expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
+  await choose("Integration", "PagerDuty prod (Owned by you)");
+  await screen.findByRole("button", { name: "Add to channel" });
+});
+
 it("lists your integrations and ones shared for reuse, and the rest only on request", async () => {
   const { send } = await setup({
     includeBuildkite: true,

@@ -135,7 +135,7 @@ async function setup({
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
-  savesPolicy?: boolean;
+  savesPolicy?: boolean | "fails";
 } = {}) {
   const requests: AuthenticatedRequest[] = [];
   const addPolicies = new Map<string, string>();
@@ -149,6 +149,8 @@ async function setup({
       const { agent_pubkey, channel_add_policy } = JSON.parse(
         request.body ?? "{}",
       );
+      if (savesPolicy === "fails" && channel_add_policy)
+        return { status: 500, headers: {}, body: "Relay didn't confirm it" };
       if (savesPolicy && request.path === ATTEST && channel_add_policy)
         addPolicies.set(agent_pubkey, channel_add_policy);
       return {
@@ -2236,18 +2238,24 @@ it("shares a new integration only when asked, and never one whose caller picks t
   toggleRouting();
   create();
   await waitFor(() => expect(delivery()).toContain("Integration created"));
-  expect(policiesSent(requests)).toEqual(["anyone"]);
+  expect(policiesSent(requests)).toEqual([undefined, "anyone"]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("creates the integration but says so when sharing it wasn't saved", async () => {
-  await setup({ savesPolicy: false });
-  await ready();
-  fireEvent.click(screen.getByRole("checkbox", { name: /List for reuse/ }));
-  create();
-  await waitFor(() => expect(delivery()).toContain("Integration created"));
-  expect(screen.getByRole("alert").textContent).toMatch(/Couldn’t confirm/);
-});
+it.each([
+  [false, /didn’t save it/],
+  ["fails", /HTTP 500: Relay didn't confirm it/],
+] as const)(
+  "creates the integration but says so when sharing it wasn't saved (%s)",
+  async (savesPolicy, reason) => {
+    await setup({ savesPolicy });
+    await ready();
+    fireEvent.click(screen.getByRole("checkbox", { name: /List for reuse/ }));
+    create();
+    await waitFor(() => expect(delivery()).toContain("Integration created"));
+    expect(screen.getByRole("alert").textContent).toMatch(reason);
+  },
+);
 
 it("lets the owner share an existing integration and stop sharing it", async () => {
   const { requests } = await setup({
@@ -2270,23 +2278,27 @@ it("lets the owner share an existing integration and stop sharing it", async () 
   expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
 });
 
-it("doesn't claim an integration is shared when the sign-in server ignores the setting", async () => {
-  await setup({
-    creating: false,
-    savesPolicy: false,
-    profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
-    registrations: [
-      { ...registration("pagerduty", AGENT), settings: subscribing },
-    ],
-  });
-  const control = await reuse();
-  await waitFor(() => expect(disabled(control)).toBe(false));
-  fireEvent.click(control);
-  expect((await screen.findByRole("alert")).textContent).toMatch(
-    /didn’t save it/,
-  );
-  expect(control.getAttribute("aria-checked")).toBe("false");
-});
+it.each([
+  [false, /didn’t save it/],
+  ["fails", /HTTP 500: Relay didn't confirm it/],
+] as const)(
+  "doesn't claim an integration is shared when the sign-in server ignores or fails to save it (%s)",
+  async (savesPolicy, reason) => {
+    await setup({
+      creating: false,
+      savesPolicy,
+      profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+      registrations: [
+        { ...registration("pagerduty", AGENT), settings: subscribing },
+      ],
+    });
+    const control = await reuse();
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    fireEvent.click(control);
+    expect((await screen.findByRole("alert")).textContent).toMatch(reason);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+  },
+);
 
 it("doesn't offer sharing for someone else's sender or a caller-routed one", async () => {
   await setup({

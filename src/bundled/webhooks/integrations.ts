@@ -5,12 +5,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { NipOaAuthorization } from "../../features/host/service";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { profileName } from "../../features/relay/profiles";
 import { useProfileGeneration } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import { avatarMedia } from "../../shared/avatar-source";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import type { AgentKeys } from "./agent-keys";
 import { message } from "./fields";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
 
@@ -324,6 +326,22 @@ export async function readAddPolicy(
   return policyOf(
     events.find((event) => event.pubkey === agent && event.kind === 10100),
   );
+}
+
+/** Saves an active sender's policy through its sign-in server. Rejects unless
+ * the server reports success and the relay shows the new policy. */
+export async function saveAddPolicy(
+  session: Pick<Session, "readRemote">,
+  keys: Pick<AgentKeys, "attest">,
+  agent: string,
+  authorization: NipOaAuthorization,
+  community: string,
+  policy: AddPolicy,
+) {
+  await keys.attest(agent, authorization, community, policy);
+  // A sign-in server that doesn't know this setting ignores it.
+  if ((await readAddPolicy(session, agent, "strong")) !== policy)
+    throw new Error("The community’s sign-in server didn’t save it.");
 }
 
 /** A hint for the selected source only. The relay decides on the actual add. */

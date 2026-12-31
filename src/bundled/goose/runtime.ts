@@ -1657,7 +1657,7 @@ export class GooseRuntime {
       agent.key,
       key,
       { route, turn, settings },
-      { prompt: async () => ({ text: "/compact" }), signal },
+      { prompt: async () => ({ text: "/compact" }), saved: true, signal },
       held,
     );
     // goose ends the turn either way, and says which in its text.
@@ -1825,13 +1825,25 @@ export class GooseRuntime {
         ...(load
           ? {
               load,
-              resumes: async (goose: GooseProcess) =>
-                !!printed &&
-                startedOn(this.storage, load, printed) &&
-                // A direct session is checked as a direct reopen checks it.
-                (!direct ||
-                  (await sessionOwner(goose, sessionTags(agent, key), load)) ===
-                    "owned"),
+              resumes: async (goose: GooseProcess) => {
+                if (!printed || !startedOn(this.storage, load, printed))
+                  return false;
+                // goose reuses a deleted session's ID. A direct session opens
+                // anew when its owner is unknown; one the gateway keeps is
+                // kept, and this message fails.
+                const owner = await sessionOwner(
+                  goose,
+                  sessionTags(agent, key),
+                  load,
+                );
+                if (owner === "failed" && !direct)
+                  throw new Error("goose could not list its sessions");
+                if (owner === "other" && turn.saved)
+                  throw new Error(
+                    "goose has no session to compact for this conversation",
+                  );
+                return owner === "owned";
+              },
             }
           : {}),
         prompt: async (fresh) => {
@@ -2490,6 +2502,8 @@ type ForwardTurn = Readonly<{
   ): Promise<Readonly<{ text: string; shown?: number }> | undefined>;
   /** A request that was cut off, which loads no direct session. */
   resumed?: boolean;
+  /** Runs only in its saved session, as `/compact`: never in a new one. */
+  saved?: true;
   title?: string;
   /** The delivery's or control's: it ends the turn's open, and a one-off
    * turn whole. */

@@ -6953,6 +6953,125 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it.each([
+    [
+      "opens a new session with the whole thread when goose gave its ID to another conversation",
+      "other",
+    ],
+    [
+      "fails, keeping its session, when goose can't list its sessions",
+      "failed",
+    ],
+  ])("for a conversation the gateway keeps, %s", async (_name, owner) => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    const reply = (id: string, text: string) =>
+      message(id, text, {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+        ],
+      });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const saved = localSessions(f.storage, self).get(key);
+      expect(saved?.binding).toBeDefined();
+      if (owner === "other")
+        f.fake.created.splice(
+          0,
+          Infinity,
+          ...f.fake.created.map((session) => ({
+            ...session,
+            tags: { ...session.tags, "buzz.conversation": "other" },
+          })),
+        );
+      else f.fake.lists.error = "goose is busy";
+      // Compacting never opens a blank session in its place.
+      await expect(f.runtime.session(agent, place, "compact")).rejects.toThrow(
+        owner === "other"
+          ? "goose has no session to compact for this conversation"
+          : "goose could not list its sessions",
+      );
+      expect(f.fake.geese.slice(1).flatMap((goose) => goose.opened)).toEqual(
+        [],
+      );
+      expect(localSessions(f.storage, self).get(key)).toEqual(saved);
+      const again = reply("2", "Again");
+      f.read.mockImplementation(async () => [root, again]);
+      const before = f.published.length;
+      await f.deliver(again, dispatched());
+      if (owner === "other") {
+        await vi.waitFor(() =>
+          expect(f.fake.geese.at(-1)?.turns).toHaveLength(1),
+        );
+        const goose = f.fake.geese.at(-1);
+        expect(goose?.loaded).toEqual([]);
+        expect(goose?.opened).toHaveLength(1);
+        expect(goose?.turns[0]?.text).toContain(root.content);
+        return;
+      }
+      await vi.waitFor(() => expect(f.published).toHaveLength(before + 1));
+      expect(f.published.at(-1)?.content).toContain(
+        "goose could not list its sessions",
+      );
+      expect(localSessions(f.storage, self).get(key)).toEqual(saved);
+      // Once goose lists again, the next message resumes it.
+      delete f.fake.lists.error;
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      await f.deliver(reply("3", "Third"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.fake.geese.at(-1)?.turns).toHaveLength(1),
+      );
+      expect(f.fake.geese.at(-1)?.loaded).toEqual([saved?.sessions?.[0]]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("resumes a conversation the gateway keeps in another folder", async () => {
+    const g = gateway();
+    const f = setup({ forwarding: g.forwarding, provider: "databricks" });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const [saved] = localSessions(f.storage, self).get(key)?.sessions ?? [];
+      await f.deliver(
+        message("2", "Again", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+          ],
+        }),
+        {
+          ...dispatched(),
+          config: {
+            ...DEFAULT_CONFIG,
+            scope: "thread",
+            provider: "databricks",
+            workspace: "~/elsewhere",
+          },
+        } as unknown as Partial<Delivery>,
+      );
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
+      expect(f.fake.geese.at(-1)?.loaded).toEqual([saved]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("refuses a saved binding it can't read, keeping it, until New session", async () => {
     const g = gateway();
     const f = setup({ forwarding: g.forwarding, provider: "databricks" });

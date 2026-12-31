@@ -207,6 +207,8 @@ export function fakeSpawn(
   };
   /** The sessions its processes opened, which `session/list` lists too. */
   const created: FakeSession[] = [];
+  /** Why every process's `session/list` fails, while set. */
+  const lists: { error?: string } = {};
   const spawn = async (
     id: string,
     process: HostProcessOptions = {},
@@ -602,6 +604,12 @@ export function fakeSpawn(
         case "_goose/unstable/providers/inventory/refresh":
           return reply(id, { refreshed: params.providerIds, skipped: [] });
         case "session/list": {
+          if (lists.error)
+            return send({
+              jsonrpc: "2.0",
+              ...(id !== undefined && { id }),
+              error: { code: -32603, message: lists.error },
+            });
           const tags = (params._meta as { tags?: Record<string, string> })
             ?.tags;
           // A session carries every tag asked for, as goose's index filters.
@@ -729,6 +737,7 @@ export function fakeSpawn(
     serve,
     processes,
     created,
+    lists,
     /** The MCP servers `serve` started, in order. */
     servers,
     /** The `goose` processes started, without `workspace` lookups. */

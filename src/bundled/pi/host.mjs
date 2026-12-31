@@ -665,6 +665,8 @@ const Recovery = defineDoc({
 });
 const mentionRequest = (request) =>
   request?.replace(/^(?<id>[0-9a-f]{64})\/resume\/\d+$/, "$<id>");
+const discardedIn = (opened, conversation) =>
+  opened.recovery.discarded?.[conversation] ?? [];
 /** The entry a noted turn that failed before Pi placed its prompt leaves in
  * its conversation: the notice and that failure. Pi shows a model nothing of
  * an entry of only a kind and data. */
@@ -2962,11 +2964,10 @@ export function serve({
         input.conversationId === conversation &&
         input.type === "input" &&
         mentionRequest(input.requestId) === resume?.request &&
-        !opened.recovery.discarded?.[conversation]?.includes(input.id),
+        !discardedIn(opened, conversation).includes(input.id),
     );
     const owners = new Map(tasks.map(({ record }) => [record.id, record]));
     const belongs = (record) => {
-      if (candidate?.status !== "placed") return false;
       for (let task = record; task; task = owners.get(task.owner))
         if (
           !task.abortRequested &&
@@ -2999,8 +3000,9 @@ export function serve({
         discarded[input.conversationId].push(input.id);
       }
     }
+    const keepsRun = kept?.status === "placed";
     for (const { record } of tasks)
-      if (!kept || !belongs(record))
+      if (!keepsRun || !belongs(record))
         await harness.abortTask(record.id, context);
     const recovery = { appRun, discarded };
     await harness.commit(async (tx) => {
@@ -3020,7 +3022,7 @@ export function serve({
   /** A placed input remains busy until its abort has finished. A new input
    * must not steer that run or it can be left queued when the run ends. */
   async function finishDiscarded(opened, conversation) {
-    for (const id of opened.recovery.discarded?.[conversation] ?? []) {
+    for (const id of discardedIn(opened, conversation)) {
       const submission = await opened.harness.submission(id, context);
       if ((await submission?.status(context))?.status === "placed")
         await submission.wait(context);
@@ -3402,7 +3404,8 @@ export function serve({
       refresh,
       gatewayTurn,
       resume,
-      ...turn
+      request,
+      ...parameters
     }) {
       const tools = {
         ...toolContext,
@@ -3410,7 +3413,6 @@ export function serve({
       };
       // Listed as it arrives, so an Interrupt or a Stop that comes while it
       // waits, or while it is prepared, withdraws a gateway one.
-      const request = turn.request;
       const waiting = { request };
       const unlist = listed(agent, key, waiting);
       let opened;
@@ -3422,7 +3424,7 @@ export function serve({
       }
       if (gatewayTurn) opened.recorded.keys.add(key);
       // Before this turn waits on a run it resumes.
-      opened.compaction.use(turn.compactAt);
+      opened.compaction.use(parameters.compactAt);
       const prior = opened.queues.get(key);
       const delivered = (async () => {
         await prior?.catch(() => undefined);
@@ -3475,25 +3477,10 @@ export function serve({
           return () => opened.contexts.set(conversation.id, tools);
         };
         const state = await watch(opened, conversation.id);
-        // Recorded once Pi has the turn: one that could not start leaves the
-        // messages it would have been shown for the next.
-        const placed = async (submitted) => {
-          await harness.commit(async (tx) => {
-            const places = await tx.doc(Places);
-            places[key] = {
-              conversation: conversation.id,
-              context: tools,
-              seen: Math.max(at, places[key]?.seen ?? 0),
-            };
-          }, context);
-          return turn.request === request
-            ? submitted
-            : { ...submitted, request: turn.request };
-        };
         const prompt = refresh
           ? (steers) => call("prompt", { agent, request, steers })
           : undefined;
-        let bound;
+        let boundRequest;
         try {
           // A `new` session a host stopped partway through is done first.
           if (opened.recorded.resets.has(key))
@@ -3503,13 +3490,28 @@ export function serve({
           // and its prompt is not built again, so notes it would take stay
           // for the next turn. Its run, continuing, reads the memory and
           // messages it was given.
-          const { id, held } = await submissionFor(
+          const { id: durableRequest, held } = await submissionFor(
             opened,
             conversation.id,
             request,
             resume,
           );
-          turn = { ...turn, request: id };
+          const turn = { ...parameters, request: durableRequest };
+          // Recorded once Pi has the turn: one that could not start leaves the
+          // messages it would have been shown for the next.
+          const placed = async (submitted) => {
+            await harness.commit(async (tx) => {
+              const places = await tx.doc(Places);
+              places[key] = {
+                conversation: conversation.id,
+                context: tools,
+                seen: Math.max(at, places[key]?.seen ?? 0),
+              };
+            }, context);
+            return durableRequest === request
+              ? submitted
+              : { ...submitted, request: durableRequest };
+          };
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
@@ -3532,9 +3534,9 @@ export function serve({
                 : undefined;
             if (reply || notice)
               await harness.commit(async (tx) => {
-                if (reply) (await tx.doc(Replies))[turn.request] = reply;
+                if (reply) (await tx.doc(Replies))[durableRequest] = reply;
                 if (notice)
-                  (await tx.doc(Notices))[turn.request] = {
+                  (await tx.doc(Notices))[durableRequest] = {
                     conversation: conversation.id,
                     notice,
                   };
@@ -3551,7 +3553,7 @@ export function serve({
             if (session !== undefined) Object.assign(submitted, { session });
             return placed(submitted);
           }
-          bound = await bind(opened, turn, {
+          const bound = await bind(opened, turn, {
             key,
             fresh,
             gatewayTurn,
@@ -3559,6 +3561,7 @@ export function serve({
             notice,
             conversation: conversation.id,
           });
+          if (bound) boundRequest = durableRequest;
           // A run steers only with a turn of its own mode: one through the
           // gateway, or not, starts once Pi holds no work in the other mode.
           const withdrawn =
@@ -3584,15 +3587,15 @@ export function serve({
           if (!submitted) {
             // Withdrawn before Pi had it: nothing will dispatch for it, and
             // nothing answers it.
-            await unbind(opened, conversation.id, turn.request, true);
+            await unbind(opened, conversation.id, durableRequest, true);
             return false;
           }
           if (session !== undefined) Object.assign(submitted, { session });
           return placed(submitted);
         } catch (error) {
           // Its record goes with a turn that failed before Pi had it.
-          if (bound)
-            await unbind(opened, conversation.id, turn.request).catch(
+          if (boundRequest !== undefined)
+            await unbind(opened, conversation.id, boundRequest).catch(
               () => undefined,
             );
           // A noted turn that failed before Pi placed its prompt shows its
@@ -3670,29 +3673,28 @@ export function serve({
       return {
         submissions: submissions.flatMap(
           ({ id, type, conversationId, requestId }) => {
-            const place = opened.contexts.get(conversationId);
             // A reset intent's write has a request id too.
-            return requestId &&
-              type === "input" &&
-              !opened.recovery.discarded?.[conversationId]?.includes(id)
-              ? [
-                  {
-                    submission: id,
-                    conversation: conversationId,
-                    ...(keys.has(conversationId)
-                      ? { key: keys.get(conversationId) }
-                      : {}),
-                    request: mentionRequest(requestId),
-                    ...(mentionRequest(requestId) !== requestId
-                      ? { durableRequest: requestId }
-                      : {}),
-                    ...(replies[requestId]
-                      ? { reply: replies[requestId] }
-                      : {}),
-                    ...(place ? { context: place } : {}),
-                  },
-                ]
-              : [];
+            if (
+              !requestId ||
+              type !== "input" ||
+              discardedIn(opened, conversationId).includes(id)
+            )
+              return [];
+            const place = opened.contexts.get(conversationId);
+            const request = mentionRequest(requestId);
+            return [
+              {
+                submission: id,
+                conversation: conversationId,
+                ...(keys.has(conversationId)
+                  ? { key: keys.get(conversationId) }
+                  : {}),
+                request,
+                ...(request !== requestId ? { durableRequest: requestId } : {}),
+                ...(replies[requestId] ? { reply: replies[requestId] } : {}),
+                ...(place ? { context: place } : {}),
+              },
+            ];
           },
         ),
       };

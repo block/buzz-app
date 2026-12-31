@@ -876,14 +876,14 @@ if that desktop app is up and running.
   reopened session.
 - When Buzz closes or reloads while local agents including Pi are working on
   mentions, the next start asks whether to resume them. **Settings → Agent
-  setup → Agent behavior → Resume
-  interrupted agents automatically** (off by default, this device) resumes them
-  without asking and shows which did. It still asks about a request older than
-  a day, one from someone who can no longer direct the agent, and one it
-  already resumed this way that was interrupted again; the agent's other
-  requests still resume. Turning it on does not answer a question Buzz is
-  already asking. Sending a new message to Pi leaves the interrupted
-  requests waiting for Resume or Dismiss.
+  setup → Agent behavior → Resume interrupted agents automatically** (off by
+  default, this device) resumes them without asking and shows which did.
+  Buzz still asks about requests older than a day, requests from someone who
+  can no longer direct the agent, and requests it already resumed this way
+  that were interrupted again. The agent's other requests still resume.
+  Questions Buzz is already asking still wait for the owner's answer.
+  Sending Pi a new message leaves interrupted requests waiting for Resume
+  or Dismiss.
 - When a Claude Code agent's request fails because Claude is signed out,
   Buzz keeps it and asks whether to resume it, the same way, once Claude
   works again: you sign in again in Buzz or the Claude CLI, save an API key,

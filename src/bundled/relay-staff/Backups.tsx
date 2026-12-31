@@ -1,4 +1,5 @@
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -100,14 +101,20 @@ export function Backups() {
   const [generation, setGeneration] = useState(0);
   const refresh = () => setGeneration((n) => n + 1);
   const write = useWrite<Verify>("backups", refresh);
+  // The Verify last pressed, so a lost reply takes focus only from it.
+  const pressed = useRef<HTMLButtonElement>(null);
   useSettle(write, generation);
   // Create still runs on a relay without backup routes, but makes no backup,
-  // so its commands wait until the first page shows the relay has them.
-  const [creatable, setCreatable] = useState(false);
+  // so its commands wait until the first page shows the relay has them. The
+  // answer is kept per relay, so a switch never carries it over.
+  const [creatableAt, setCreatableAt] = useState<string | null>(null);
+  const onCreatable = useCallback(
+    (creatable: boolean) => setCreatableAt(creatable ? context.origin : null),
+    [context.origin],
+  );
   return (
     <div className="flex flex-col gap-4">
-      <LastVerify write={write} />
-      {creatable && (
+      {creatableAt === context.origin && (
         <SettingsGroup>
           <PreferenceRow
             title="Create a backup"
@@ -116,19 +123,29 @@ export function Backups() {
           <Commands action="Create" commands={CREATE} />
         </SettingsGroup>
       )}
+      <LastVerify write={write} pressed={pressed} />
       <div className="flex items-center gap-2">
         <p className="flex-1 text-body-sm text-secondary">
           Newest first. Verify reads the backup without changing it.
         </p>
-        <Button size="sm" variant="ghost" onClick={refresh}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            // A started verify's result shows in its row after this read.
+            if (!write.frozen) write.discard();
+            refresh();
+          }}
+        >
           Refresh
         </Button>
       </div>
       <Page
         key={context.origin}
         write={write}
+        pressed={pressed}
         generation={generation}
-        onCreatable={setCreatable}
+        onCreatable={onCreatable}
       />
     </div>
   );
@@ -157,14 +174,20 @@ function useSettle(write: VerifyWrite, generation: number) {
 /** One page of backups, then a button that opens the next one. */
 function Page({
   write,
+  pressed,
   generation,
   cursor,
   onCreatable,
 }: {
   write: VerifyWrite;
+  pressed: RefObject<HTMLButtonElement | null>;
   generation: number;
   cursor?: string;
-  /** The first page reports whether it answered with the backup routes there. */
+  /**
+   * The first page reports whether its answer shows the backup routes: yes on
+   * a list or a refusal for a missing folder, no on `unsupported`. Any other
+   * state proves neither, so nothing is reported.
+   */
   onCreatable?: (creatable: boolean) => void;
 }) {
   const { context } = useSession();
@@ -173,13 +196,18 @@ function Page({
     [context, cursor],
   );
   useReloadOn(generation, reload);
-  const creatable =
-    list.state === "ok" ||
-    (list.state === "failed" && !unsupported(list.failure));
-  // Before paint, so the commands appear with the list, not a frame after.
-  useLayoutEffect(() => onCreatable?.(creatable), [onCreatable, creatable]);
-  const [older, setOlder] = useState(false);
   const refused = list.state === "failed" && notAvailable(list.failure);
+  const creatable =
+    list.state === "ok" || refused
+      ? true
+      : list.state === "failed" && unsupported(list.failure)
+        ? false
+        : null;
+  // Before paint, so the commands appear with the list, not a frame after.
+  useLayoutEffect(() => {
+    if (creatable !== null) onCreatable?.(creatable);
+  }, [onCreatable, creatable]);
+  const [older, setOlder] = useState(false);
   if (refused)
     return (
       <p className="text-body-sm text-secondary" role="status">
@@ -206,13 +234,19 @@ function Page({
                   backup={backup}
                   listed={list.settled}
                   write={write}
+                  pressed={pressed}
                 />
               ))}
             </ul>
           )}
           {next &&
             (older ? (
-              <Page write={write} generation={generation} cursor={next} />
+              <Page
+                write={write}
+                pressed={pressed}
+                generation={generation}
+                cursor={next}
+              />
             ) : (
               <Button size="sm" onClick={() => setOlder(true)}>
                 Show older
@@ -237,10 +271,18 @@ function notAvailable(failure: StaffFailure) {
 }
 
 /**
- * The last verify's answer. One the relay did not confirm stays held with
- * Send again and Discard.
+ * The last verify's answer, above the list so it stays when rows don't. One
+ * the relay did not confirm stays held with Send again and Discard; Send again
+ * takes focus, which scrolls it into view, if focus is still on (or, after a
+ * WebKit click, around) the Verify pressed.
  */
-function LastVerify({ write }: { write: VerifyWrite }) {
+function LastVerify({
+  write,
+  pressed,
+}: {
+  write: VerifyWrite;
+  pressed: RefObject<HTMLButtonElement | null>;
+}) {
   const { held, busy, frozen } = write;
   const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Verify }>(null);
   // Keep showing the last answer while Send again is in flight, so focus
@@ -253,10 +295,27 @@ function LastVerify({ write }: { write: VerifyWrite }) {
   const shown = busy ? (resending ? last.current : null) : held;
   const outcome = shown?.outcome;
   const sent = shown?.sent;
+  const banner = useRef<HTMLDivElement>(null);
+  const sendAgain = useRef<HTMLButtonElement>(null);
+  const recovers = !!sent && !!frozen && !busy;
+  useEffect(() => {
+    if (busy) return;
+    const button = pressed.current;
+    pressed.current = null;
+    if (!recovers || !button || !document.activeElement?.contains(button))
+      return;
+    sendAgain.current?.focus();
+    banner.current?.scrollIntoView?.({ block: "nearest" });
+  }, [busy, recovers, pressed]);
   if (!outcome || !sent) return null;
   const recovery = frozen && (
     <>
-      <Button size="sm" loading={busy} onClick={() => write.run()}>
+      <Button
+        ref={sendAgain}
+        size="sm"
+        loading={busy}
+        onClick={() => write.run()}
+      >
         Send again
       </Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={write.discard}>
@@ -267,7 +326,7 @@ function LastVerify({ write }: { write: VerifyWrite }) {
   if (outcome.ok) {
     const { replayed } = outcome.value as BackupVerifyDto;
     return (
-      <div className="flex flex-wrap items-center gap-2">
+      <div ref={banner} className="flex flex-wrap items-center gap-2">
         <p className="text-body-sm" role="status">
           Verify {sent.id}: started. Refresh to see the result
           {replayed ? ". This repeats an earlier answer." : "."}
@@ -277,7 +336,7 @@ function LastVerify({ write }: { write: VerifyWrite }) {
     );
   }
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div ref={banner} className="flex flex-wrap items-center gap-2">
       <p
         className="flex items-center gap-1.5 text-body-sm text-danger"
         role="alert"
@@ -293,11 +352,13 @@ function Backup({
   backup: listedBackup,
   listed,
   write,
+  pressed,
 }: {
   backup: BackupDto;
   /** Moves with each list answer, so a detail read from before it is stale. */
   listed: number;
   write: VerifyWrite;
+  pressed: RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(false);
   // Details' verify, newer than the list's until the list answers again.
@@ -330,18 +391,22 @@ function Backup({
                 size="sm"
                 variant="subtle"
                 aria-label={`Verify ${b.id}`}
+                // Focus stays here while a verify starts or is held, so the
+                // answer's alert is announced.
+                focusableWhenDisabled
                 disabled={
                   ((busy || frozen !== null) && !verifying) ||
                   b.verify.state === "running"
                 }
                 loading={verifying}
-                onClick={() =>
+                onClick={(event) => {
+                  pressed.current = event.currentTarget;
                   write.run({
                     route: "verifyBackup",
                     id: b.id,
                     requestId: crypto.randomUUID(),
-                  })
-                }
+                  });
+                }}
               >
                 Verify
               </Button>

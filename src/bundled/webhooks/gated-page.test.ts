@@ -34,7 +34,7 @@ function setup(advertised: Record<string, boolean>) {
   };
   registerWhereGatewayAdvertised(ctx, host, {
     id: "webhooks",
-    title: "Webhooks",
+    title: "Integrations",
     component: () => null,
   });
   const switchTo = (next: string | undefined) => {

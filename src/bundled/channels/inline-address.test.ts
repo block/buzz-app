@@ -3,6 +3,7 @@ import {
   type OpenTarget,
   parseOpenTarget,
 } from "../../features/navigation/targets";
+import type { RegisteredPanel } from "../../features/panels/service";
 import {
   type ConversationTarget,
   canonicalInline,
@@ -11,6 +12,7 @@ import {
   layerDismissal,
   layerVisit,
   linkedInline,
+  panelVisit,
   routedInline,
 } from "./inline-address";
 
@@ -107,6 +109,18 @@ describe("inline address", () => {
     expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
   });
 
+  it("keeps the inline thread in a transcript's visit until either closes", () => {
+    const visit = panelVisit(inline, {
+      channelId: "alpha",
+      target: "buzz:transcript",
+      panel: { key: "buzz.profiles/transcript" } as RegisteredPanel,
+    });
+    expect(visit).toEqual({ ...inline, detail: { target: "buzz:transcript" } });
+    expect(inlineDismissal(visit, root)?.fallback).toEqual(conversation);
+    const layer = { channelId: "alpha", rootId: root, target: "nostr:someone" };
+    expect(layerVisit(visit, layer)).toEqual(layerVisit(inline, layer));
+  });
+
   it("renames a reply's inline visits to its root, and only when they differ", () => {
     const named = { ...conversation, inline: reply };
     const dismissal = canonicalInline(named, reply, root);
@@ -144,6 +158,18 @@ describe("inline address", () => {
         root,
       ),
     ).toEqual(inline);
+    expect(
+      routedInline(
+        {
+          ...conversation,
+          messageId: root,
+          threadRootId: root,
+          messageLink: "thread",
+          revealReply: reply,
+        },
+        root,
+      ),
+    ).toEqual({ ...inline, inlineReveal: reply });
     // A link with no hint names its message until the reader reads it.
     expect(routedInline({ ...conversation, messageId: reply }, reply)).toEqual({
       ...conversation,

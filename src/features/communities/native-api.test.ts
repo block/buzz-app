@@ -1,7 +1,11 @@
 import { RefusalError } from "../relay/errors";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import type { EventTemplate } from "nostr-tools";
+import {
+  verifyEvent,
+  type EventTemplate,
+  type VerifiedEvent,
+} from "nostr-tools";
 import {
   communityRequest,
   inspectProfile,
@@ -9,7 +13,12 @@ import {
   requestLeave,
   type CommunityInfo,
 } from "./api";
-import { keypair, nativeSignatureChecks, signed } from "../relay/testing";
+import {
+  keypair,
+  nativeEventChecks,
+  nativeSignatureChecks,
+  signed,
+} from "../relay/testing";
 import { fetchCommunityPresentation } from "./community-icon";
 import { NOT_A_COMMUNITY_ERROR } from "../relay/native";
 
@@ -39,6 +48,7 @@ beforeEach(() => {
     if (command === "identity_restore") return key.pubkey;
     if (command === "relay_verify_signatures")
       return nativeSignatureChecks(args);
+    if (command === "relay_verify_events") return nativeEventChecks(args);
     if (command === "relay_sign")
       return signed(key, (args as { event: EventTemplate }).event);
     if (command !== "relay_http")
@@ -175,6 +185,34 @@ it.each([
     expect(requests).toMatchObject([{ path: "/events", body: { kind: 9031 } }]);
   },
 );
+
+it("signs a maintainer grant change natively and confirms its receipt", async () => {
+  const target = "2".repeat(64);
+  respond = (_path, body) => ({
+    body: { accepted: true, event_id: (body as { id: string }).id },
+  });
+  await expect(
+    communityRequest(community, "member", {
+      action: "grant",
+      pubkey: target,
+      grant: "maintainer",
+      enabled: false,
+    }),
+  ).resolves.toEqual(expect.objectContaining({ accepted: true }));
+  expect(requests).toEqual([{ path: "/events", body: expect.anything() }]);
+  const body = requests[0]?.body;
+  expect(verifyEvent(body as VerifiedEvent)).toBe(true);
+  expect(body).toMatchObject({
+    kind: 9034,
+    pubkey: key.pubkey,
+    content: "",
+    tags: [
+      ["p", target],
+      ["grant", "maintainer", "false"],
+      ["client_nonce", expect.any(String)],
+    ],
+  });
+});
 
 it("mints only bounded invites on the captured community", async () => {
   respond = () => ({

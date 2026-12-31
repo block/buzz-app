@@ -298,60 +298,41 @@ function AppShellContent({
     }
     setNavigationOpen(false);
   }, [navigationAttempt]);
-  // Toggling the sidebar changes only this shell's own state. Keep the
-  // navigation element stable across those renders so React skips the whole
-  // sidebar subtree instead of re-rendering every row on each click.
-  const navigation = useMemo(() => {
-    // Sidebars retain their documented app-link and creation slots.
+  // Toggling the sidebar or switching channels within the same page leaves the
+  // pinned-pages nav and creation slot unchanged, so memoize them apart from
+  // `sidebar` to skip re-rendering PageNavigation on every channel click.
+  const pageNavigation = useMemo(() => {
     const sidebarPages = pinnedPages(
       pages.filter(listsInSidebar),
       pluginPins,
       selected,
     );
-    const content = sidebar
-      ? sidebar(
-          (sidebarPages.length > 0 || !!allPlugins) && (
-            <nav aria-label="Pages" className="shell-pages">
-              <PageNavigation
-                pages={sidebarPages}
-                selected={selected}
-                onSelect={onSelect}
-                previews
-              />
-              {allPlugins}
-            </nav>
-          ),
-          creationInNavigation ? <div ref={setCreationContainer} /> : null,
-        )
-      : null;
-    return content;
-  }, [
-    pages,
-    selected,
-    sidebar,
-    onSelect,
-    creationInNavigation,
-    pluginPins,
-    allPlugins,
-  ]);
-  return (
-    <div
-      data-shell-tone={tone}
-      className="shell-background flex h-dvh min-h-0 flex-col overflow-hidden text-ink"
-    >
-      {backdrop}
-      {/* biome-ignore lint/a11y/useValidAnchor: A skip link navigates to a real fragment; enhance focus without replacing the app route hash. */}
-      <a
-        href="#main-content"
-        onClick={(event) => {
-          // Focus intent is not a navigation visit and must not replace the route hash.
-          event.preventDefault();
-          document.getElementById("main-content")?.focus();
-        }}
-        className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-lg focus:bg-surface focus:p-3"
-      >
-        Skip to content
-      </a>
+    return (
+      (sidebarPages.length > 0 || !!allPlugins) && (
+        <nav aria-label="Pages" className="shell-pages">
+          <PageNavigation
+            pages={sidebarPages}
+            selected={selected}
+            onSelect={onSelect}
+            previews
+          />
+          {allPlugins}
+        </nav>
+      )
+    );
+  }, [pages, pluginPins, selected, onSelect, allPlugins]);
+  const creationSlot = useMemo(
+    () => (creationInNavigation ? <div ref={setCreationContainer} /> : null),
+    [creationInNavigation],
+  );
+  const navigation = useMemo(
+    () => (sidebar ? sidebar(pageNavigation, creationSlot) : null),
+    [sidebar, pageNavigation, creationSlot],
+  );
+  // The header's chrome follows its own inputs, not each visit the shell
+  // renders for: a channel switch changes only the page and the sidebar.
+  const chrome = useMemo(
+    () => (
       <header
         ref={header}
         data-integrated-window-controls={
@@ -452,6 +433,62 @@ function AppShellContent({
           </div>
         </div>
       </header>
+    ),
+    [
+      hasNavigation,
+      collapsibleSidebar,
+      narrow,
+      toggleLabel,
+      visibleSidebar,
+      navigationService,
+      navigationToolbar,
+      toolbarRoom,
+      pages,
+      onSelect,
+      searchServices,
+      launchers,
+      communities,
+      communityUnreads,
+      invite,
+      joinVisit,
+      onJoin,
+      joinReports,
+      onInviteClose,
+      settingsCards,
+      federatedIdentity,
+      onCommunitySelect,
+      onOpenTarget,
+      switcherOpen,
+      accountActions,
+      selected,
+      settingsOpen,
+      appearance,
+      pluginRecommendations,
+    ],
+  );
+  const creation = useMemo(
+    () => creationAction?.(creationOpen, setCreationOpen, creationContainer),
+    [creationAction, creationOpen, creationContainer],
+  );
+  return (
+    <div
+      data-shell-tone={tone}
+      className="shell-background flex h-dvh min-h-0 flex-col overflow-hidden text-ink"
+    >
+      {backdrop}
+      {/* biome-ignore lint/a11y/useValidAnchor: A skip link navigates to a real fragment; enhance focus without replacing the app route hash. */}
+      <a
+        href="#main-content"
+        onClick={(event) => {
+          // Focus intent is not a navigation visit and must not replace the route hash.
+          event.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-lg focus:bg-surface focus:p-3"
+      >
+        Skip to content
+      </a>
+      {chrome}
 
       <div className="shell-workspace">
         <div
@@ -523,7 +560,7 @@ function AppShellContent({
           </div>
         </div>
       </div>
-      {creationAction?.(creationOpen, setCreationOpen, creationContainer)}
+      {creation}
       {searchServices && (
         <>
           <MarkAllReadShortcut

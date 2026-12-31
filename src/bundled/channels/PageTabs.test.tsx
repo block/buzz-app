@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, use } from "react";
+import { createRef, use, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type {
@@ -63,7 +63,7 @@ vi.mock("./ConversationTab", async () => {
   // What the tab's own composer reads, as the real tab claims it.
   const Composer = () => {
     const { composerDefault } = hold.useReplyHold();
-    return composerDefault ? (
+    return typeof composerDefault === "string" ? (
       <p>Composer addressed to {composerDefault}</p>
     ) : null;
   };
@@ -246,7 +246,7 @@ function fixture(visits?: boolean) {
     origin: "origin",
   };
   const host = {
-    relay: { snapshot: () => connection },
+    relay: { snapshot: () => connection, subscribe: () => () => {} },
     panels: {
       snapshot: () => available,
       subscribe: () => () => {},
@@ -797,8 +797,9 @@ it.each([
 );
 
 it.each([false, true])(
-  "a workspace shows its header actions before the actions menu (menu=%s)",
-  (menu) => {
+  "a workspace shows its header actions before the actions menu, including when no custom actions are supplied (menu=%s)",
+  async (menu) => {
+    localStorage.clear();
     const f = fixture();
     cleanup();
     render(
@@ -823,7 +824,45 @@ it.each([false, true])(
         .filter(
           (name) => name === "Dashboard" || name === "Conversation actions",
         ),
-    ).toEqual(menu ? ["Dashboard", "Conversation actions"] : ["Dashboard"]);
+    ).toEqual(["Dashboard", "Conversation actions"]);
+
+    const user = userEvent.setup();
+    await user.click(
+      within(header).getByRole("button", { name: "Conversation actions" }),
+    );
+    if (menu) {
+      expect(
+        await screen.findByRole("menuitem", { name: "Archive" }),
+      ).toBeVisible();
+    } else {
+      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+    }
+    expect(await screen.findByText("Minimized messages")).toBeVisible();
+    const compact = screen.getByRole("menuitemradio", { name: "Compact rows" });
+    const gutter = screen.getByRole("menuitemradio", { name: "Gutter marks" });
+    expect(gutter).toHaveAttribute("aria-checked", "true");
+    await user.click(compact);
+    // Stored under PageTabs's scope + primaryChannel.id.
+    expect(compact).toHaveAttribute("aria-checked", "true");
+    // Re-render a fresh workspace with the same scope to confirm persistence.
+    cleanup();
+    render(
+      <ConversationWorkspace
+        id="task"
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "alpha" }}
+        label="Task"
+        host={f.host}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Conversation actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Compact rows" }),
+    ).toHaveAttribute("aria-checked", "true");
+    localStorage.clear();
   },
 );
 
@@ -959,7 +998,12 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
       session={f.session}
       scope="origin:viewer"
       target={{ channelId: "alpha" }}
-      label="Discussion"
+      label="Discussion, live"
+      labelContent={
+        <span>
+          Discussion <strong>Live</strong>
+        </span>
+      }
       host={{ ...f.host, panels }}
     />
   );
@@ -974,18 +1018,49 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
             id: "item",
             title: "Item",
             matches: (target) => target === panelTarget,
-            component: () => <p>Item details</p>,
+            component: function Item() {
+              const [title, setTitle] = useState("Item one");
+              ctx.panels.useTabTitle?.(title);
+              return (
+                <>
+                  <p>Item details</p>
+                  <button
+                    type="button"
+                    onClick={() => setTitle("Revised item")}
+                  >
+                    Rename
+                  </button>
+                  <button type="button" onClick={() => setTitle("")}>
+                    Revoke access
+                  </button>
+                </>
+              );
+            },
           });
+          function Log() {
+            ctx.panels.useTabTitle?.("Build log");
+            return <p>Second details</p>;
+          }
           ctx.panels.register({
             id: "second",
             title: "Second",
             matches: (target) => target === "example-plugin://second",
-            component: () => <p>Second details</p>,
+            component: function Second() {
+              return (
+                <ctx.panels.ui.Workspace
+                  value="log"
+                  select={() => {}}
+                  items={[{ id: "log", label: "Log", content: <Log /> }]}
+                />
+              );
+            },
           });
         });
     const fiber = register();
     await act(() => fiber.await());
     const page = render(view(true, "detail"));
+    const discussion = screen.getByRole("tab", { name: "Discussion, live" });
+    expect(within(discussion).getByText("Live")).toBeVisible();
     const open = () => workspace.current?.openPanel?.(panelTarget);
     setThreadPlacementPreference("main");
     expect(open()).toBe(false);
@@ -996,6 +1071,22 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
     expect(
       within(await screen.findByRole("dialog")).getByText("Item details"),
     ).toBeVisible();
+    const dialog = screen.getByRole("dialog", { name: "Item one" });
+    fireEvent.click(within(dialog).getByText("Rename"));
+    expect(dialog).toHaveAccessibleName("Revised item");
+    expect(discussion).toHaveAccessibleName("Discussion, live");
+    act(() => {
+      workspace.current?.openPanel?.("example-plugin://second");
+    });
+    const second = screen.getByRole("dialog", { name: "Second" });
+    expect(
+      within(second).getByRole("tab", { name: "Build log" }),
+    ).toBeVisible();
+    act(() => {
+      open();
+    });
+    fireEvent.click(screen.getByText("Revoke access"));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Item");
     const fallback = root
       .extend({ pluginOwner: { id: "fallback", revision: "one" } })
       .plugin((ctx) => {
@@ -1134,6 +1225,39 @@ it("an embedded reader keeps its own recipient without a workspace tab strip", (
   );
   expect(screen.getByText("Composer addressed to editor")).toBeVisible();
   expect(screen.queryByRole("tablist")).toBeNull();
+});
+
+it("an ordinary embedded thread shows its loading status while connecting", () => {
+  const f = fixture();
+  cleanup();
+  const connection = {
+    ...f.host.relay.snapshot(),
+    status: "connecting" as const,
+  };
+  const host = {
+    ...f.host,
+    relay: { ...f.host.relay, snapshot: () => connection },
+  };
+  vi.useFakeTimers();
+  try {
+    render(
+      <ConversationWorkspace
+        id="embedded"
+        embedded
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "pending", threadId: "root" }}
+        label="Review"
+        host={host}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByRole("status")).toHaveTextContent(/loading thread/i);
+    f.confirmPending();
+    expect(screen.getByText(/thread in pending/)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("an embedded channel preserves a child target on view and clears it on explicit Reply", () => {

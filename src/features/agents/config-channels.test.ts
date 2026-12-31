@@ -155,6 +155,66 @@ describe("config channels", () => {
     expect(teams).toEqual([expect.objectContaining({ id: created.id, label })]);
   });
 
+  it("lists the oldest verified agent config channel per pubkey, archived included", async () => {
+    const second = "d".repeat(64);
+    const archivedOldest = channel({
+      id: "archived-oldest",
+      archived: true,
+      labels: ["agent-config", agent],
+      members: [owner, agent],
+    });
+    const activeSecond = channel({
+      id: "active-second",
+      labels: ["agent-config", second],
+      members: [owner, second],
+    });
+    const { session, findLabeled } = fakeSession([
+      [
+        channel({ id: "wrong-type", channelType: "stream" }),
+        channel({ id: "wrong-creator", creator: second }),
+        channel({ id: "open", visibility: "public" }),
+        channel({ id: "wrong-family", labels: ["agent-attention", agent] }),
+        archivedOldest,
+        channel({ id: "newer-for-first", labels: ["agent-config", agent] }),
+        activeSecond,
+      ],
+    ]);
+    const found = await createConfigChannels(session, owner, noRelay).agents();
+    expect(found).toEqual(
+      new Map([
+        [
+          agent,
+          { id: archivedOldest.id, archived: true, members: [owner, agent] },
+        ],
+        [
+          second,
+          { id: activeSecond.id, archived: false, members: [owner, second] },
+        ],
+      ]),
+    );
+    expect(findLabeled).toHaveBeenCalledWith(
+      { creator: owner, label: "agent-config" },
+      { consistency: "strong", complete: true },
+    );
+  });
+
+  it("marks cached summaries without hiding members from other callers", async () => {
+    const cached = channel({
+      id: "cached-room",
+      cached: true,
+      labels: ["agent-config", agent],
+      members: [owner, agent],
+    });
+    const { session } = fakeSession([[cached]]);
+    const found = await createConfigChannels(session, owner, noRelay).agents();
+    expect(found?.get(agent)).toEqual({
+      id: "cached-room",
+      archived: false,
+      members: [owner, agent],
+      cached: true,
+    });
+  });
+
   it("reuses an existing channel without creating", async () => {
     const { session, create } = fakeSession([[channel({})]]);
     await createConfigChannels(session, owner, noRelay).ensure(

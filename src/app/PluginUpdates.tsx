@@ -1,3 +1,4 @@
+import { installedPluginsTarget } from "../features/marketplace/installed-plugins";
 import {
   createContext,
   useCallback,
@@ -35,11 +36,12 @@ import {
 import type { AppServices } from "./services";
 import { Button } from "../shared/design-system/ui/Button";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
-import { Select } from "../shared/design-system/ui/Select";
-import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
+  MenuGroupLabel,
   MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuPopup,
   MenuRoot,
   MenuTrigger,
@@ -51,6 +53,7 @@ import {
   MenuTrailing,
 } from "../shared/design-system/ui/Menu";
 import {
+  DotsThreeIcon,
   DownloadIcon,
   SquaresFourIcon,
   XIcon,
@@ -386,18 +389,28 @@ export function PluginUpdates({
     review.token === reviewToken
       ? {
           origin: review.callerId,
-          validate: () =>
-            reviewLeaseRevision.current === installRequests.reviewRevision()
+          validate: () => {
+            // The render that handled the press predates anything it adopted.
+            const live = store?.getActiveReview();
+            const token =
+              live?.queueId === review.queueId && live.token === reviewToken
+                ? live.update.token
+                : undefined;
+            return reviewLeaseRevision.current ===
+              installRequests.reviewRevision()
               ? store?.capability.getSnapshot().status === "checking"
                 ? {
                     message:
                       "Checking for updates. Try again when the check finishes.",
                     transient: true as const,
                   }
-                : store?.isCurrentToken(reviewToken)
+                : token && store?.isCurrentToken(token)
                   ? undefined
                   : "The update candidate changed after it was checked. Check for updates again before reviewing it."
-              : "Another plugin review opened. Close it before confirming this update.",
+              : "Another plugin review opened. Close it before confirming this update.";
+          },
+          adopt: (release: { revision: string; publisher?: string | null }) =>
+            store?.adoptRelease(review.queueId, reviewToken, release) ?? false,
           confirmed: () => store?.beginOperation(review.queueId, reviewToken),
           settled: (
             outcome: "installed" | "updated" | "cancelled" | "unavailable",
@@ -608,12 +621,7 @@ export function PluginUpdates({
         preparing: pendingUpdate?.id,
         open,
         dismiss,
-        manage: () =>
-          void navigation.open({
-            version: 1,
-            kind: "settings",
-            section: "plugins",
-          }),
+        manage: () => void navigation.open(installedPluginsTarget),
         checking,
         checkAgain,
         busy: state.busy || !!action || !!pendingUpdate,
@@ -642,12 +650,7 @@ export function PluginUpdates({
           closeLabel="Dismiss automatic plugin changes"
           navigation={{
             label: "Manage plugins",
-            open: () =>
-              void navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "plugins",
-              }),
+            open: () => void navigation.open(installedPluginsTarget),
           }}
         />
       )}
@@ -669,10 +672,10 @@ export function PluginUpdates({
           updateId={action.id}
           updateAction={{
             source: action.source,
-            ...(action.candidate
+            ...(review?.update.candidate
               ? {
-                  candidateRevision: action.candidate.revision,
-                  candidatePublisher: action.candidate.publisher ?? null,
+                  candidateRevision: review.update.candidate.revision,
+                  candidatePublisher: review.update.candidate.publisher ?? null,
                 }
               : {}),
           }}
@@ -1080,21 +1083,34 @@ const noticeChoices: readonly {
 ];
 
 /** How often automatic plugin update notices may appear on this device. */
-export function PluginUpdateNoticeSetting() {
+export function PluginUpdateNoticeMenu() {
   const interval = useUpdateNoticeInterval();
+  const label = "Top bar update notices";
   return (
-    <SettingsGroup>
-      <Select
-        variant="preference"
-        label="Update notices"
-        description="A new plugin update shows in the top bar at most this often. The Plugins menu lists every available update."
-        value={interval}
-        groups={[{ label: "", options: noticeChoices }]}
-        onValueChange={(value) => {
-          const choice = noticeChoices.find((item) => item.value === value);
-          if (choice) setUpdateNoticeInterval(choice.value);
-        }}
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            aria-label={label}
+            title={label}
+            hint="familiar"
+            icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+          />
+        }
       />
-    </SettingsGroup>
+      <MenuPopup align="end" aria-label={label}>
+        <MenuRadioGroup
+          value={interval}
+          onValueChange={setUpdateNoticeInterval}
+        >
+          <MenuGroupLabel>{label}</MenuGroupLabel>
+          {noticeChoices.map(({ value, label }) => (
+            <MenuRadioItem key={value} value={value} closeOnClick>
+              {label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </MenuRoot>
   );
 }

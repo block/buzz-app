@@ -2,7 +2,7 @@ import { assert, expect, it, vi } from "vitest";
 import { eventDto } from "./events";
 import { keypair, signed } from "./testing";
 import { createVerifiedProfileDirectory } from "./verified-profile-directory";
-import { PROFILE_CACHE_BASE } from "./budget";
+import { PROFILE_CACHE_BASE, PROFILE_CACHE_MAX } from "./budget";
 import {
   VERIFIED_PROFILE_BATCH,
   VERIFIED_PROFILE_MAX_SYNCS,
@@ -182,26 +182,42 @@ function harness(
   kept?: (subject: string) => boolean,
 ) {
   const subscriptions: {
+    /** Known subjects first, then fresh ones. */
     subjects: readonly string[];
+    /** The known subjects' cursor. */
     since: number | undefined;
+    /** Subjects asked for in full. */
+    fresh: readonly string[];
     sink: VerifiedProfileSink;
     stopped: boolean;
   }[] = [];
   const changed = vi.fn();
+  // What a stopped live sync reports as its resume point.
+  const wire: { live?: Readonly<{ since: number }> } = {};
   const directory = createVerifiedProfileDirectory(
     initial,
-    (filter, sink) => {
-      expect(filter.limit).toBe(filter["#d"].length);
-      expect(filter).not.toHaveProperty("#p"); // malformed p must still invalidate the address
+    (filters, sink) => {
+      expect(filters.length).toBeGreaterThan(0);
+      expect(filters.length).toBeLessThanOrEqual(2);
+      for (const filter of filters) {
+        expect(filter.limit).toBe(filter["#d"].length);
+        expect(filter).not.toHaveProperty("#p"); // malformed p must still invalidate the address
+      }
+      const known = filters.find((filter) => filter.since !== undefined);
+      const fresh = filters.find((filter) => filter.since === undefined);
+      // Known subjects come first, as one cursor.
+      if (known && fresh) expect(filters[0]).toBe(known);
       const item = {
-        subjects: filter["#d"],
-        since: filter.since,
+        subjects: filters.flatMap((filter) => filter["#d"]),
+        since: known?.since,
+        fresh: fresh?.["#d"] ?? [],
         sink,
         stopped: false,
       };
       subscriptions.push(item);
       return () => {
         item.stopped = true;
+        return wire.live;
       };
     },
     changed,
@@ -209,7 +225,7 @@ function harness(
     observed,
     kept,
   );
-  return { directory, subscriptions, changed };
+  return { directory, subscriptions, changed, wire };
 }
 
 it("batches and deduplicates subjects, retains retractions, and fences retired callbacks", async () => {
@@ -540,6 +556,49 @@ it("qualifies verified namesakes and shared usernames, but not a unique verified
     await tick(); // Verified changes publish on the next macrotask.
     expect(name(alice)).toBe("Sam");
     expect(name(carol)).toBe("Carol");
+    // Re-forming and resolving a collision by rename (without retraction).
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 30,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Sam"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "30"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe(`Sam (${alice.pubkey.slice(0, 10)})`);
+    expect(name(bob)).toBe(`Sam (${bob.pubkey.slice(0, 10)})`);
+    sink.event(
+      eventDto(
+        signed(relay, {
+          kind: 30382,
+          content: "",
+          created_at: 40,
+          tags: [
+            ["d", bob.pubkey],
+            ["p", bob.pubkey],
+            ["active", "true"],
+            ["display_name", "Bob"],
+            ["username", "sam2"],
+            ["issuer_label", "Example"],
+            ["verified_at", "40"],
+          ],
+        }),
+      ),
+    );
+    await tick();
+    expect(name(alice)).toBe("Sam");
+    expect(name(bob)).toBe("Bob");
   } finally {
     directory.dispose();
   }
@@ -665,6 +724,10 @@ it("keeps a self-declared name suffixed beside an archived verified namesake", a
     expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe(
       `Sam (${bob.pubkey.slice(0, 10)})`,
     );
+    // Retracting the verified namesake removes the imitator's suffix.
+    sink.event(retract(20, alice.pubkey));
+    await tick();
+    expect(directory.queries.snapshot().get(bob.pubkey)?.name).toBe("Sam");
   } finally {
     directory.dispose();
   }
@@ -849,6 +912,78 @@ it("preserves the last successful discovery on failed or malformed refresh, with
     expect(h.directory.snapshot().get(alice.pubkey)?.status).toBe("cached");
   } finally {
     h.directory.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("updates published verified marks across discovery failure, recovery, and issuer metadata changes", async () => {
+  vi.useFakeTimers();
+  const { createProfileDirectory } = await import("./profile-directory");
+  const singleIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: false,
+  };
+  const multiIssuer: VerifiedProfileAuthority = {
+    ...authority,
+    multipleIssuers: true,
+  };
+  const refresh = vi
+    .fn<(_signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(singleIssuer)
+    .mockResolvedValueOnce(multiIssuer);
+  let sink: VerifiedProfileSink | undefined;
+  const directory = createProfileDirectory(
+    { read: async () => [] },
+    undefined,
+    undefined,
+    {
+      authority: singleIssuer,
+      refresh,
+      subscribe(_filter, next) {
+        sink = next;
+        return () => {};
+      },
+    },
+  );
+  try {
+    await directory.ensure([alice.pubkey]);
+    assert(sink);
+    sink.event(projection());
+    sink.eose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Discovery failure downgrades the published mark to cached.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "cached", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().size).toBe(0);
+
+    // Recovery restores checked status on the published snapshot.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: false });
+    expect(directory.queries.verifiedChecked?.().has(alice.pubkey)).toBe(true);
+
+    // Issuer metadata change republishes the updated mark.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(
+      directory.queries.snapshot().get(alice.pubkey)?.verified,
+    ).toMatchObject({ status: "checked", multipleIssuers: true });
+  } finally {
+    directory.dispose();
     vi.useRealTimers();
   }
 });
@@ -1300,11 +1435,16 @@ async function keepsVerifiedNames(
     undefined,
     {
       authority,
-      subscribe(filter, sink) {
-        const entry = { subjects: filter["#d"], sink, stopped: false };
+      subscribe(filters, sink) {
+        const entry = {
+          subjects: filters.flatMap((filter) => filter["#d"]),
+          sink,
+          stopped: false,
+        };
         subscriptions.push(entry);
         return () => {
           entry.stopped = true;
+          return undefined;
         };
       },
     },
@@ -1405,13 +1545,30 @@ it("keeps kind-0 enrichment retryable after a verified-only profile loads", asyn
     await tick();
     expect(directory.queries.snapshot().get(alice.pubkey)?.name).toBe("Alice");
     fail = false;
-    await directory.ensure([alice.pubkey]);
+    read.mockResolvedValueOnce([]);
+    await directory.ensure([alice.pubkey], "background");
     expect(read).toHaveBeenCalledTimes(2);
+    // A verified name survives an empty kind-0 lookup until a later refresh.
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(2);
+    // Nor does a live message from them wait out the delay to read nothing.
+    vi.useFakeTimers();
+    const live = directory.queries.ensure([alice.pubkey], "background", {
+      live: true,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    await live;
+    expect(read).toHaveBeenCalledTimes(2);
+    await directory.reconnect();
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(3);
     expect(directory.queries.snapshot().get(alice.pubkey)).toMatchObject({
       name: "Alice",
       about: "About Alice",
     });
   } finally {
+    vi.useRealTimers();
     directory.dispose();
   }
 });
@@ -1825,7 +1982,147 @@ it("keeps a resume's start point until a resumed batch reaches EOSE", async () =
   }
 });
 
-it("replays in full a batch that had not reached EOSE or was rebuilt", async () => {
+it("asks a rebuilt batch only for changes to the subjects its live predecessor answered", async () => {
+  const h = harness();
+  const active = () => h.subscriptions.filter((item) => !item.stopped);
+  const carol = keypair().pubkey;
+  try {
+    h.directory.ensure([alice.pubkey, bob.pubkey]);
+    await Promise.resolve();
+    const first = active()[0];
+    assert(first);
+    // Two events for Alice fill the limit, so Bob's absence proves nothing.
+    first.sink.event(projection(10));
+    first.sink.event(projection(11));
+    first.sink.eose();
+    expect(h.directory.snapshot().get(alice.pubkey)?.status).toBe("checked");
+    h.wire.live = { since: 700 };
+    h.directory.ensure([carol]);
+    await Promise.resolve();
+    const rebuilt = active()[0];
+    assert(rebuilt && rebuilt !== first);
+    // Alice was answered: only a change since the cursor. Bob was not, and
+    // Carol is new: both get a full answer.
+    expect(rebuilt.subjects).toEqual([alice.pubkey, bob.pubkey, carol]);
+    expect(rebuilt.since).toBe(700);
+    expect(rebuilt.fresh).toEqual([bob.pubkey, carol]);
+    h.changed.mockClear();
+    rebuilt.sink.eose();
+    // An omitted known subject keeps its head and status.
+    expect(h.directory.snapshot().get(alice.pubkey)?.status).toBe("checked");
+    expect(h.directory.checked()).toEqual(
+      new Set([alice.pubkey, bob.pubkey, carol]),
+    );
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("counts only fresh subjects against a rebuilt batch's full answer", async () => {
+  const h = harness();
+  const active = () => h.subscriptions.filter((item) => !item.stopped);
+  const carol = keypair().pubkey;
+  try {
+    h.directory.ensure([alice.pubkey]);
+    await Promise.resolve();
+    const first = active()[0];
+    assert(first);
+    first.sink.event(projection(10));
+    first.sink.eose();
+    h.wire.live = { since: 700 };
+    h.directory.ensure([bob.pubkey, carol]);
+    await Promise.resolve();
+    const rebuilt = active()[0];
+    assert(rebuilt && rebuilt !== first);
+    expect(rebuilt.fresh).toEqual([bob.pubkey, carol]);
+    // Alice changed after the cursor and Bob has a first profile. Carol's
+    // absence is a real answer only if Alice's event took none of the two
+    // fresh slots.
+    rebuilt.sink.event(projection(701, alice.pubkey, [], "Alice Two"));
+    rebuilt.sink.event(projection(10, bob.pubkey, [], "Bob", "bob"));
+    rebuilt.sink.eose();
+    expect(h.directory.snapshot().get(alice.pubkey)?.displayName).toBe(
+      "Alice Two",
+    );
+    expect(h.directory.snapshot().get(bob.pubkey)?.status).toBe("checked");
+    expect(h.directory.checked()).toEqual(
+      new Set([alice.pubkey, bob.pubkey, carol]),
+    );
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("re-requests in full only the new subjects as people arrive, at any size", async () => {
+  const key = (n: number) => n.toString(16).padStart(64, "0");
+  // Single arrivals, and the group arrivals reviewers found costly at the
+  // session's 80-sync capacity.
+  for (const [limit, size, arrivals] of [
+    [1024, 1, 300],
+    [4096, 100, 60],
+    [PROFILE_CACHE_MAX, 120, 100],
+    [PROFILE_CACHE_MAX, 127, 100],
+  ] as const) {
+    const h = harness();
+    const active = () => h.subscriptions.filter((item) => !item.stopped);
+    h.wire.live = { since: 700 };
+    try {
+      h.directory.resize(limit);
+      let next = 1;
+      for (let arrival = 0; arrival < arrivals; arrival++) {
+        const before = h.subscriptions.length;
+        h.directory.ensure(Array.from({ length: size }, () => key(next++)));
+        await Promise.resolve();
+        const issued = h.subscriptions.slice(before);
+        for (const item of issued) item.sink.eose();
+        expect(issued.reduce((sum, item) => sum + item.fresh.length, 0)).toBe(
+          size,
+        );
+        expect(issued.length).toBeLessThanOrEqual(2);
+        expect(active().length).toBeLessThanOrEqual(VERIFIED_PROFILE_MAX_SYNCS);
+      }
+    } finally {
+      h.directory.dispose();
+    }
+  }
+});
+
+it("adds a burst at the session's capacity without replacing the answered batches", async () => {
+  const key = (n: number) => n.toString(16).padStart(64, "0");
+  const h = harness();
+  const active = () => h.subscriptions.filter((item) => !item.stopped);
+  h.wire.live = { since: 700 };
+  try {
+    h.directory.resize(PROFILE_CACHE_MAX);
+    for (let group = 0; group < 80; group++) {
+      h.directory.ensure(
+        Array.from({ length: 127 }, (_, n) => key(group * 1000 + n + 1)),
+      );
+      await Promise.resolve();
+      for (const item of active()) item.sink.eose();
+    }
+    const live = new Set(active());
+    const before = h.subscriptions.length;
+    const burst = Array.from({ length: 80 }, (_, n) => key(1_000_000 + n));
+    h.directory.ensure(burst);
+    await Promise.resolve();
+    const issued = h.subscriptions.slice(before);
+    // Only the batches the burst lands in are replaced, and only the burst
+    // gets a full answer.
+    expect(issued.length).toBeLessThanOrEqual(2);
+    expect(issued.flatMap((item) => item.fresh).sort()).toEqual(
+      [...burst].sort(),
+    );
+    expect([...live].filter((item) => item.stopped).length).toBe(issued.length);
+    expect(active().length).toBeLessThanOrEqual(VERIFIED_PROFILE_MAX_SYNCS);
+    const covered = new Set(active().flatMap((item) => item.subjects));
+    expect(burst.filter((subject) => !covered.has(subject))).toEqual([]);
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("replays in full a batch that had not reached EOSE, and keeps a resume's cursor when rebuilt", async () => {
   const h = harness();
   const active = () => h.subscriptions.filter((item) => !item.stopped);
   try {
@@ -1844,13 +2141,15 @@ it("replays in full a batch that had not reached EOSE or was rebuilt", async () 
     full.sink.closed("disconnected: live connection lost", { since: 600 });
     await Promise.resolve();
     expect(active()[0]?.since).toBe(600);
-    // A new subject rebuilds the open batch, which needs every head again.
+    // A new subject rebuilds the open batch before the resume answered: Alice
+    // keeps the resume's cursor and only Bob needs a full answer.
     h.directory.ensure([bob.pubkey]);
     await Promise.resolve();
     const rebuilt = active()[0];
     assert(rebuilt);
     expect(rebuilt.subjects).toEqual([alice.pubkey, bob.pubkey]);
-    expect(rebuilt.since).toBeUndefined();
+    expect(rebuilt.since).toBe(600);
+    expect(rebuilt.fresh).toEqual([bob.pubkey]);
   } finally {
     h.directory.dispose();
   }
@@ -1920,7 +2219,7 @@ it("keeps a sync's removal over a restored head after a disconnect", async () =>
 });
 
 it("restores nothing while discovery has no authority", async () => {
-  const subscribe = vi.fn(() => () => {});
+  const subscribe = vi.fn(() => () => undefined);
   const changed = vi.fn();
   const directory = createVerifiedProfileDirectory(
     undefined,

@@ -4,16 +4,17 @@ import type {
   LocalWork,
 } from "./local-activity";
 import { sameRequestState } from "./request-activity";
-import { activityPromptThread } from "./activity-transcript";
+import { activityPromptThread, turnScope } from "./activity-transcript";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import type { LiveSnapshot } from "../relay/live";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
 import {
   ACTIVITY_HISTORY_AGE_MS,
-  observerFrame,
+  parseObserverFrame,
   terminalOutcome,
   type ObserverFrame,
+  type ParsedObserverFrame,
 } from "./observer";
 import { controlResult, type ControlResult } from "./agent-control";
 import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
@@ -38,13 +39,20 @@ export type ActivityTurn = Readonly<{
   agent: string;
   turnId: string;
   sessionId?: string;
-  threadRootId?: string;
+  /** Null confirms channel scope. Omitted until the scope is known. */
+  threadRootId?: string | null;
   channelId: string | null;
   timestamp: number;
   state: "working" | "unknown" | "ended";
   /** Retained independently of the bounded raw activity buffer. */
   outcome?: ReturnType<typeof terminalOutcome>;
   triggeringEventIds?: readonly string[];
+  /** Admitted triggers ordered by turn sequence for live presentation. */
+  triggerOrder?: readonly string[];
+  /** First trigger awaiting message admission, or null once all were checked. */
+  pendingTrigger?: string | null;
+  /** Whether the turn's channel is a confirmed flat conversation (DM or Solo). */
+  flat?: boolean;
   /** Multiple distinct starts reused this turn ID; request identity is ambiguous. */
   ambiguous?: boolean;
   /** Roots established from retained signed triggering messages, not typing. */
@@ -106,9 +114,12 @@ function sameTypers(
   const entries = new Set(after);
   return before.every((value) => entries.has(value));
 }
-type Turn = Omit<ActivityTurn, "state" | "requests"> & {
+type TriggerSeq = Readonly<{ id: string; seq: number; order: number }>;
+type Turn = Omit<ActivityTurn, "state" | "requests" | "flat"> & {
   requests?: ActivityTurn["requests"];
   triggeringEventIds?: readonly string[];
+  triggerSeqs?: readonly TriggerSeq[];
+  triggerOrder?: readonly string[];
   ended: boolean;
   epoch: number;
   unresolvedTriggers?: readonly string[];
@@ -131,23 +142,67 @@ const starts = new Set([
   "session_resolved",
 ]);
 const ends = new Set(["turn_completed", "turn_error", "agent_panic"]);
-/** A start's or steer's messages join the turn's triggers; nothing removes one. */
+const triggerSeq = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : Number.MAX_SAFE_INTEGER;
+function orderedTriggers(
+  entries: readonly TriggerSeq[],
+  ids: readonly string[],
+) {
+  const ordered = [...entries]
+    .sort((a, b) => a.seq - b.seq || a.order - b.order)
+    .map((entry) => entry.id);
+  return sameEntries(ordered, ids) ? ids : freezeArray(ordered);
+}
+/** A start's or steer's messages join the turn's triggers; nothing removes one.
+ * Membership stays in arrival order; presentation order follows turn sequence. */
 function triggerFields(
   previous: Turn | undefined,
   added: readonly string[] | undefined,
+  seq: number,
 ): Required<
-  Pick<Turn, "triggeringEventIds" | "requests" | "unresolvedTriggers">
+  Pick<
+    Turn,
+    | "triggeringEventIds"
+    | "triggerSeqs"
+    | "triggerOrder"
+    | "requests"
+    | "unresolvedTriggers"
+  >
 > {
   const known = previous?.triggeringEventIds ?? [];
+  const priorSeqs = previous?.triggerSeqs ?? [];
   const fresh = freshTurnTriggers(known, added);
+  if (!fresh.length)
+    return {
+      triggeringEventIds: known,
+      triggerSeqs: priorSeqs,
+      triggerOrder: previous?.triggerOrder ?? known,
+      requests: previous?.requests ?? [],
+      unresolvedTriggers: previous?.unresolvedTriggers ?? [],
+    };
+  const triggeringEventIds = freezeArray([...known, ...fresh]);
+  const triggerSeqs = freezeArray([
+    ...priorSeqs,
+    ...fresh.map((id, offset) =>
+      Object.freeze({ id, seq, order: priorSeqs.length + offset }),
+    ),
+  ]);
   return {
-    triggeringEventIds: fresh.length ? [...known, ...fresh] : known,
+    triggeringEventIds,
+    triggerSeqs,
+    triggerOrder: orderedTriggers(triggerSeqs, triggeringEventIds),
     requests: previous?.requests ?? [],
     unresolvedTriggers: [...(previous?.unresolvedTriggers ?? []), ...fresh],
   };
 }
-function withTriggers(previous: Turn, added: readonly string[]): Turn {
-  const fields = triggerFields(previous, added);
+function withTriggers(
+  previous: Turn,
+  added: readonly string[],
+  seq: number,
+): Turn {
+  const fields = triggerFields(previous, added, seq);
   return fields.triggeringEventIds.length ===
     (previous.triggeringEventIds?.length ?? 0)
     ? previous
@@ -166,6 +221,8 @@ export function createAgentActivity(
    * through the background lane, so background agents cost subscribers a
    * fixed rate, not one call per frame. */
   background: Background = foreground(),
+  /** Whether a channel is a confirmed flat conversation (DM or Solo). */
+  isFlatChannel: (channel: string) => boolean = () => false,
 ) {
   let closed = false,
     leases = 0,
@@ -177,6 +234,7 @@ export function createAgentActivity(
     : "unavailable";
   let records: RawRecord[] = [],
     recordIds = new Set<string>(),
+    recordBytes = new Map<string, number>(),
     bytes = 0,
     trimmed = 0,
     evidenceFloor = 0;
@@ -343,12 +401,18 @@ export function createAgentActivity(
     if (fresh.length !== records.length) {
       trimmed += records.length - fresh.length;
       records = fresh;
-      recordIds = new Set(records.map((record) => record.id));
-      bytes = records.reduce(
-        (total, record) =>
-          total + new TextEncoder().encode(record.plaintext).length,
-        0,
-      );
+      const nextIds = new Set<string>();
+      const nextBytes = new Map<string, number>();
+      let total = 0;
+      for (const record of records) {
+        const size = recordBytes.get(record.id) ?? 0;
+        nextIds.add(record.id);
+        nextBytes.set(record.id, size);
+        total += size;
+      }
+      recordIds = nextIds;
+      recordBytes = nextBytes;
+      bytes = total;
     }
     const first = records[0];
     if (first) nextExpiry = first.receivedAt + ACTIVITY_HISTORY_AGE_MS;
@@ -384,25 +448,41 @@ export function createAgentActivity(
       }
       const previous = projectedTurns.get(turn);
       const requests = turn.triggeringEventIds ? turn.requests : undefined;
+      const pendingTrigger = turn.triggeringEventIds
+        ? (turn.unresolvedTriggers?.[0] ?? null)
+        : undefined;
+      const flat = !!turn.channelId && isFlatChannel(turn.channelId);
       if (
         previous &&
         previous.state === state &&
-        previous.requests === requests
+        previous.requests === requests &&
+        previous.pendingTrigger === pendingTrigger &&
+        !!previous.flat === flat
       )
         return previous;
       const value = Object.freeze({
         agent: turn.agent,
         turnId: turn.turnId,
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
-        ...(turn.threadRootId ? { threadRootId: turn.threadRootId } : {}),
+        ...(turn.threadRootId !== undefined
+          ? { threadRootId: turn.threadRootId }
+          : {}),
         ...(turn.ambiguous ? { ambiguous: true } : {}),
+        ...(flat ? { flat: true } : {}),
         channelId: turn.channelId,
         timestamp: turn.timestamp,
         ...(turn.outcome ? { outcome: turn.outcome } : {}),
         ...(turn.triggeringEventIds
-          ? { triggeringEventIds: turn.triggeringEventIds }
+          ? {
+              triggeringEventIds: turn.triggeringEventIds,
+              ...(turn.triggerOrder &&
+              turn.triggerOrder !== turn.triggeringEventIds
+                ? { triggerOrder: turn.triggerOrder }
+                : {}),
+              requests: turn.requests ?? [],
+              pendingTrigger: pendingTrigger ?? null,
+            }
           : {}),
-        ...(turn.triggeringEventIds ? { requests: turn.requests ?? [] } : {}),
         state,
       });
       projectedTurns.set(turn, value);
@@ -476,6 +556,7 @@ export function createAgentActivity(
   function reset() {
     records = [];
     recordIds = new Set();
+    recordBytes = new Map();
     bytes = 0;
     trimmed = 0;
     evidenceFloor = 0;
@@ -515,41 +596,78 @@ export function createAgentActivity(
       item.kind === "turn_started" || item.kind === "turn_steered"
         ? turnTriggerIds(payload?.triggeringEventIds)
         : undefined;
+    const seq = triggerSeq(item.seq);
+    const root = payload?.threadRootEventId;
+    const validRoot =
+      typeof root === "string" && /^[0-9a-f]{64}$/.test(root)
+        ? root
+        : undefined;
     // Terminal evidence wins even when a delayed earlier heartbeat arrives later.
     if (
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
+      // A prompt can arrive after its heartbeat. Keep its scope without
+      // refreshing the turn or replacing an established thread.
+      if (
+        item.kind === "acp_write" &&
+        previous &&
+        !previous.ended &&
+        previous.channelId === item.channelId &&
+        !previous.threadRootId
+      ) {
+        const threadRootId = turnScope(
+          previous.threadRootId,
+          validRoot ?? activityPromptThread(payload),
+        );
+        if (
+          threadRootId !== undefined &&
+          threadRootId !== previous.threadRootId
+        )
+          turns.set(key, { ...previous, threadRootId });
+        return;
+      }
       // Membership is not progress: a late start or steer still names the
-      // messages its turn ran for, without reviving or refreshing it. A late
-      // second start makes the turn ambiguous, as one in order would.
+      // messages its turn ran for (and fills a missing validated root) without
+      // reviving or refreshing it. A late second start makes the turn ambiguous,
+      // as one in order would.
       if (!added || !previous) return;
+      const fillRoot = (turn: Turn) =>
+        !turn.threadRootId && validRoot
+          ? { ...turn, threadRootId: validRoot }
+          : turn;
       let merged: Turn;
-      if (item.kind === "turn_steered") merged = withTriggers(previous, added);
+      if (item.kind === "turn_steered")
+        merged = fillRoot(withTriggers(previous, added, seq));
       else if (item.kind !== "turn_started") return;
       else if (previous.started)
         merged = previous.ambiguous
           ? previous
           : { ...previous, ambiguous: true };
-      else merged = { ...withTriggers(previous, added), started: true };
+      else
+        merged = {
+          ...fillRoot(withTriggers(previous, added, seq)),
+          started: true,
+        };
       if (merged === previous) return;
       associate(merged);
       turns.set(key, merged);
       return;
     }
     if (!previous && timestamp <= evidenceFloor) return;
-    const root = payload?.threadRootEventId;
     const legacyRoot =
       item.kind === "acp_write" && !previous?.threadRootId
         ? activityPromptThread(payload)
         : undefined;
+    const threadRootId =
+      validRoot ?? turnScope(previous?.threadRootId, legacyRoot);
     const sessionId =
       item.kind === "session_resolved" && text(payload?.sessionId)
         ? payload.sessionId
         : item.sessionId;
     const turn: Turn = {
       ...(previous?.triggeringEventIds || added
-        ? triggerFields(previous, added)
+        ? triggerFields(previous, added, seq)
         : {}),
       ...(previous?.started || (item.kind === "turn_started" && added)
         ? { started: true }
@@ -560,13 +678,7 @@ export function createAgentActivity(
       (item.kind === "turn_started" && previous?.started)
         ? { ambiguous: true }
         : {}),
-      ...(typeof root === "string" && /^[0-9a-f]{64}$/.test(root)
-        ? { threadRootId: root }
-        : previous?.threadRootId
-          ? { threadRootId: previous.threadRootId }
-          : typeof legacyRoot === "string"
-            ? { threadRootId: legacyRoot }
-            : {}),
+      ...(threadRootId !== undefined ? { threadRootId } : {}),
       ...(text(sessionId)
         ? { sessionId }
         : previous?.sessionId
@@ -597,17 +709,17 @@ export function createAgentActivity(
   }
   function channelsAllowed(
     raw: unknown,
+    items: readonly unknown[],
     allowed: (channel: string) => boolean,
   ) {
-    const envelope = object(raw);
-    const children =
-      envelope?.kind === "batch" ? object(envelope.payload)?.events : undefined;
-    return ![raw, ...(Array.isArray(children) ? children : [])].some(
-      (value) => {
-        const channel = object(value)?.channelId;
-        return text(channel) && !allowed(channel);
-      },
-    );
+    const rootChannel = object(raw)?.channelId;
+    if (text(rootChannel) && !allowed(rootChannel)) return false;
+    for (const item of items) {
+      if (item === raw) continue;
+      const channel = object(item)?.channelId;
+      if (text(channel) && !allowed(channel)) return false;
+    }
+    return true;
   }
   function channelIdsOf(raw: unknown, items: readonly unknown[]) {
     return [
@@ -620,42 +732,47 @@ export function createAgentActivity(
     ];
   }
   /** An agent may ship its answer inside a batch with other telemetry. */
-  function answer(agent: string, items: readonly unknown[]) {
+  function collectAnswers(
+    agent: string,
+    items: readonly unknown[],
+    pending: ControlResult[],
+  ) {
     for (const item of items) {
       const result = controlResult(agent, item);
-      if (result) for (const listener of controlListeners) listener(result);
+      if (result) pending.push(result);
     }
   }
-  function admit(input: ObserverFrame, receivedAt: number, stale: boolean) {
-    let frame: ObserverFrame, raw: unknown;
-    try {
-      frame = observerFrame(input);
-      raw = JSON.parse(frame.plaintext);
-    } catch {
-      return;
-    }
-
+  function admitInto(
+    parsed: ParsedObserverFrame,
+    receivedAt: number,
+    stale: boolean,
+    added: RawRecord[],
+    touchedChannels: Set<string>,
+    pendingAnswers: ControlResult[],
+  ): boolean {
+    const { frame, payload: raw, byteLength } = parsed;
     const envelope = object(raw);
     // Management requests belong only to live owner review, never the activity
     // display.
-    if (envelope?.kind === "agent_management_request") return;
+    if (envelope?.kind === "agent_management_request") return false;
     const children =
       envelope?.kind === "batch" ? object(envelope.payload)?.events : undefined;
     const items = Array.isArray(children) ? children : [raw];
     // A denied child cannot leak through an otherwise visible raw batch.
-    if (!channelsAllowed(raw, canAccess)) return;
+    if (!channelsAllowed(raw, items, canAccess)) return false;
     if (stale) {
       // Dated before the route started: only an answer to a stop is read.
-      answer(frame.agent, items);
-      return;
+      collectAnswers(frame.agent, items, pendingAnswers);
+      return false;
     }
     if (recordIds.has(frame.id)) {
-      lane.touched(channelIdsOf(raw, items));
-      return;
+      for (const id of channelIdsOf(raw, items)) touchedChannels.add(id);
+      return true;
     }
     liveAgents.add(frame.agent);
     for (const item of items) fold(frame.agent, item);
-    answer(frame.agent, items);
+    collectAnswers(frame.agent, items, pendingAnswers);
+    const channelIds = freezeArray(channelIdsOf(raw, items));
     const record = Object.freeze({
       id: frame.id,
       agent: frame.agent,
@@ -663,29 +780,15 @@ export function createAgentActivity(
       plaintext: frame.plaintext,
       receivedAt,
       kind: text(envelope?.kind) ? envelope.kind : "unknown",
-      channelIds: freezeArray(channelIdsOf(raw, items)),
+      channelIds,
     });
-    const last = records.at(-1);
-    records = [...records, record];
-    // Receipt times only run backwards when the clock does.
-    if (last && last.receivedAt > receivedAt)
-      records.sort((a, b) => a.receivedAt - b.receivedAt);
+    added.push(record);
     recordIds.add(record.id);
-    bytes += new TextEncoder().encode(frame.plaintext).length;
-    while (
-      records.length > ACTIVITY_RECORD_LIMIT ||
-      bytes > ACTIVITY_BYTE_LIMIT
-    ) {
-      const first = records.shift();
-      if (first) {
-        bytes -= new TextEncoder().encode(first.plaintext).length;
-        recordIds.delete(first.id);
-      }
-      trimmed++;
-    }
-    lane.touched(record.channelIds);
+    recordBytes.set(record.id, byteLength);
+    bytes += byteLength;
+    for (const id of channelIds) touchedChannels.add(id);
+    return true;
   }
-
   const stopLocal = local?.source.subscribeWork(publish);
   return {
     queries: Object.freeze({
@@ -811,30 +914,88 @@ export function createAgentActivity(
       },
     }),
     receive(input: ObserverFrame, current: number, stale = false) {
-      if (closed || !available || leases === 0 || current !== generation)
-        return;
-      let frame: ObserverFrame, raw: unknown;
-      try {
-        frame = observerFrame(input);
-        raw = JSON.parse(frame.plaintext);
-      } catch {
-        return;
-      }
-      const envelope = object(raw);
-      const children =
-        envelope?.kind === "batch"
-          ? object(envelope.payload)?.events
-          : undefined;
-      const items = Array.isArray(children) ? children : [raw];
-      // A denied child cannot leak through an otherwise visible raw batch.
+      this.receiveBatch([{ frame: input, stale }], current);
+    },
+    receiveBatch(
+      items: readonly Readonly<{ frame: ObserverFrame; stale?: boolean }>[],
+      current: number,
+    ) {
       if (
-        [raw, ...items].some((value) => {
-          const item = object(value);
-          return text(item?.channelId) && !canAccess(item.channelId);
-        })
+        closed ||
+        !available ||
+        leases === 0 ||
+        current !== generation ||
+        !items.length
       )
         return;
-      if (leases > 0) admit(frame, Date.now(), stale);
+      const receivedAt = Date.now();
+      const added: RawRecord[] = [];
+      const touchedChannels = new Set<string>();
+      const pendingAnswers: ControlResult[] = [];
+      let changed = false;
+      for (const item of items) {
+        let parsed: ParsedObserverFrame;
+        try {
+          parsed = parseObserverFrame(item.frame);
+        } catch {
+          continue;
+        }
+        if (
+          admitInto(
+            parsed,
+            receivedAt,
+            item.stale ?? false,
+            added,
+            touchedChannels,
+            pendingAnswers,
+          )
+        )
+          changed = true;
+      }
+      if (added.length) {
+        const last = records.at(-1);
+        const firstAdded = added[0];
+        const next = records.concat(added);
+        // Every record in a batch shares one `receivedAt`; only clock step-back
+        // relative to the previous tail can put `next` out of order.
+        if (
+          last !== undefined &&
+          firstAdded !== undefined &&
+          last.receivedAt > firstAdded.receivedAt
+        )
+          next.sort((a, b) => a.receivedAt - b.receivedAt);
+        let drop = 0;
+        while (
+          next.length - drop > ACTIVITY_RECORD_LIMIT ||
+          bytes > ACTIVITY_BYTE_LIMIT
+        ) {
+          const first = next[drop++];
+          if (first) {
+            bytes -= recordBytes.get(first.id) ?? 0;
+            recordBytes.delete(first.id);
+            recordIds.delete(first.id);
+          }
+          trimmed++;
+        }
+        records = drop > 0 ? next.slice(drop) : next;
+      }
+      for (const result of pendingAnswers) {
+        if (closed || !available || leases === 0 || current !== generation)
+          return;
+        for (const listener of [...controlListeners]) {
+          if (closed || !available || leases === 0 || current !== generation)
+            return;
+          listener(result);
+        }
+      }
+      if (
+        changed &&
+        !closed &&
+        available &&
+        leases > 0 &&
+        current === generation
+      )
+        lane.touched([...touchedChannels]);
     },
     /** Trigger messages may arrive after telemetry. Resolve at content admission,
      * not on the freshness timer, without retaining or fetching more messages. */
@@ -847,6 +1008,16 @@ export function createAgentActivity(
         associate(turn);
         affected.push(turn.channelId);
       }
+      if (affected.length) lane.touched(affected);
+    },
+    /** Channel metadata may confirm or change flat chat kind after turns start. */
+    channelsChanged(ids: readonly string[]) {
+      if (closed || !leases || !ids.length) return;
+      const changed = new Set(ids);
+      const affected: string[] = [];
+      for (const turn of turns.values())
+        if (turn.channelId && changed.has(turn.channelId))
+          affected.push(turn.channelId);
       if (affected.length) lane.touched(affected);
     },
     /** Public typing is scope/freshness evidence only, never ownership evidence. */

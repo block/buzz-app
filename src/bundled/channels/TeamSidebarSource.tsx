@@ -26,6 +26,7 @@ const noSections: Sections = [];
 const TeamSections = createContext({
   snapshot: () => noSections,
   subscribe: (_listener: () => void) => () => {},
+  markCommitted: (_sections: Sections) => {},
 });
 
 /** The shell-mounted inventory remains the one owner of preferences and actions.
@@ -43,6 +44,7 @@ export function TeamSidebarSections({
 }) {
   const [store] = useState(() => {
     const listeners = new Set<() => void>();
+    let committed: Sections | undefined;
     return {
       sections: value,
       snapshot: () => store.sections,
@@ -52,7 +54,11 @@ export function TeamSidebarSections({
           listeners.delete(listener);
         };
       },
+      markCommitted(sections: Sections) {
+        committed = sections;
+      },
       notify() {
+        if (committed === store.sections) return;
         for (const listener of listeners) listener();
       },
     };
@@ -80,7 +86,11 @@ export const teamSidebarSource: SidebarSectionSource = {
   scope: "team",
   component: function TeamSidebarSource({ render }) {
     const store = useContext(TeamSections);
-    return render(useSyncExternalStore(store.subscribe, store.snapshot));
+    const sections = useSyncExternalStore(store.subscribe, store.snapshot);
+    useLayoutEffect(() => {
+      store.markCommitted(sections);
+    }, [store, sections]);
+    return render(sections);
   },
 };
 

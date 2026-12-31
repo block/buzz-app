@@ -1,9 +1,19 @@
+import { mentionPolicy, outgoingMentionPolicy } from "./mention-policy";
 import type { PluginModule } from "../../plugins/api";
 import { registerAttention } from "../../features/agents/attention-command";
 import { registerDiscovery } from "../../features/agents/attention-discovery";
 import { registerDecideTool } from "../../features/decisions/agent-tool";
 import { AgentsPage } from "./AgentsPage";
-import { AgentCardAttachment, isAgentCard } from "./AgentCardAttachment";
+import {
+  AgentCardAttachment,
+  agentCardSizes,
+  isAgentCard,
+} from "./AgentCardAttachment";
+import {
+  isTeamCard,
+  TeamCardAttachment,
+  teamCardSizes,
+} from "./TeamCardAttachment";
 import {
   AgentCardLink,
   agentCardLinkId,
@@ -74,12 +84,31 @@ export const apply: PluginModule["apply"] = (ctx) => {
       component: () => <ExternalConnectionSettings connection={connection} />,
     });
   }
+  ctx.conversation.registerOutgoingTitlePolicy?.(
+    outgoingMentionPolicy(agents, () => relay.snapshot().session),
+  );
+  ctx.conversation.registerMinimizationPolicy?.(mentionPolicy(agents));
   ctx.conversation.registerAttachment({
     id: "agent-card",
     title: "Agent card",
     matches: isAgentCard,
+    sizes: agentCardSizes,
     component: (props) => (
       <AgentCardAttachment
+        {...props}
+        agents={agents}
+        relay={relay}
+        navigator={navigator}
+      />
+    ),
+  });
+  ctx.conversation.registerAttachment({
+    id: "team-card",
+    title: "Team card",
+    matches: isTeamCard,
+    sizes: teamCardSizes,
+    component: (props) => (
+      <TeamCardAttachment
         {...props}
         agents={agents}
         relay={relay}

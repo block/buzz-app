@@ -58,6 +58,8 @@ fn activity_api_routes_are_bounded_and_signed() {
     for path in [
         "/buzz/v1/me/activity?limit=500",
         "/buzz/v1/me/activity?limit=1",
+        "/buzz/v1/me/follows?after=0&limit=500",
+        "/buzz/v1/me/follows?after=9007199254740991&limit=1",
         "/buzz/v1/me/activity?before=MTc5Njc0MS4x-_&limit=20",
         "/buzz/v1/me/activity?since=0.1796741518774179",
         cursor.as_str(),
@@ -74,6 +76,12 @@ fn activity_api_routes_are_bounded_and_signed() {
         "/buzz/v1/me/activity",
         "/buzz/v1/me/activity?",
         "/buzz/v1/me/activity?limit=0",
+        "/buzz/v1/me/follows",
+        "/buzz/v1/me/follows?after=&limit=500",
+        "/buzz/v1/me/follows?after=-1&limit=500",
+        "/buzz/v1/me/follows?after=1&limit=501",
+        "/buzz/v1/me/follows?after=1&limit=5&limit=5",
+        "/buzz/v1/me/follows?after=1/../..&limit=5",
         "/buzz/v1/me/activity?limit=501",
         "/buzz/v1/me/activity?limit=0500",
         "/buzz/v1/me/activity?limit=5&limit=5",
@@ -103,10 +111,11 @@ fn activity_api_routes_are_bounded_and_signed() {
     let cancel = |method, path| cancellable_read(method, path);
     let cancels = (
         cancel("GET", "/buzz/v1/me/activity?limit=500"),
+        cancel("GET", "/buzz/v1/me/follows?after=0&limit=500"),
         cancel("POST", write),
         allowed("POST", "/buzz/v1/me/read-state?x=1"),
     );
-    assert_eq!(cancels, (true, false, false));
+    assert_eq!(cancels, (true, true, false, false));
 }
 
 #[test]
@@ -243,6 +252,16 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9031, "", &[p]),
         command(9032, "", &[p, &["role", "admin"]]),
         command(9032, "", &[p, &["role", "member"]]),
+        command(9034, "", &[p, &["grant", "maintainer", "true"]]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "3f902248-c3bd-4157-8ab1-26dd9411e032"],
+            ],
+        ),
     ] {
         assert!(validate_event("https://relay.test", &accepted).is_ok());
     }
@@ -263,6 +282,23 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9031, "", &[&["role", "member"], p]),
         command(9030, "", &[p, &["role", "member"], &["h", "channel"]]),
         command(9031, "", &[]),
+        // Grants name a known grant and an explicit state.
+        command(9034, "", &[p, &["grant", "owner", "true"]]),
+        command(9034, "", &[p, &["grant", "moderator", "false"]]),
+        command(9034, "", &[p, &["grant", "maintainer"]]),
+        command(9034, "", &[p, &["grant", "maintainer", "yes"]]),
+        command(9034, "", &[p]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "bad"],
+            ],
+        ),
+        // Kind 9037 is not a member command.
+        command(9037, "", &[&["channel_creation", "members"]]),
         // Workspace profile edits stay outside this surface.
         command(9033, "", &[]),
     ] {
@@ -887,8 +923,8 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "agent": public}),
         ),
         (
-            "relay_agent_observer",
-            serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
+            "relay_agent_observer_batch",
+            serde_json::json!({"community": "https://relay.test", "events": []}),
         ),
         (
             "relay_agent_control",
@@ -2502,11 +2538,18 @@ fn file_downloads_need_a_safe_name_and_bounded_raw_bytes() {
             "{name}"
         );
     }
-    let name = "Ada%20%F0%9F%A4%96.agent.png";
-    assert_eq!(
-        save(name, InvokeBody::Json(serde_json::json!({}))),
-        "File body must be raw bytes"
-    );
+    for name in [
+        "Ada%20%F0%9F%A4%96.agent.png",
+        "Crew.team.png",
+        "Crew.team.json",
+    ] {
+        assert_eq!(
+            save(name, InvokeBody::Json(serde_json::json!({}))),
+            "File body must be raw bytes",
+            "{name}"
+        );
+    }
+    let name = "Ada.agent.png";
     assert_eq!(save(name, InvokeBody::Raw(Vec::new())), "Invalid file");
     assert_eq!(
         save(name, InvokeBody::Raw(vec![0; FILE_DOWNLOAD_MAX + 1])),
@@ -2563,6 +2606,9 @@ fn download_names_are_safe_and_collisions_do_not_overwrite() {
     assert_eq!(snapshot.file_name().unwrap(), "Ada.agent.png");
     let again = save_download(&dir, "Ada.agent.png", b"second").unwrap();
     assert_eq!(again.file_name().unwrap(), "Ada (1).agent.png");
+    save_download(&dir, "Crew.team.png", b"first").unwrap();
+    let again = save_download(&dir, "Crew.team.png", b"second").unwrap();
+    assert_eq!(again.file_name().unwrap(), "Crew (1).team.png");
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -2837,6 +2883,53 @@ async fn a_saved_image_is_served_while_another_read_holds_its_turn() {
     assert_eq!(response.body(), b"saved");
 }
 
+#[tokio::test]
+async fn an_image_checked_by_range_is_saved_and_loaded_without_a_second_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let webp = base
+        .join(&format!("/media/{}.webp", "d".repeat(64)))
+        .unwrap();
+    let request = |range| MediaRequest {
+        url: webp.clone(),
+        channel: Some("c".into()),
+        range,
+        cacheable: true,
+        original: None,
+    };
+    // A head probe holds part of the image, so nothing is saved yet.
+    let head = serve_media_request(&cache, &host, None, request(Some((0, 29))))
+        .await
+        .unwrap();
+    assert_eq!(head.body(), &blob[..30]);
+    assert!(cache.get(&webp, Some("c")).is_none());
+    // The check's whole-file read is saved before it answers.
+    let check = serve_media_request(&cache, &host, None, request(Some((0, 99_999))))
+        .await
+        .unwrap();
+    assert_eq!(check.body(), &blob);
+    let fetched = ranges.lock().unwrap().len();
+    // The picture, and later checks, come from disk.
+    let picture = serve_media_request(&cache, &host, None, request(None))
+        .await
+        .unwrap();
+    assert_eq!(picture.body(), &blob);
+    let again = serve_media_request(&cache, &host, None, request(Some((10, 19))))
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 206);
+    assert_eq!(again.body(), &blob[10..20]);
+    assert_eq!(again.headers()["content-range"], "bytes 10-19/3000");
+    let past = serve_media_request(&cache, &host, None, request(Some((3000, 3010))))
+        .await
+        .unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(ranges.lock().unwrap().len(), fetched);
+}
+
 #[test]
 fn media_requests_name_the_channel_that_shows_them() {
     let url = format!("https://relay.test/media/{}.thumb.webp", "a".repeat(64));
@@ -2960,6 +3053,11 @@ pub(super) fn ranged_media_server(
                 bytes.extend_from_slice(&buffer[..count]);
             }
             let headers = String::from_utf8_lossy(&bytes).into_owned();
+            let kind = if headers.split(' ').nth(1).unwrap().ends_with(".webp") {
+                "image/webp"
+            } else {
+                "video/mp4"
+            };
             let range = headers
                 .lines()
                 .find_map(|line| line.strip_prefix("range: bytes="))
@@ -2986,7 +3084,7 @@ pub(super) fn ranged_media_server(
             let last = last.parse::<usize>().unwrap().min(blob.len() - 1);
             let body = &blob[first..=last];
             let head = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 blob.len(),
                 body.len()
             );
@@ -2995,6 +3093,86 @@ pub(super) fn ranged_media_server(
         }
     });
     (base, ranges)
+}
+
+#[tokio::test]
+async fn a_cleared_community_reads_its_media_from_the_relay_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    // Serves the whole image once, then refuses: access was revoked.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let served = blob.clone();
+    std::thread::spawn(move || {
+        for (count, socket) in listener.incoming().enumerate() {
+            let mut socket = socket.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            if count > 0 {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                continue;
+            }
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: image/webp\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len() - 1,
+                served.len(),
+                served.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(&served).unwrap();
+        }
+    });
+    let url = base
+        .join(&format!("/media/{}.webp", "a".repeat(64)))
+        .unwrap();
+    let saved = || cache.read(std::slice::from_ref(&url), None);
+    let range = (0, blob.len() as u64 - 1);
+    let first = cached_media_range(&cache, &host, None, url.clone(), None, range)
+        .await
+        .unwrap();
+    assert_eq!(first.body(), &blob);
+    assert!(saved().await.is_some());
+    forget_media(&cache, &base, None).unwrap();
+    assert!(saved().await.is_none());
+    // Asks the relay, which now refuses, and saves nothing.
+    assert_eq!(
+        cached_media_range(&cache, &host, None, url.clone(), None, range)
+            .await
+            .unwrap_err(),
+        403
+    );
+    assert!(saved().await.is_none());
+}
+
+#[tokio::test]
+async fn a_video_plays_on_after_its_community_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let url = base
+        .join(&format!("/media/{}.mp4", "e".repeat(64)))
+        .unwrap();
+    let host = IdentityHost::fixture();
+    let read = || media_blocks::read(&host, None, &url, 0, 7, WHOLE_VIDEO_MAX);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 1);
+    forget_media(&cache, &base, None).unwrap();
+    // The next read fetches its block again, and the player carries on.
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 2);
 }
 
 pub(super) fn media_blob(length: u64) -> Vec<u8> {
@@ -5101,10 +5279,13 @@ mod federated_header {
                 (*method).into(),
                 body.map(str::to_owned),
                 None,
+                None,
             )
             .await
             .unwrap();
-            assert_eq!(response.status, 200);
+            let (status, _headers, verified, _body) = decode_relay_ipc_frame(response);
+            assert_eq!(status, 200);
+            assert!(!verified);
         }
         let heads = server.heads().await;
         for ((method, path, body), head) in routes.iter().zip(&heads) {
@@ -5145,6 +5326,7 @@ mod federated_header {
                 community.origin.to_string(),
                 path.into(),
                 "GET".into(),
+                None,
                 None,
                 None,
             )
@@ -5393,6 +5575,226 @@ async fn native_signature_checks_reject_tampered_and_malformed_claims() {
     .await
     .unwrap();
     assert_eq!(checked, [true, false, false, false]);
+}
+
+#[tokio::test]
+async fn parallel_native_signature_and_event_verification_preserve_order_and_reject_tampering() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let tricky_contents = [
+        "plain ascii",
+        "quotes \" and backslash \\ and newline \n and tab \t and cr \r",
+        "controls \x00 \x08 \x0c \x1f",
+        "unicode café 日本語 🚀",
+    ];
+    let mut events = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..96usize {
+        let content = tricky_contents[i % tricky_contents.len()];
+        let signed = EventBuilder::new(Kind::Custom(9), content)
+            .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + i as u64))
+            .tags([
+                Tag::parse(["h", &format!("channel-{}", i % 4)]).unwrap(),
+                Tag::parse(["t", "tag\"\\\n"]).unwrap(),
+            ])
+            .finalize(&keys)
+            .unwrap();
+        let value = serde_json::to_value(&signed).unwrap();
+        let mut claim: EventClaim = serde_json::from_value(value).unwrap();
+        let valid = match i % 7 {
+            1 => {
+                claim.content.push('!');
+                false
+            }
+            2 => {
+                claim.tags.push(vec!["x".into(), "tampered".into()]);
+                false
+            }
+            3 => {
+                claim.sig = "0".repeat(128);
+                false
+            }
+            4 => {
+                claim.id = claim.id.to_ascii_uppercase();
+                false
+            }
+            5 => {
+                claim.created_at += 1;
+                false
+            }
+            _ => true,
+        };
+        events.push(claim);
+        expected.push(valid);
+    }
+
+    let sig_claims: Vec<SignatureClaim> = events
+        .iter()
+        .map(|event| SignatureClaim {
+            id: event.id.clone(),
+            pubkey: event.pubkey.clone(),
+            sig: event.sig.clone(),
+        })
+        .collect();
+    let sig_results = relay_verify_signatures(sig_claims).await.unwrap();
+    let expected_sigs: Vec<bool> = (0..96).map(|i| i % 7 != 3).collect();
+    assert_eq!(sig_results, expected_sigs);
+
+    let event_results = relay_verify_events(events).await.unwrap();
+    assert_eq!(event_results, expected);
+}
+
+#[tokio::test]
+async fn verify_commands_handle_boundary_sizes_and_reject_oversized_batches() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let make_event = |index: usize, valid: bool| -> EventClaim {
+        let signed = EventBuilder::new(Kind::Custom(9), format!("msg-{index}"))
+            .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + index as u64))
+            .tags([Tag::parse(["h", "general"]).unwrap()])
+            .finalize(&keys)
+            .unwrap();
+        let mut claim: EventClaim =
+            serde_json::from_value(serde_json::to_value(&signed).unwrap()).unwrap();
+        if !valid {
+            claim.sig = "0".repeat(128);
+        }
+        claim
+    };
+
+    for count in [0usize, 15, 16, 17] {
+        let events: Vec<EventClaim> = (0..count).map(|i| make_event(i, i % 3 != 0)).collect();
+        let sigs: Vec<SignatureClaim> = events
+            .iter()
+            .map(|e| SignatureClaim {
+                id: e.id.clone(),
+                pubkey: e.pubkey.clone(),
+                sig: e.sig.clone(),
+            })
+            .collect();
+        let expected: Vec<bool> = (0..count).map(|i| i % 3 != 0).collect();
+        assert_eq!(relay_verify_signatures(sigs).await.unwrap(), expected);
+        assert_eq!(relay_verify_events(events).await.unwrap(), expected);
+    }
+
+    let sample_sig = SignatureClaim {
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+    };
+    let too_many_sigs: Vec<SignatureClaim> = (0..=MAX_VERIFY_CLAIMS)
+        .map(|_| SignatureClaim {
+            id: sample_sig.id.clone(),
+            pubkey: sample_sig.pubkey.clone(),
+            sig: sample_sig.sig.clone(),
+        })
+        .collect();
+    assert!(relay_verify_signatures(too_many_sigs).await.is_err());
+
+    let too_large_sig = vec![SignatureClaim {
+        id: "a".repeat(MAX_VERIFY_BYTES + 1),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+    }];
+    assert!(relay_verify_signatures(too_large_sig).await.is_err());
+
+    let too_many_events: Vec<EventClaim> = (0..=MAX_VERIFY_CLAIMS)
+        .map(|_| EventClaim {
+            id: "a".repeat(64),
+            pubkey: "b".repeat(64),
+            created_at: 1,
+            kind: 9,
+            tags: Vec::new(),
+            content: String::new(),
+            sig: "c".repeat(128),
+        })
+        .collect();
+    assert!(relay_verify_events(too_many_events).await.is_err());
+
+    let too_large_event = vec![EventClaim {
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        created_at: 1,
+        kind: 9,
+        tags: Vec::new(),
+        content: "x".repeat(MAX_VERIFY_BYTES + 1),
+        sig: "c".repeat(128),
+    }];
+    assert!(relay_verify_events(too_large_event).await.is_err());
+}
+
+#[test]
+#[ignore = "benchmark: run with cargo test --release bench_parallel_native_verification -- --ignored --nocapture"]
+fn bench_parallel_native_verification() {
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+
+    let keys = Keys::generate();
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    for count in [512usize, 4096usize] {
+        let events: Vec<EventClaim> = (0..count)
+            .map(|i| {
+                let signed = EventBuilder::new(
+                    Kind::Custom(9),
+                    format!("benchmark message payload #{i} with some realistic chat content"),
+                )
+                .custom_created_at(nostr::types::Timestamp::from(1_700_000_000 + i as u64))
+                .tags([
+                    Tag::parse(["h", &format!("channel-{}", i % 8)]).unwrap(),
+                    Tag::parse(["p", &keys.public_key().to_hex()]).unwrap(),
+                ])
+                .finalize(&keys)
+                .unwrap();
+                serde_json::from_value(serde_json::to_value(&signed).unwrap()).unwrap()
+            })
+            .collect();
+        let sig_claims: Vec<SignatureClaim> = events
+            .iter()
+            .map(|e| SignatureClaim {
+                id: e.id.clone(),
+                pubkey: e.pubkey.clone(),
+                sig: e.sig.clone(),
+            })
+            .collect();
+
+        assert!(verify_parallel(&events[..16], verify_event_claim)
+            .iter()
+            .all(|v| *v));
+
+        let t0 = Instant::now();
+        let serial_events: Vec<bool> = events.iter().map(verify_event_claim).collect();
+        let serial_event_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(serial_events.iter().all(|v| *v));
+
+        let t1 = Instant::now();
+        let parallel_events = verify_parallel(&events, verify_event_claim);
+        let parallel_event_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(parallel_events, serial_events);
+
+        let t2 = Instant::now();
+        let serial_sigs: Vec<bool> = sig_claims.iter().map(signs).collect();
+        let serial_sig_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(serial_sigs.iter().all(|v| *v));
+
+        let t3 = Instant::now();
+        let parallel_sigs = verify_parallel(&sig_claims, signs);
+        let parallel_sig_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(parallel_sigs, serial_sigs);
+
+        eprintln!(
+            "[RUST BENCH cores={cores} N={count}] full(SHA256+BIP340): serial={serial_event_ms:.2}ms ({:.0} ev/s) parallel={parallel_event_ms:.2}ms ({:.0} ev/s) speedup={:.2}x | sig-only(BIP340): serial={serial_sig_ms:.2}ms parallel={parallel_sig_ms:.2}ms speedup={:.2}x",
+            count as f64 / (serial_event_ms / 1000.0),
+            count as f64 / (parallel_event_ms / 1000.0),
+            serial_event_ms / parallel_event_ms,
+            serial_sig_ms / parallel_sig_ms,
+        );
+    }
 }
 
 #[tokio::test]
@@ -5744,4 +6146,153 @@ fn event_kind_refuses_aliases_the_relay_would_narrow_to_a_leave() {
     for event in [r#"{"kind":-1}"#, r#"{"kind":1.0}"#, r#"{"kind":"1"}"#, "{}"] {
         assert!(kind(event).is_err(), "{event}");
     }
+}
+
+fn decode_relay_ipc_frame(
+    response: tauri::ipc::Response,
+) -> (u16, BTreeMap<String, String>, bool, String) {
+    use tauri::ipc::IpcResponse;
+    let tauri::ipc::InvokeResponseBody::Raw(bytes) = response.body().unwrap() else {
+        panic!("expected binary relay_http frame");
+    };
+    let meta_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&bytes[4..4 + meta_len]).expect("valid metadata json");
+    let status = meta["status"].as_u64().unwrap() as u16;
+    let headers: BTreeMap<String, String> =
+        serde_json::from_value(meta["headers"].clone()).unwrap();
+    let verified = meta["verified"].as_bool().unwrap();
+    let body = String::from_utf8(bytes[4 + meta_len..].to_vec()).unwrap();
+    (status, headers, verified, body)
+}
+
+#[tokio::test]
+async fn relay_http_verifies_query_in_rust_binary_frame_and_rejects_tampering() {
+    use crate::federated_identity::testing::{community, reply};
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+    use tauri::Manager;
+
+    let keys = Keys::generate();
+    let events: Vec<serde_json::Value> = (0..24)
+        .map(|i| {
+            let ev = EventBuilder::new(Kind::Custom(9), format!("message {i}"))
+                .tags([Tag::parse(["h", "chan-1"]).unwrap()])
+                .finalize(&keys)
+                .unwrap();
+            serde_json::to_value(ev).unwrap()
+        })
+        .collect();
+    let valid_json = serde_json::to_string(&events).unwrap();
+
+    // Tampered copy of the last event paired with a relay-spoofed header.
+    let mut tampered = events.clone();
+    tampered[events.len() - 1]["content"] = serde_json::json!("tampered payload");
+    let tampered_json = serde_json::to_string(&tampered).unwrap();
+    let spoofed_reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Buzz-Verified: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        tampered_json.len(),
+        tampered_json
+    );
+
+    let single = serde_json::to_string(&events[0]).unwrap();
+    let dup_key_json = format!(
+        "[{}]",
+        single.replacen(
+            r#""content":"message 0""#,
+            r#""content":"message 0","content":"evil""#,
+            1
+        )
+    );
+    // Array-encoded tuple with valid fields in struct order must not verify.
+    let array_event_json = serde_json::to_string(&serde_json::json!([[
+        events[0]["id"],
+        events[0]["pubkey"],
+        events[0]["created_at"],
+        events[0]["kind"],
+        events[0]["tags"],
+        events[0]["content"],
+        events[0]["sig"],
+    ]]))
+    .unwrap();
+
+    let community = community(false).await;
+    let app = tauri::test::mock_builder()
+        .manage(community.host.clone())
+        .manage(community.fi.clone())
+        .build(crate::app_context())
+        .unwrap();
+    let server = community.serve(vec![
+        reply("200 OK", &valid_json), // 1. /query verify_events=true
+        reply("200 OK", &valid_json), // 2. /profiles/search verify_events=true
+        reply("200 OK", &valid_json), // 3. /query verify_events=None
+        reply("500 Internal Server Error", &valid_json), // 4. non-200 status
+        spoofed_reply,                // 5. tampered + spoofed header
+        reply("200 OK", &dup_key_json), // 6. duplicate JSON key
+        reply("200 OK", &array_event_json), // 7. array-encoded event
+        reply("200 OK", r#"{"items":[]}"#), // 8. non-array JSON
+    ]);
+
+    let call = |path: &str, verify_events: Option<bool>| {
+        relay_http(
+            app.state(),
+            app.state(),
+            community.origin.to_string(),
+            path.into(),
+            "POST".into(),
+            Some("[]".into()),
+            None,
+            verify_events,
+        )
+    };
+
+    let (status, _, verified, body) =
+        decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(verified);
+    assert_eq!(body, valid_json);
+
+    let (status, _, verified, _) =
+        decode_relay_ipc_frame(call("/profiles/search", Some(true)).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(verified);
+
+    let (status, _, verified, _) = decode_relay_ipc_frame(call("/query", None).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(!verified);
+
+    let (status, _, verified, _) =
+        decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+    assert_eq!(status, 500);
+    assert!(!verified);
+
+    for _ in 0..4 {
+        let (status, _, verified, _) =
+            decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+        assert_eq!(status, 200);
+        assert!(!verified);
+    }
+    assert_eq!(server.heads().await.len(), 8);
+
+    // Streaming deserialization bounds reject excessive tags and event counts during parsing.
+    let excess_tags = format!(
+        r#"[{{"id":"{}","pubkey":"{}","created_at":1,"kind":9,"tags":[{}],"content":"","sig":"{}"}}]"#,
+        "a".repeat(64),
+        "b".repeat(64),
+        vec!["[]"; MAX_QUERY_VERIFY_TAG_SLOTS + 1].join(","),
+        "c".repeat(128),
+    );
+    assert!(deserialize_bounded_event_array(&excess_tags).is_err());
+    let excess_events = format!(
+        "[{}]",
+        vec![single.as_str(); MAX_QUERY_VERIFY_EVENTS + 1].join(",")
+    );
+    assert!(!verify_event_array_json(
+        &excess_events,
+        &std::sync::atomic::AtomicBool::new(false),
+    ));
+    assert!(!verify_event_array_json(
+        &valid_json,
+        &std::sync::atomic::AtomicBool::new(true),
+    ));
 }

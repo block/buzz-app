@@ -47,6 +47,7 @@ type ConversationTabProps = {
    * conversation tab opens in place. */
   trailing?: ConversationWorkspaceProps["trailing"];
   subthreadId?: string | undefined;
+  localOnly?: boolean | undefined;
   latestRequest?: AbortSignal | undefined;
   active: boolean;
   /** Showing the tab visits its conversation, as Channels does. */
@@ -64,6 +65,8 @@ type ConversationTabProps = {
   close(): void;
   /** The current route's request, only for the thread it addresses. */
   navigation?: PageNavigation | undefined;
+  /** An open thread this tab takes over as it mounts. */
+  continues?: ThreadPanelProps["continues"];
   /** Host navigator for conversation-level actions such as forwarding. */
   navigator?: Navigation | undefined;
   onRetryNavigation?: (() => void) | undefined;
@@ -81,6 +84,7 @@ export function ConversationTab({
   body,
   trailing,
   subthreadId,
+  localOnly,
   latestRequest,
   active,
   visit = true,
@@ -95,6 +99,7 @@ export function ConversationTab({
   openThread,
   close,
   navigation,
+  continues,
   navigator,
   onRetryNavigation,
   onResolvedRoot,
@@ -185,10 +190,11 @@ export function ConversationTab({
           canOpenLink,
           onOpenMediaReview: media.open,
         }}
-        mediaReview={media.review}
+        mediaReview={localOnly ? undefined : media.review}
       >
         <section
           data-attachment-drop-zone=""
+          tabIndex={body ? -1 : undefined}
           className={styles.conversation}
           aria-label={`Conversation in ${channel.name}`}
         >
@@ -201,7 +207,10 @@ export function ConversationTab({
                   intro={intro}
                   body={body}
                   trailing={trailing}
-                  latestRequest={active ? latestRequest : undefined}
+                  latestRequest={
+                    active && !localOnly ? latestRequest : undefined
+                  }
+                  localOnly={localOnly}
                   active={active && !body}
                   shown={active}
                   messageId={tab.messageId}
@@ -209,6 +218,7 @@ export function ConversationTab({
                   sourceThreadId={subthreadId ? tab.rootId : undefined}
                   threadRootId={rootOfTab(tab)}
                   navigation={navigation}
+                  continues={continues}
                   retainThread
                   tabbed
                   onRetryNavigation={onRetryNavigation}
@@ -228,7 +238,7 @@ export function ConversationTab({
                 />
               </PassMainDraft>
               {sheet}
-              <LayerReader channelId={channel.id} />
+              {!localOnly && <LayerReader channelId={channel.id} />}
             </ComposerScopeProvider>
           ) : (
             // The address names no view in a conversation tab, so its details

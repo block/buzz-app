@@ -785,7 +785,9 @@ function clip(
   glide = false,
   landed?: () => void,
 ): number {
-  unpin(list);
+  // Only the row's own mark comes off, to measure it in its place. The list's
+  // mark hides every clipped row, so flipping it restyles them all.
+  unpinRow(list);
   const rows = cardRows(list);
   const total = rows.length;
   const wanted = Math.min(size ?? DEFAULT_SIZE, total);
@@ -936,11 +938,16 @@ function clip(
 }
 
 /** Put a pinned row back in its place, so the list measures as it is. */
-function unpin(list: HTMLElement) {
+function unpinRow(list: HTMLElement) {
   const pinned = list.querySelector<HTMLElement>("[data-card-pinned]");
   pinned?.removeAttribute("data-card-pinned");
-  list.removeAttribute("data-card-has-pinned");
   return !!pinned;
+}
+
+/** Also show the row the pinned one stood in for, as a resize does. */
+function unpin(list: HTMLElement) {
+  list.removeAttribute("data-card-has-pinned");
+  return unpinRow(list);
 }
 
 /** The blank space a resize holds at the end of the sidebar's list. */

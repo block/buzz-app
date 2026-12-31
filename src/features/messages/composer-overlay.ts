@@ -140,17 +140,32 @@ export function useComposerExpected(handle: ComposerHandle | undefined) {
  * leaves, and gains or loses its box. */
 export function useComposerHost(handle: ComposerHandle | undefined) {
   const dock = useComposerDock(handle);
-  const host = dock ? composerHost(handle) : null;
-  const drawn = useRef(!!host);
-  drawn.current = !!host;
+  const observed = useRef<ComposerOverlayHost | null>(null);
+  // Once ResizeObserver is watching this dock, reuse its last measured box on
+  // re-renders instead of forcing a synchronous layout with getClientRects().
+  const host = !dock
+    ? null
+    : observed.current?.dock === dock &&
+        dock.isConnected &&
+        observed.current.composer.isConnected
+      ? observed.current
+      : composerHost(handle);
+  const latest = useRef(host);
+  latest.current = host;
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
     if (!dock || typeof ResizeObserver === "undefined") return;
+    observed.current = latest.current;
     const observer = new ResizeObserver(() => {
-      if (!!composerHost(handle) !== drawn.current) redraw();
+      const next = composerHost(handle);
+      observed.current = next;
+      if (!!next !== !!latest.current) redraw();
     });
     observer.observe(dock);
-    return () => observer.disconnect();
+    return () => {
+      if (observed.current?.dock === dock) observed.current = null;
+      observer.disconnect();
+    };
   }, [dock, handle]);
   return host;
 }

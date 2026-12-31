@@ -11,10 +11,9 @@ import { relayOrigin } from "../../features/communities/destination";
 /** The most rows one supplement shows. */
 export const SUPPLEMENT_LIMIT = 8;
 /** How long search waits for a supplement's answer before it counts as
- * failed. Enter and Ask wait while a supplement answers, so a plugin that
- * never answers must not hold them for good. Change notices restart the
- * search but not the wait for Enter and Ask: that starts again only after an
- * answer. */
+ * failed. Ask waits while a supplement answers, so a plugin that never
+ * answers must not hold it for good. Change notices restart the search but
+ * not Ask's wait: that starts again only after an answer. */
 export const SUPPLEMENT_WAIT = 1000;
 const TEXT_LIMIT = 200;
 
@@ -45,13 +44,16 @@ export type SupplementAnswer = Readonly<{
   state: "pending" | "ready" | "failed";
   rows: readonly SupplementRow[];
   status?: string;
-  /** Whether Enter and Ask still wait for this supplement: it is answering,
+  /** Whether Ask still waits for this supplement: it is answering,
    * and the wait for its answer to this text has not run out. */
   waiting: boolean;
   /** Whether this answer still belongs to the open query, scope and
    * registration, and no change notice came after its request. A row from an
    * answer that is no longer current must not open. */
   current: () => boolean;
+  /** The deadline to wait for a replacement after a change notice, if time
+   * remains. Read at selection time before React renders. */
+  refreshDeadline: () => number | undefined;
 }>;
 
 type Answer = Readonly<{
@@ -171,6 +173,7 @@ export function useSearchSupplements({
   query,
   scope,
   hasPage,
+  onWaitExpired,
 }: {
   entries: readonly RegisteredSearchSupplement[];
   /** The typed text, or empty when search should not ask. */
@@ -178,6 +181,8 @@ export function useSearchSupplements({
   scope: NavigationScope;
   /** Whether a target names a page its plugin registered. */
   hasPage: (target: PageTarget) => boolean;
+  /** Drops a held choice when this supplement's shared wait expires. */
+  onWaitExpired?: (entry: RegisteredSearchSupplement) => void;
 }): readonly SupplementAnswer[] {
   const text = query.trim();
   const request = text
@@ -195,6 +200,8 @@ export function useSearchSupplements({
   });
   const hasPageRef = useRef(hasPage);
   hasPageRef.current = hasPage;
+  const onWaitExpiredRef = useRef(onWaitExpired);
+  onWaitExpiredRef.current = onWaitExpired;
   // Each change notice counts here at once, before search asks again: rows
   // from before it stay in place while the new answer loads, but cannot
   // open, since the item they name may be gone.
@@ -260,12 +267,21 @@ export function useSearchSupplements({
         entry: RegisteredSearchSupplement;
         request: string;
         timer: ReturnType<typeof setTimeout>;
+        deadline: number;
       }
     >(),
   );
   const [over, setOver] = useState<
     ReadonlyMap<string, { entry: RegisteredSearchSupplement; request: string }>
   >(() => new Map());
+  // A reply resets the shared wait before React replaces the old row handlers.
+  // Keep their deadline available until they can see the replacement.
+  const replied = useRef(
+    new WeakMap<
+      RegisteredSearchSupplement,
+      { request: string; generation: number; deadline: number }
+    >(),
+  );
   const endWait = (key: string) => {
     clearTimeout(waits.current.get(key)?.timer);
     waits.current.delete(key);
@@ -325,13 +341,13 @@ export function useSearchSupplements({
         waits.current.set(entry.key, {
           entry,
           request,
-          timer: setTimeout(
-            () =>
-              setOver((before) =>
-                new Map(before).set(entry.key, { entry, request }),
-              ),
-            SUPPLEMENT_WAIT,
-          ),
+          deadline: performance.now() + SUPPLEMENT_WAIT,
+          timer: setTimeout(() => {
+            onWaitExpiredRef.current?.(entry);
+            setOver((before) =>
+              new Map(before).set(entry.key, { entry, request }),
+            );
+          }, SUPPLEMENT_WAIT),
         });
       }
       const generation = generations.current.get(entry.key) ?? 0;
@@ -347,8 +363,17 @@ export function useSearchSupplements({
         clearTimeout(timer);
         // A plugin that answers, even with an error, gets a fresh wait for
         // its next search. One that ran out of time does not, so change
-        // notices cannot keep Enter and Ask waiting.
-        if (answered) endWait(entry.key);
+        // notices cannot keep Ask waiting.
+        if (answered) {
+          const wait = waits.current.get(entry.key);
+          if (wait?.entry === entry && wait.request === request)
+            replied.current.set(entry, {
+              request,
+              generation,
+              deadline: wait.deadline,
+            });
+          endWait(entry.key);
+        }
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -455,6 +480,11 @@ export function useSearchSupplements({
   });
   return shown.map(({ answer, kept, retired }) => {
     const { entry, generation, request: asked } = answer;
+    const sameRequest = () =>
+      latest.current.request === asked &&
+      latest.current.entries.includes(entry);
+    const sameGeneration = () =>
+      (generations.current.get(entry.key) ?? 0) === generation;
     // An answer a change notice retired keeps the rows last shown, but its
     // plugin is answering again.
     const state = retired ? ("pending" as const) : answer.state;
@@ -467,10 +497,21 @@ export function useSearchSupplements({
         !(ended?.entry === entry && ended.request === asked),
       rows: kept.rows,
       ...(kept.status !== undefined ? { status: kept.status } : {}),
-      current: () =>
-        latest.current.request === asked &&
-        latest.current.entries.includes(entry) &&
-        (generations.current.get(entry.key) ?? 0) === generation,
+      current: () => sameRequest() && sameGeneration(),
+      refreshDeadline: () => {
+        if (!sameRequest() || sameGeneration()) return undefined;
+        const now = performance.now();
+        const wait = waits.current.get(entry.key);
+        const reply = replied.current.get(entry);
+        // Enter can also beat the effect that starts the next request.
+        const deadline =
+          reply?.request === asked && generation < reply.generation
+            ? reply.deadline
+            : wait?.entry === entry && wait.request === asked
+              ? wait.deadline
+              : now + SUPPLEMENT_WAIT;
+        return deadline > now ? deadline : undefined;
+      },
     };
   });
 }

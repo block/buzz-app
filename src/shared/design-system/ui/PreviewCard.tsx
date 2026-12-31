@@ -3,6 +3,7 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -42,8 +43,11 @@ export type PreviewCardProps = {
   pointerActions?: boolean;
   /** Keep within the viewport when space is tight; defaults to interactive previews. */
   sticky?: boolean;
-  /** "inverse" uses the tooltip's prominent fill, for a short tip about a control. */
-  tone?: "surface" | "inverse";
+  /** "inverse" is a short tip. "media" lets an image or video fill the card. */
+  tone?: "surface" | "inverse" | "media";
+  /** The id of a popup that belongs with the trigger, such as its field's
+   * suggestions. The preview shows over it instead of hiding behind it. */
+  ownPopup?: string | undefined;
 };
 
 const focusableActions =
@@ -89,9 +93,13 @@ export function PreviewCard({
   pointerActions = false,
   sticky = !!actionRef || pointerActions,
   tone = "surface",
+  ownPopup,
   "aria-label": label,
 }: PreviewCardProps) {
   const triggerRef = useRef<HTMLAnchorElement>(null);
+  // The group becomes warm as soon as its first preview opens. Capture the
+  // entry state before that update so only the first preview grows in.
+  const [openedWarm, setOpenedWarm] = useState(false);
   const rememberTrigger = useCallback((element: HTMLAnchorElement | null) => {
     triggerRef.current = element;
   }, []);
@@ -179,7 +187,9 @@ export function PreviewCard({
       // Base UI still owns placement, timing, focus and unmounting.
       const update = () => {
         const trigger = triggerRef.current;
-        if (trigger && behindActiveOverlay(trigger)) positioner.hidePopover?.();
+        const own = ownPopup ? document.getElementById(ownPopup) : null;
+        if (trigger && behindActiveOverlay(trigger, own))
+          positioner.hidePopover?.();
         else if (
           rejoin.current &&
           popupRef.current?.hasAttribute("data-open")
@@ -226,7 +236,7 @@ export function PreviewCard({
         document.removeEventListener("pointermove", trackPointer, true);
       };
     },
-    [observeScroll],
+    [observeScroll, ownPopup],
   );
   const focusedTrigger = useRef<HTMLElement | null>(null);
   const closingPopup = useRef<HTMLDivElement | null>(null);
@@ -283,6 +293,7 @@ export function PreviewCard({
         }
         onOpenChange?.(next, details);
         if (details.isCanceled) return;
+        if (next && tone === "media") setOpenedWarm(warm);
         triggerPlace.current = next
           ? (triggerRef.current?.getBoundingClientRect() ?? null)
           : null;
@@ -393,7 +404,8 @@ export function PreviewCard({
             data-interactive={actionRef || pointerActions ? "" : undefined}
             tabIndex={link ? 0 : undefined}
             data-destination={link ? "" : undefined}
-            data-tone={tone === "inverse" ? tone : undefined}
+            data-opened-warm={openedWarm || undefined}
+            data-tone={tone === "surface" ? undefined : tone}
             aria-label={label}
           >
             {children}

@@ -1,15 +1,24 @@
+import { HEAD_MAX_AGE } from "./head-age";
 import { createCacheDatabase, type CacheThen } from "./cache-idb";
-import { byteSize } from "./budget";
+import { byteSize, cachedByteSize } from "./budget";
 import {
   createChannelRosterPersistence,
   type LegacyRoster,
 } from "./channel-roster-persistence";
+import {
+  createPublicDirectoryPersistence,
+  type PublicDirectoryPersistence,
+} from "./public-directory-persistence";
 import type { SidebarPreferences } from "./sidebar-preferences";
 /** Device-local resume data, never proof of current access or permission to write. */
 export type SavedStartup = LegacyRoster & {
   /** The verified-profile authority last observed, `null` once disabled, so
    * a cached session can show saved verified names before discovery. */
   verifiedProfiles?: unknown;
+  /** Whether the relay last advertised NIP-MA (`membershipAuthority`), so a
+   * cached session can show channels whose roster a membership authority
+   * signs before it connects. */
+  membershipAuthority?: boolean;
   preferences?: SavedPreferences;
 };
 type SavedPreferences = { savedAt: number; data: SidebarPreferences };
@@ -33,6 +42,10 @@ export interface HeadPersistence {
   roster?: Pick<
     ReturnType<typeof createChannelRosterPersistence>,
     "author" | "read" | "write" | "forgetBaseline"
+  >;
+  publicDirectory?: Pick<
+    PublicDirectoryPersistence,
+    "read" | "write" | "remove" | "clear"
   >;
   /** Signed kind 0 and verified-profile (30382) events mirrored from the profile directory. */
   readProfiles?(): Promise<unknown[]>;
@@ -67,7 +80,6 @@ const mirror = (row: { key: string }) => Number(row.key.endsWith(MIRROR));
 /** The largest row saved; a larger one is not written at all. */
 export const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_HEADS = 64;
-const MAX_AGE = 24 * 60 * 60 * 1000;
 type HeadMeta = { key: string; bytes: number; savedAt: number };
 type Record = SavedHead & HeadMeta & { scope: string };
 type ScopedRow = Pick<Record, "scope" | "channelId"> & { key: IDBValidKey };
@@ -171,6 +183,12 @@ function readStartupBudget(
       );
   });
 }
+
+/** `byteSize`, cached for objects: saved events are frozen. */
+const memberSize = (value: unknown) =>
+  typeof value === "object" && value !== null
+    ? cachedByteSize(value)
+    : byteSize(value);
 
 export function createHeadPersistence(
   viewer: string,
@@ -290,12 +308,14 @@ export function createHeadPersistence(
         STARTUP,
       ),
   });
+  const publicDirectory = createPublicDirectoryPersistence(scope);
   return {
     get startupCacheGeneration() {
       return startupCacheGeneration;
     },
     readStartup,
     roster,
+    publicDirectory,
     writeStartup: (patch) =>
       writeStartupTransaction((store, done, then) =>
         then(store.get(scope), (row) => {
@@ -346,11 +366,16 @@ export function createHeadPersistence(
               (sum, row) => (mirror(row) ? sum : sum + row.bytes),
               0,
             );
-          let bytes = byteSize(events);
+          // Signed events never change, so each is serialized once, not on
+          // every rewrite of the mirror.
+          let bytes = events.reduce<number>(
+            (sum, event, i) => sum + memberSize(event) + (i > 0 ? 1 : 0),
+            2,
+          );
           const kept: unknown[] = [];
           for (const event of [...optional].reverse()) {
             // Its bytes, plus a comma once the list holds any.
-            const size = byteSize(event) + (bytes > 2 ? 1 : 0);
+            const size = memberSize(event) + (bytes > 2 ? 1 : 0);
             if (bytes + size > room) continue;
             bytes += size;
             kept.push(event);
@@ -370,7 +395,8 @@ export function createHeadPersistence(
             rows
               .filter(
                 (row) =>
-                  row.scope === scope && Date.now() - row.savedAt < MAX_AGE,
+                  row.scope === scope &&
+                  Date.now() - row.savedAt < HEAD_MAX_AGE,
               )
               .sort((a, b) => b.savedAt - a.savedAt)
               .slice(0, MAX_HEADS),
@@ -403,7 +429,7 @@ export function createHeadPersistence(
             if (
               total > MAX_BYTES ||
               count > MAX_HEADS ||
-              Date.now() - entry.savedAt >= MAX_AGE
+              Date.now() - entry.savedAt >= HEAD_MAX_AGE
             )
               deleteHead(store, entry.key);
           }
@@ -441,6 +467,10 @@ export function createHeadPersistence(
       }),
     clear: async () => {
       startupCacheGeneration++;
+      // Fence public directory reads and writes synchronously before any await
+      // so a search started mid-clear cannot hydrate or re-persist stale data.
+      const clearDirectory = publicDirectory.clear();
+      void clearDirectory.catch(() => {});
       const clearStartup = () =>
         roster.clear(() =>
           transact(
@@ -475,14 +505,18 @@ export function createHeadPersistence(
         await clearing;
       } finally {
         if (pendingStartupClear === settled) pendingStartupClear = undefined;
-        await transact("readwrite", (store, done, then) =>
-          // Include metadata left by a point delete on an older build.
-          then(store.getAll(), (rows: ScopedRow[]) => {
-            for (const row of rows)
-              if (row.scope === scope) store.delete(row.key);
-            done(undefined);
-          }),
-        );
+        try {
+          await transact("readwrite", (store, done, then) =>
+            // Include metadata left by a point delete on an older build.
+            then(store.getAll(), (rows: ScopedRow[]) => {
+              for (const row of rows)
+                if (row.scope === scope) store.delete(row.key);
+              done(undefined);
+            }),
+          );
+        } finally {
+          await clearDirectory;
+        }
       }
     },
     usage: async () => {
@@ -511,10 +545,16 @@ export function createHeadPersistence(
             ),
         ),
       );
-      return startup + heads + (await roster.usage());
+      return (
+        startup +
+        heads +
+        (await roster.usage()) +
+        (await publicDirectory.usage())
+      );
     },
     close() {
       roster.close();
+      publicDirectory.close();
       database.close();
     },
   };

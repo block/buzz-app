@@ -1,14 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { usePanelShown } from "../../features/panels/pane-shown";
 import {
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { LinkLabelContext } from "../../features/conversation/LinkLabelContext";
-import type { LinkPreviewProps } from "../../features/conversation/contracts";
-import { SmallCard } from "../../features/messages/SmallCard";
+import type {
+  CardSizes,
+  LinkPreviewProps,
+} from "../../features/conversation/contracts";
 import type { PanelProps } from "../../features/panels/service";
 import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import { CodeFile, type LineRange } from "../diffs/CodeFile";
@@ -20,6 +24,7 @@ import {
   XIcon,
 } from "../../shared/design-system/icons/index";
 import inlineStyles from "../../shared/InlineReference.module.css";
+import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -40,19 +45,24 @@ const span = ({ start, end }: LineRange) =>
   start === end ? `line ${start}` : `lines ${start}–${end}`;
 
 /** The file a link names. */
-function useCode(reader: CodeReader, link: CodeLink) {
+function useCode(reader: CodeReader, link: CodeLink, waiting = false) {
   const [code, setCode] = useState<Code | Error>();
+  const done = useRef<CodeLink>(undefined);
   useEffect(() => {
+    // Showing the panel again keeps the file it already has.
+    if (done.current === link) return;
     // A read for an earlier link, or after unmount, shows nothing.
-    let live = true;
-    reader.read(link).then(
-      (read) => live && setCode(read),
-      (failure) => live && setCode(readable(failure)),
+    const controller = new AbortController();
+    reader.read(link, { waiting, signal: controller.signal }).then(
+      (read) => {
+        if (controller.signal.aborted) return;
+        done.current = link;
+        setCode(read);
+      },
+      (failure) => !controller.signal.aborted && setCode(readable(failure)),
     );
-    return () => {
-      live = false;
-    };
-  }, [reader, link]);
+    return () => controller.abort();
+  }, [reader, link, waiting]);
   return code;
 }
 
@@ -126,15 +136,32 @@ export function CodeLinkLabel({ url }: { url: string }) {
 }
 
 /** How many of a link's lines a large rail card shows; the panel shows them all. */
-export const RAIL_LINES = 9;
+export const RAIL_LINES = 12;
+/** How many a small rail card shows, under a bar of one line. */
+export const SMALL_LINES = 3;
+
+const lineSpan = ({ start, end }: LineRange) => end - start + 1;
+
+/** A line link can draw either size. Code is a picture of the thing, so it
+ * prefers large, unless its lines fit the small slot, where a large card
+ * would be mostly empty. Read from the URL alone: the host asks once,
+ * before the file is read. */
+export function codeCardSizes(url: string): CardSizes {
+  const lines = parseCodeLink(url)?.lines;
+  return {
+    small: true,
+    large: { aspect: 1.6 },
+    prefer: lines && lineSpan(lines) <= SMALL_LINES ? "small" : "large",
+  };
+}
 
 const shortRef = (ref: string) => (isCommit(ref) ? ref.slice(0, 7) : ref);
 const linesLabel = ({ start, end }: LineRange) =>
   end > start ? `${start}–${end}` : `${start}`;
 
-/** A line link's card in the message's preview rail. Large shows the first
- * lines, highlighted; small is the host's card. Either opens the file in the
- * panel at those lines. */
+/** A line link's card in the message's preview rail: a bar naming the file,
+ * then its first lines, highlighted, as many as the size holds. Either size
+ * opens the file in the panel at those lines. */
 export function CodeRailCard({
   url,
   open,
@@ -191,25 +218,24 @@ function RailCard({
     ? `${link.repository} · ${shortRef(read.ref)}`
     : link.repository;
   const title = `${name}:${linesLabel(lines)}`;
-  if (!large)
-    return (
-      <SmallCard
-        url={url}
-        open={open}
-        dismiss={dismiss}
-        loading={code === undefined}
-        icon={<FileCodeIcon size={20} aria-hidden="true" />}
-        title={title}
-        caption={code instanceof Error ? code.message : where}
-      />
-    );
   const count = read ? lineCount(read.text) : 0;
   const shown = read && {
     start: lines.start,
-    end: Math.min(lines.end, count, lines.start + RAIL_LINES - 1),
+    end: Math.min(
+      lines.end,
+      count,
+      lines.start + (large ? RAIL_LINES : SMALL_LINES) - 1,
+    ),
   };
+  // The small card's bar already names the range; only the large one has room
+  // to say how much of it the panel holds beyond what shows.
+  const more = large && shown ? Math.min(lines.end, count) - shown.end : 0;
   return (
-    <div className={styles.railCard}>
+    <div
+      className={styles.railCard}
+      data-size={large ? undefined : "small"}
+      data-lines={large ? undefined : Math.min(lineSpan(lines), SMALL_LINES)}
+    >
       <a
         className={styles.railLink}
         href={url}
@@ -238,8 +264,14 @@ function RailCard({
           <span className={styles.railTitle}>{title}</span>
           <span className={styles.railWhere}>{where}</span>
         </span>
-        {/* A picture inside the link: no tab stop or region of its own. */}
-        <span className={styles.railCode} inert>
+        {/* Code scrolls sideways inside the link, with no tab stop or region
+            of its own, and stays out of the link's name. A notice stays in
+            it, to say why there's no code. */}
+        <span
+          className={styles.railCode}
+          data-more={more > 0 || undefined}
+          aria-hidden={(read && shown && lines.start <= count) || undefined}
+        >
           {code instanceof Error ? (
             <span className={styles.notice}>{code.message}</span>
           ) : read && shown && lines.start <= count ? (
@@ -249,6 +281,7 @@ function RailCard({
               contents={`${read.text.split("\n").slice(0, shown.end).join("\n")}\n`}
               label={`${read.path} ${span(shown)}`}
               lines={shown}
+              nested
             />
           ) : read ? (
             <span className={styles.notice}>
@@ -256,6 +289,13 @@ function RailCard({
             </span>
           ) : null}
         </span>
+        {more > 0 && (
+          <span className={styles.railMore}>
+            <Badge>
+              +{more} {more === 1 ? "line" : "lines"}
+            </Badge>
+          </span>
+        )}
       </a>
       {dismiss && (
         <span className={styles.railRemove}>
@@ -283,7 +323,7 @@ export function CodePanel({
 }: PanelProps & { reader: CodeReader }) {
   // The panel matches only code links.
   const link = useMemo(() => parseCodeLink(target) as CodeLink, [target]);
-  const code = useCode(reader, link);
+  const code = useCode(reader, link, usePanelShown());
   const read = code instanceof Error ? undefined : code;
   const name = read?.path.split("/").at(-1) ?? link.segments.at(-1) ?? "File";
   usePanelTabTitle(name);

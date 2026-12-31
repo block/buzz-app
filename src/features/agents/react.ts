@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { ChannelQueries } from "../relay/contracts";
+import type { ChannelList, ChannelQueries } from "../relay/contracts";
 import type { ChannelChoice } from "./attention";
 import type { Agents, Models, SessionPlace, SessionState } from "./service";
 import {
@@ -134,14 +134,18 @@ export type MentionModelChoice = Models &
     /** On Automatic (Recommended): only its session controls are offered. */
     automatic?: true;
   }>;
+const NO_CHOICES: readonly MentionModelChoice[] = Object.freeze([]);
 /** Model catalogs and session actions for the viewer's mentioned agents.
- * A single model still validates saved picks even when no control is needed. */
+ * A single model still validates saved picks even when no control is needed.
+ * With no pubkeys it follows and looks up nothing. */
 export function useMentionModels(
   pubkeys: readonly string[],
   retry = 0,
 ): readonly MentionModelChoice[] {
   const remote = useContext(MentionModelsContext);
-  const agents = useContext(AgentsContext);
+  const key = [...new Set(pubkeys)].join(":");
+  const context = useContext(AgentsContext);
+  const agents = key ? context : undefined;
   const subscribe = agents?.subscribe ?? noSubscribe;
   const snapshot = useSyncExternalStore(
     subscribe,
@@ -156,11 +160,10 @@ export function useMentionModels(
   // A plugin that adds, changes or removes a model route lists again, so
   // only routes that run are offered. The previous list stays meanwhile.
   const routes = useSyncExternalStore(
-    subscribeRoutes,
+    key ? subscribeRoutes : noSubscribe,
     routesGeneration,
     routesGeneration,
   );
-  const key = [...new Set(pubkeys)].join(":");
   const [resolved, setResolved] = useState<{
     remote: typeof remote;
     snapshot: typeof snapshot;
@@ -171,10 +174,14 @@ export function useMentionModels(
   }>();
   useEffect(() => {
     void routes;
+    if (!key) {
+      setResolved(undefined);
+      return;
+    }
     let current = true;
     void (
       remote
-        ? remote(key ? key.split(":") : []).catch(() => [])
+        ? remote(key.split(":")).catch(() => [])
         : Promise.all(
             key
               .split(":")
@@ -233,6 +240,7 @@ export function useMentionModels(
       current = false;
     };
   }, [snapshot, types, key, remote, retry, routes]);
+  if (!key) return NO_CHOICES;
   // Never offer a previous agent/config's choices while the new lookup settles.
   return resolved?.remote === remote &&
     resolved?.snapshot === snapshot &&
@@ -259,25 +267,35 @@ export function useMentionModels(
       });
 }
 
-const noList = () => undefined;
+const choiceKeys = new WeakMap<ChannelList, string>();
+function choicesKey(list: ChannelList | undefined) {
+  if (!list) return "[]";
+  let key = choiceKeys.get(list);
+  if (key === undefined) {
+    key = JSON.stringify(
+      list.channels
+        .filter((channel) => !channel.readOnly)
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    choiceKeys.set(list, key);
+  }
+  return key;
+}
 /** Channels a watch can be scoped to, by name, from the viewer's joined roster. */
 export function useChannelChoices(
   queries: ChannelQueries | undefined,
 ): readonly ChannelChoice[] {
   useEffect(() => queries?.ensureList(), [queries]);
-  const list = useSyncExternalStore(
+  // Each discovery commit is a new list; the choices change only with a
+  // writable channel's id or name, so the caller skips the other commits.
+  const snapshot = () => choicesKey(queries?.list());
+  const key = useSyncExternalStore(
     queries?.subscribeList ?? noSubscribe,
-    queries?.list ?? noList,
-    queries?.list ?? noList,
+    snapshot,
+    snapshot,
   );
-  return useMemo(
-    () =>
-      (list?.channels ?? [])
-        .filter((channel) => !channel.readOnly)
-        .map(({ id, name }) => ({ id, name }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [list],
-  );
+  return useMemo(() => JSON.parse(key) as ChannelChoice[], [key]);
 }
 
 /** The host's reads of what each local agent's next turn carries, for the

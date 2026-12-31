@@ -1,5 +1,9 @@
 import { useNamePreference } from "../../features/profiles/name-preference";
-import { useMentionDirectory } from "./useMentionDirectory";
+import {
+  useMentionDirectory,
+  useProfileEvents,
+  withCurrentHandles,
+} from "./useMentionDirectory";
 import { useMentionArchives } from "../../features/messages/use-mention-archives";
 import {
   useCallback,
@@ -25,10 +29,11 @@ import {
   FixedDirectMessage,
 } from "../../features/messages/mention-admission";
 import { mentionHistory } from "../../features/messages/mention-history";
+import { YOUR_AGENT } from "../../features/profiles/owner-label";
 import {
   directoryChanges,
   elsewhereMatches,
-  managedByDetail,
+  agentOwnerDetail,
   mentionCandidates,
   offeredElsewhere,
 } from "./mention-candidates";
@@ -36,9 +41,11 @@ import { useListedChannel } from "../../features/relay/listed-channel";
 import { useProfileGeneration } from "../../features/relay/react";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import { useNamesRevision } from "../../features/identity-names/react";
+import { pendingMentionQuery } from "./mention-query";
 import { splitChecked } from "../../features/search/checked-first";
 import {
-  useVerifiedNames,
+  namesPending,
+  useVerifiedLookup,
   withVerifiedNames,
   type VerifiedPerson,
 } from "../../features/profiles/useVerifiedNames";
@@ -386,27 +393,64 @@ export function useMentionChoices(
   const key = JSON.stringify([channelId, invite, query, open, !!roster]);
   const same = installed?.session === session && installed.key === key;
   const carried = same ? installed.people : none;
-  // Searched people the community verified carry their verified names.
-  const verified = useVerifiedNames(session, directory.people, {
-    key: query,
-    settled: !directory.loading,
-  });
-  const preference = useNamePreference();
-  const searched = useMemo(
-    () => withVerifiedNames(directory.people, verified, profiles, preference),
-    [directory.people, verified, profiles, preference],
+  // Shown rows stay while later pages load. They are kept as read and named
+  // again here, so a rename drops their old names from selection.
+  const events = useProfileEvents(
+    session,
+    carried.length ? [...directory.people, ...carried] : directory.people,
+    open,
   );
-  const people = useMemo(() => {
-    if (!carried.length) return searched;
-    const known = new Set(searched.map((person) => person.pubkey));
-    return [
-      ...searched,
-      ...carried.filter((person) => !known.has(person.pubkey)),
-    ];
-  }, [searched, carried]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new profile event can change a name or handle.
+  const read = useMemo(() => {
+    const known = new Set(directory.people.map((person) => person.pubkey));
+    return withCurrentHandles(
+      session,
+      carried.length
+        ? [
+            ...directory.people,
+            ...carried.filter((person) => !known.has(person.pubkey)),
+          ]
+        : directory.people,
+    );
+  }, [session, directory.people, carried, events]);
+  // Searched people the community verified carry their verified names.
+  const { names: verified, pending: unread } = useVerifiedLookup(
+    session,
+    read,
+    {
+      key: query,
+      settled: !directory.loading,
+      priority: "foreground",
+    },
+  );
   // Of the owner's agents from other communities, only an exact public key
   // changes which are offered, so other keystrokes keep the choice set.
   const typedKey = typedPublicKey(query);
+  // Only a query that can be a whole username, which has no spaces, can rank
+  // someone first by it, and a public key finds one person. Enter waits for
+  // just these (see `spacePending`).
+  const verifying =
+    unread &&
+    typedKey === undefined &&
+    !/\s/.test(query) &&
+    pendingMentionQuery(query);
+  const preference = useNamePreference();
+  const people = useMemo(
+    () =>
+      withVerifiedNames(
+        // Shown rows never move, so new people wait for their verified names,
+        // which can rank them first (README sections 4 and 6).
+        verifying
+          ? read.filter(({ pubkey }) =>
+              carried.some((person) => person.pubkey === pubkey),
+            )
+          : read,
+        verified,
+        profiles,
+        preference,
+      ),
+    [read, verifying, carried, verified, profiles, preference],
+  );
   const current = useCallback(
     () =>
       namedCandidates(
@@ -495,7 +539,7 @@ export function useMentionChoices(
   let rows = same ? installed.rows : undefined;
   if (!same && installed) install(undefined);
   // Only choices the query can match; ranking reads no others.
-  // "Managed by" names only an attested owner, and only an attested owner
+  // The owner detail names only an attested owner, and only an attested owner
   // makes an agent the viewer's. Attestation settles after the profile lands
   // and notifies without a new snapshot, so read it here, not in the cached
   // candidates.
@@ -580,16 +624,17 @@ export function useMentionChoices(
     () =>
       new Map([
         ...[...owners].flatMap(([key, owner]) => {
-          const label = managedByDetail(owner, session.viewer, profiles);
+          const label = agentOwnerDetail(owner, session.viewer, profiles);
           return label ? [[key, label] as const] : [];
         }),
+        ...[...attestedMine].map((key) => [key, YOUR_AGENT] as const),
         ...(unlisted
           ? unlisted
               .split(":")
               .map((key) => [key, "Not in your Agents list"] as const)
           : []),
       ]),
-    [owners, profiles, session.viewer, unlisted],
+    [owners, attestedMine, profiles, session.viewer, unlisted],
   );
   const matches = matchingMentions(candidates, query);
   // Ranking needs only the rows that can show.
@@ -683,7 +728,7 @@ export function useMentionChoices(
         rows,
         people: [
           ...carried,
-          ...people.filter(
+          ...read.filter(
             (person) =>
               addedKeys.has(person.pubkey) &&
               !carried.some((kept) => kept.pubkey === person.pubkey),
@@ -692,12 +737,15 @@ export function useMentionChoices(
       });
     }
   }
+  // Directory people still waiting for their verified names may be
+  // namesakes, so their page is not yet complete.
   const complete =
     !held &&
     !directory.loading &&
     !directory.error &&
     !directory.more &&
-    !directory.tooShort;
+    !directory.tooShort &&
+    !namesPending(session, directory.people);
   return useMemo(() => {
     const evidence = { pending, missingNames, complete };
     const live = byKey(candidates);
@@ -723,7 +771,12 @@ export function useMentionChoices(
     });
     return {
       choices,
-      directory: { ...directory, people },
+      // People waiting for their names are still arriving.
+      directory: {
+        ...directory,
+        people,
+        loading: directory.loading || (verifying && !directory.error),
+      },
       profiles,
       managedBy,
       list,
@@ -757,6 +810,7 @@ export function useMentionChoices(
     rows,
     directory,
     people,
+    verifying,
     candidates,
     local,
     localKeys,
@@ -775,4 +829,11 @@ export function useMentionChoices(
     current,
     complete,
   ]);
+}
+
+/** Hold recovery demand for the agent list while a chooser is actively shown. */
+export function useAgentRecovery(session: ComposerSession, active: boolean) {
+  useEffect(() => {
+    if (active) return session.agentChoices.retain({ recovery: true });
+  }, [session, active]);
 }

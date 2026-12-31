@@ -32,6 +32,7 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
+| Discarding unsaved changes | `DiscardChanges` for a separate confirmation; `useDiscardStep` inside a stepped `Dialog` |
 | Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | Capacity in use | `Meter` |
@@ -39,6 +40,7 @@ and token in both themes.
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| A card in content with independent links or controls | `ContentCardSection` around the controls |
 | A card under a message for a link | `SmallCard` in the preview rail; see [Preview rail](#preview-rail) |
 | A row of items that scrolls sideways | `ScrollRow`; it snaps, drags and keeps the next item peeking past the edge |
 | An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
@@ -96,14 +98,15 @@ masonry below. Its files and audio clips follow in one `ScrollRow`, in the
 order it attaches them, and its link-preview cards come last in the same row,
 in the order the message names them: what the message carries beyond its text
 comes before the links it repeats.
-The rail gives the host's file and audio cards, and every card whose renderer
-sets `rail: true`, the same small slot: 58px tall at the default text size,
+The rail gives the host's file and audio cards, and every card a plugin's
+renderer draws, the same small slot: 58px tall at the default text size,
 growing with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height`
 and `--rail-small-width` on the rail. The slot clips whatever draws past it.
 Under the viewer's own bubble the cards end at its edge, as the bubble does; a
 row too wide to fit starts at its first card and scrolls. Compact mode and the
 composer start them at the start edge. In the composer, a draft's link cards
-lead its attachment row, which keeps its images and videos as compact tiles.
+follow its attachments in one row, which keeps its images and videos as
+compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
 In a sent message, a card with its row to itself grows up to 40rem, or the
@@ -130,7 +133,7 @@ the only rail card with two.
   dismissed.
 - Forms, comments, confirm steps and **Show more** go in the card's panel.
   Clicking the card opens it.
-- Renderers without `rail` keep the size they draw.
+- A renderer that draws nothing leaves no card, slot or gap.
 
 A sent message's photos, with any videos among them, sit in a masonry box
 15rem (`--rail-large-height`) tall, whatever the column's width. When they
@@ -148,13 +151,15 @@ beside them keep their full-size players, and a lone photo keeps its own
 frame, so a small one isn't enlarged nor a panorama cropped. Hosts with no
 gallery, forwards and the details reader keep the attachment list.
 
-A rail renderer's `sizes(url)` can let a link's card draw large: 15rem
+A renderer's `sizes(url)` declares which sizes a link's card can draw, and
+the host chooses per place. In a sent message a card is large when it can
+only be large or prefers large, and small otherwise: 15rem
 (`--rail-large-height`) tall and as wide as its declared shape held between
-0.6 and 2, narrowed to the column. A card is large when it can only be
-large or prefers large, and small otherwise. Large cards get a rail of their
-own, so small cards, file and audio cards included, never sit beside one: in
-a message the large rail comes after the photos and the small rail, and in
-the composer it sits above the draft's other attachments. The size comes from what the renderers
+0.6 and 2, narrowed to the column. Large cards get a rail of their own, so
+small cards, file and audio cards included, never sit beside one; it comes
+after the photos and the small rail. A draft draws every card small, in one
+row below the text: attachments first, then a rule, then link cards, so the
+text keeps the composer's room. The size comes from what the renderers
 declare, so it is right on the first frame and never changes.
 
 ## Introductions
@@ -281,6 +286,11 @@ Humans are circles and agents are squircles: `Avatar shape="circle"` or
 `shape="squircle"`, chosen from domain data, never guessed from a name or
 picture. Format public-key labels with `src/shared/identity/public-key.ts`; don't
 slice keys by hand.
+
+To play an animated picture once over its still, pass the decoded play as
+`animation` (`ProfileBackdrop` takes the same prop). `Avatar` keeps `src`
+mounted, hides it and the initials while the play shows, and crossfades back
+when it is `ending`. Features own when a play starts and Reduce Motion.
 
 ## Icons
 

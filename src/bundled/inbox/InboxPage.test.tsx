@@ -2,6 +2,7 @@ const emptyPanels: never[] = [];
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { ReadError } from "../../features/relay/errors";
 import { cloneElement, StrictMode, type ReactElement } from "react";
 import {
   act,
@@ -72,8 +73,40 @@ const activityEntry = {
   attempt: {},
 };
 composerDOMFixture();
-beforeEach(() => localStorage.clear());
 stubAvatarBrowserApis();
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.parentElement;
+    },
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        // Supply viewport and row sizes for virtua in jsdom; real scrolling is covered in browsers.
+        queueMicrotask(() =>
+          this.callback(
+            [
+              {
+                target,
+                contentRect: {
+                  width: 400,
+                  height: target.hasAttribute("data-preview-scroll") ? 800 : 68,
+                },
+              } as ResizeObserverEntry,
+            ],
+            this as unknown as ResizeObserver,
+          ),
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
 HTMLElement.prototype.scrollIntoView = vi.fn();
 afterEach(() => {
   cleanup();
@@ -243,6 +276,37 @@ it("does not override a scroll made before the list's rows arrive", async () => 
   act(() => h.emit([mention]));
   await waitFor(() => expect(rows()).toHaveLength(1));
   expect(scroller()?.scrollTop).toBe(40);
+});
+
+it("says a preview's name wasn't notified only when its message didn't notify them, not in a thread reply's channel copy", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view);
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const rowWith = (text: string) =>
+    rows().find((row) => row.textContent?.includes(text));
+  const notNotified = (text: string) => {
+    const row = rowWith(text);
+    return row && within(row).queryByTitle("Alice wasn't notified");
+  };
+  // A thread reply's channel copy keeps every name as a reference, including
+  // the people the reply notified.
+  const copy = message(h.alice, "dm-room", "@Alice is getting copied", 30, [
+    ["buzz:sent-from-thread", "d".repeat(64)],
+    ["mention", h.alice.pubkey],
+  ]);
+  h.addEvent(copy);
+  act(() => h.emit([copy]));
+  await waitFor(() => expect(rowWith("is getting copied")).toBeDefined());
+  expect(rowWith("is getting copied")).toHaveTextContent("Alice");
+  expect(notNotified("is getting copied")).toBeNull();
+  const quiet = message(h.alice, "dm-room", "@Alice is named quietly", 31, [
+    ["mention", h.alice.pubkey],
+  ]);
+  h.addEvent(quiet);
+  act(() => h.emit([quiet]));
+  await waitFor(() =>
+    expect(notNotified("is named quietly")).toHaveTextContent("Alice"),
+  );
 });
 
 it("keeps a saved offset off a list the user refilters", async () => {
@@ -846,6 +910,30 @@ it("shows the card's connection and read failures with their recovery", async ()
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("asks again for a card name whose read failed when the channel list refreshes", async () => {
+  let offline = true;
+  let failed = 0;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!offline || !filter.kinds?.includes(0)) return;
+      failed++;
+      throw new Error("profiles offline");
+    },
+  });
+  h.addEvent(profile(h.late, { name: "Late person" }));
+  h.addEvent(
+    message(h.late, "room", "Late mention", 30, [["p", h.viewer.pubkey]]),
+  );
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  await waitFor(() => expect(failed).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(screen.queryByText(/Late person/)).not.toBeInTheDocument();
+  offline = false;
+  act(() => h.owner.session.channels.refreshList?.());
+  expect(await screen.findByText(/Late person/)).toBeInTheDocument();
+});
+
 it("refreshes the card's failed activity once its roster Retry recovers", async () => {
   const h = fixture();
   render(previewAt(h));
@@ -912,6 +1000,335 @@ it.each([true, false])(
   },
 );
 
+it("keeps the card's rows while reconnecting and refreshes once the connection returns", async () => {
+  const h = fixture();
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(2));
+  act(() => h.live("connected"));
+  await waitFor(() =>
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+  );
+  const reconnecting = () =>
+    screen.queryByText(
+      "Reconnecting. Activity refreshes when the connection is back.",
+    );
+  act(() => h.live("retrying"));
+  expect(reconnecting()).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(previewRows()).toHaveLength(2);
+  // Refresh leaves once activity is fresh; its focus moves to the card.
+  screen.getByRole("button", { name: "Refresh" }).focus();
+  const reads = h.evidenceReads();
+  act(() => h.live("connected"));
+  await waitFor(() => expect(reconnecting()).not.toBeInTheDocument());
+  expect(h.evidenceReads()).toBeGreaterThan(reads);
+  expect(previewRows()).toHaveLength(2);
+  expect(screen.getByRole("switch", { name: "Unread only" })).toHaveFocus();
+});
+
+it.each(["page", "card"])(
+  "a failure that replaces a focused Refresh on the %s takes its focus on Retry",
+  async (host) => {
+    const h = fixture();
+    render(host === "page" ? h.view : previewAt(h));
+    act(() => h.live("connected"));
+    await waitFor(() =>
+      expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+    );
+    act(() => h.live("retrying"));
+    screen.getByRole("button", { name: "Refresh" }).focus();
+    act(() => h.failSync("read state denied"));
+    expect(
+      screen.getByRole("button", { name: "Retry activity" }),
+    ).toHaveFocus();
+  },
+);
+
+it.each(["page", "card"])(
+  "keeps a focused Refresh on the %s while recovery retries the roster",
+  async (host) => {
+    let armed = false;
+    let rosterReads = 0;
+    let release!: () => void;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed || !filter.kinds?.includes(39002)) return;
+        rosterReads++;
+        if (rosterReads === 1) throw timeout();
+        // Recovery's retry is held open, then times out again.
+        if (rosterReads === 2)
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          }).then(() => {
+            throw timeout();
+          });
+      },
+    });
+    const session = h.owner.session;
+    render(host === "page" ? h.view : previewAt(h));
+    act(() => h.live("connected"));
+    await waitFor(() =>
+      expect(session.inboxFeed.snapshot().status).toBe("ready"),
+    );
+    await waitFor(() =>
+      expect(session.inboxFeed.reactions.snapshot().status).toBe("ready"),
+    );
+    vi.useFakeTimers();
+    try {
+      armed = true;
+      act(() => session.channels.refreshList?.());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const refresh = screen.getByRole("button", { name: "Refresh" });
+      refresh.focus();
+      await act(() => vi.advanceTimersByTimeAsync(1_010));
+      expect(rosterReads).toBe(2);
+      expect(refresh).toHaveFocus();
+      release();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("the card's Refresh reads activity without Retry's read-state sync", async () => {
+  const h = fixture();
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(2));
+  act(() => h.live("connected"));
+  await waitFor(() =>
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+  );
+  act(() => h.live("retrying"));
+  const reads = h.evidenceReads();
+  const snapshots = h.snapshotReads();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(h.evidenceReads()).toBeGreaterThan(reads));
+  await act(async () => {});
+  expect(h.snapshotReads() - snapshots).toBe(1);
+});
+
+const timeout = () => new ReadError("unavailable", "Relay read timed out");
+
+it.each([
+  ["reactions", false],
+  ["reactions", true],
+  ["target", true],
+] as const)(
+  "offers Retry after late %s timeout (background start: %s)",
+  async (path, background) => {
+    let first = 0,
+      targets = 0,
+      overlays = 0;
+    let armed = false;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed) return;
+        if (filter["#p"] && filter.kinds?.includes(7)) {
+          first++;
+          if (background && first <= 4) throw timeout();
+        }
+        if (filter.ids && filter.kinds?.includes(40008)) {
+          targets++;
+          if (path === "target") throw timeout();
+        }
+        if (filter["#e"] && filter.kinds?.includes(40003)) {
+          overlays++;
+          throw timeout();
+        }
+      },
+    });
+    if (!h.root) throw new Error("Missing fixture root");
+    h.addEvent(
+      signed(h.alice, {
+        kind: 7,
+        content: "❤️",
+        created_at: 23,
+        tags: [
+          ["e", h.root.id],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    render(previewAt(h));
+    // Session recovery owns reads that start after the first reconnect refresh.
+    act(() => h.live("connected"));
+    const feed = h.owner.session.inboxFeed;
+    await waitFor(() => expect(feed.snapshot().status).toBe("ready"));
+    await waitFor(() => expect(feed.reactions.snapshot().status).toBe("ready"));
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      armed = true;
+      act(() => void feed.reactions.refresh());
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect([first, targets, overlays]).toEqual([
+        background ? 5 : 1,
+        path === "target" ? 4 : 1,
+        path === "target" ? 0 : 4,
+      ]);
+      expect(
+        screen.getByRole("button", { name: "Retry activity" }),
+      ).toBeInTheDocument();
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "recovers by itself from late feed timeouts (background start: %s)",
+  async (background) => {
+    let first = 0,
+      updates = 0;
+    let armed = false;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed) return;
+        if (filter["#p"] && filter.kinds?.includes(9)) {
+          first++;
+          if (background && first <= 4) throw timeout();
+        }
+        if (filter["#e"] && filter.kinds?.includes(40003)) {
+          updates++;
+          throw timeout();
+        }
+      },
+    });
+    render(previewAt(h));
+    // Session recovery owns reads that start after the first reconnect refresh.
+    act(() => h.live("connected"));
+    const feed = h.owner.session.inboxFeed;
+    await waitFor(() => expect(feed.snapshot().status).toBe("ready"));
+    await waitFor(() => expect(feed.reactions.snapshot().status).toBe("ready"));
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      armed = true;
+      act(() => void feed.refresh());
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      // Four quick attempts at the read that failed, then one per recovery tick.
+      expect([first, updates]).toEqual(background ? [11, 7] : [8, 11]);
+      expect(previewRows()).toHaveLength(2);
+      expect(
+        screen.getByRole("button", { name: "Refresh" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Retry activity" }),
+      ).not.toBeInTheDocument();
+      armed = false;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(feed.snapshot().status).toBe("ready");
+      expect(
+        screen.queryByRole("button", { name: "Refresh" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("loads each failed Activity feed once on first connection", async () => {
+  let offline = true;
+  const reads = [0, 0];
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!filter["#p"]) return;
+      const index = filter.kinds?.includes(7)
+        ? 1
+        : filter.kinds?.includes(9)
+          ? 0
+          : -1;
+      if (index < 0) return;
+      reads[index] = (reads[index] ?? 0) + 1;
+      if (offline) throw timeout();
+    },
+  });
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    const feed = h.owner.session.inboxFeed;
+    void feed.refresh();
+    void feed.reactions.refresh();
+    await vi.advanceTimersByTimeAsync(5250);
+    expect(reads).toEqual([4, 4]);
+    // Before the first reconnect refresh, a failure keeps Retry: that refresh
+    // reads both feeds, so timed recovery does not read them beside it.
+    expect(feed.snapshot().transient).toBeUndefined();
+    expect(feed.reactions.snapshot().transient).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(reads).toEqual([4, 4]);
+    offline = false;
+    h.live("connected");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toEqual([5, 5]);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(reads).toEqual([5, 5]);
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("retries a timed-out card read quietly while connected, but shows a real failure beside it", async () => {
+  let offline = false;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (offline && filter["#p"] && filter.kinds?.includes(9)) throw timeout();
+    },
+  });
+  render(previewAt(h));
+  act(() => h.live("connected"));
+  await waitFor(() => expect(previewRows()).toHaveLength(2));
+  await waitFor(() =>
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+  );
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    offline = true;
+    act(() => void h.owner.session.inboxFeed.refresh());
+    // The read's own quiet retries run out, then session recovery owns it.
+    await act(() => vi.advanceTimersByTimeAsync(5250));
+    expect(h.owner.session.inboxFeed.snapshot()).toMatchObject({
+      status: "error",
+      transient: true,
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Reconnecting. Activity refreshes when the connection is back.",
+      ),
+    ).toBeInTheDocument();
+    expect(previewRows()).toHaveLength(2);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    refresh.focus();
+    offline = false;
+    const release = h.holdAddressed();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(refresh).toHaveFocus();
+    // A failure retrying cannot fix outranks the one recovery retries.
+    act(() => h.failSync("read state offline"));
+    expect(screen.getByRole("alert")).toHaveTextContent("read state offline");
+    act(() => h.failSync());
+    release();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(
+      screen.queryByText(
+        "Reconnecting. Activity refreshes when the connection is back.",
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it("retries the card's connection, activity and read-state failures", async () => {
   const h = fixture();
   const view = render(previewAt(h));
@@ -925,6 +1342,8 @@ it("retries the card's connection, activity and read-state failures", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "auxiliary history unavailable",
   );
+  // The rows stay beside the failure.
+  expect(previewRows()).toHaveLength(2);
   h.failAux(false);
   fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
   await waitFor(() => expect(h.retrySync).toHaveBeenCalledOnce());
@@ -978,6 +1397,7 @@ it("retries the card's connection, activity and read-state failures", async () =
 
 function fixture(
   options: {
+    beforeQuery?: (filter: ReadFilter) => void | Promise<void>;
     failRoster?: boolean;
     archivedChannel?: boolean;
     withDm?: boolean;
@@ -1024,6 +1444,7 @@ function fixture(
   let addressedGate: Promise<void> | undefined;
   let releaseAddressed = () => {};
   let failAux = false;
+  let snapshotReads = 0;
   let auxGate: Promise<void> | undefined;
   let releaseAux = () => {};
   const historyFailures = new Set<string>();
@@ -1075,6 +1496,7 @@ function fixture(
   let hold: Promise<void> | undefined;
   let saveStarted = false;
   let emit: (events: readonly RelayEvent[]) => void = () => {};
+  let liveState: (status: "connected" | "retrying") => void = () => {};
   const roots = [message(viewer, "room", "Our discussion", 20)];
   const mention = message(alice, "room", "Please review **this**", 21, [
     ["p", viewer.pubkey],
@@ -1200,6 +1622,9 @@ function fixture(
           }
         : {}),
       query: async (filters) => {
+        for (const filter of filters) await options.beforeQuery?.(filter);
+        if (filters.some((filter) => filter.kinds?.includes(30078)))
+          snapshotReads++;
         if (
           filters.some(
             (filter) =>
@@ -1278,6 +1703,10 @@ function fixture(
         if (options.memberAgents)
           callbacks.state({ status: "connected", routes: [] });
         emit = callbacks.receive;
+        liveState = (status) => {
+          callbacks.state({ status, routes: [] });
+          if (status === "connected") callbacks.established?.(undefined);
+        };
         return { update() {}, retry() {}, dispose() {} };
       },
       ...(options.readCapability === "unsupported"
@@ -1469,6 +1898,8 @@ function fixture(
     failAux(value = true) {
       failAux = value;
     },
+    live: (status: "connected" | "retrying") => liveState(status),
+    snapshotReads: () => snapshotReads,
     threadRequests,
     exactRequests,
     published,
@@ -2428,7 +2859,7 @@ it("distinguishes same-sender thread choices by their visible safe preview", asy
   }
 });
 
-it("renders all loaded rows without pagination while preserving unread filtering", async () => {
+it("virtualizes long loaded lists without pagination while preserving unread filtering", async () => {
   const h = fixture();
   const extra = Array.from({ length: 49 }, (_, index) =>
     message(h.alice, "room", `Additional mention ${index}`, 100 + index, [
@@ -2444,7 +2875,11 @@ it("renders all loaded rows without pagination while preserving unread filtering
       screen.queryByText("Checking recent activity…"),
     ).not.toBeInTheDocument(),
   );
-  expect(rows()).toHaveLength(51);
+  const initialRows = rows();
+  expect(initialRows.length).toBeGreaterThan(0);
+  expect(initialRows.length).toBeLessThan(51);
+  expect(initialRows[0]).toHaveAttribute("aria-setsize", "51");
+  expect(initialRows[0]).toHaveAttribute("aria-posinset", "1");
   expect(
     screen.queryByRole("button", { name: "Show more" }),
   ).not.toBeInTheDocument();
@@ -2457,7 +2892,10 @@ it("renders all loaded rows without pagination while preserving unread filtering
     screen.queryByRole("button", { name: "Show more" }),
   ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("switch", { name: "Unread" }));
-  expect(rows()).toHaveLength(51);
+  await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  const restoredRows = rows();
+  expect(restoredRows.length).toBeLessThan(51);
+  expect(restoredRows[0]).toHaveAttribute("aria-setsize", "51");
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 });
 
@@ -2597,6 +3035,140 @@ it.each(["button", "menu"] as const)(
   },
 );
 
+it("follows and unfollows a row's thread from its menu", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view, { wrapper: ToastProvider });
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const row = (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    return within(item).getByRole("button", { name: /^Open / });
+  };
+  const choose = async (preview: string, action: string) => {
+    fireEvent.contextMenu(row(preview));
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+  };
+  // Replying in a thread follows it; leaving drops its replies from Activity,
+  // and focus moves to the next row.
+  const next =
+    rows()[
+      rows().findIndex((item) =>
+        item.textContent?.includes("A thread update"),
+      ) + 1
+    ];
+  row("A thread update").focus();
+  await choose("A thread update", "Unfollow thread");
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  if (!next) throw new Error("Missing the row after A thread update");
+  await waitFor(() =>
+    expect(within(next).getByRole("button", { name: /^Open / })).toHaveFocus(),
+  );
+  // A channel message offers to follow the thread it would start.
+  await choose("Please review", "Follow thread");
+  await waitFor(() =>
+    expect(h.session.unread.following("room", h.mention.id)).toBe(true),
+  );
+  fireEvent.contextMenu(row("Please review"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Unfollow thread" }),
+  ).toBeInTheDocument();
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  // A DM has no threads to follow, as in its messages' own menu.
+  fireEvent.contextMenu(row("A direct reply"));
+  await screen.findByRole("menuitem", { name: /^Mark as/ });
+  expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+});
+
+it("a slow Unfollow keeps focus on the row the user moved to", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view, { wrapper: ToastProvider });
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const row = (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    return within(item).getByRole("button", { name: /^Open / });
+  };
+  let save!: () => Promise<void>;
+  const follow = h.session.unread.follow.bind(h.session.unread);
+  vi.spyOn(h.session.unread, "follow").mockImplementation(
+    (...args) =>
+      new Promise((resolve, reject) => {
+        save = () => follow(...args).then(resolve, reject);
+      }),
+  );
+  row("A thread update").focus();
+  fireEvent.contextMenu(row("A thread update"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Unfollow thread" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  row("A direct reply").focus();
+  await act(save);
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  // Let every layout pass and focus handoff settle before checking.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(row("A direct reply")).toHaveFocus();
+});
+
+it("a Solo chat's timeline row offers no follow, while its threads do", async () => {
+  const h = fixture({ soloChannel: true });
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  const menuFor = async (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    fireEvent.contextMenu(within(item).getByRole("button", { name: /^Open / }));
+    await screen.findByRole("menuitem", { name: /^Mark as/ });
+  };
+  const close = async () => {
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+  };
+  // The timeline groups unrelated top-level messages, so no one root fits.
+  await menuFor("Please review");
+  expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+  await close();
+  await menuFor("A thread update");
+  expect(
+    screen.getByRole("menuitem", { name: "Unfollow thread" }),
+  ).toBeInTheDocument();
+});
+
+it("a stale Follow thread does nothing when the thread is already followed", async () => {
+  const h = fixture();
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  const item = rows().find((entry) =>
+    entry.textContent?.includes("Please review"),
+  );
+  if (!item) throw new Error("Missing mention row");
+  fireEvent.contextMenu(within(item).getByRole("button", { name: /^Open / }));
+  const follow = await screen.findByRole("menuitem", { name: "Follow thread" });
+  // Another window follows it while this menu is open.
+  await h.session.unread.follow("room", h.mention.id, true);
+  const save = vi.spyOn(h.session.unread, "follow");
+  fireEvent.click(follow);
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(h.session.unread.following("room", h.mention.id)).toBe(true);
+});
+
 it("with Unread off, Mark as read offers no Undo and keeps focus on its row", async () => {
   const h = fixture();
   render(h.view, { wrapper: ToastProvider });
@@ -2695,7 +3267,7 @@ it("Mark as read under Unread moves focus to the next row as its row leaves", as
   );
 });
 
-it("a saving read leaves an unread row's one action in its menu, disabled", async () => {
+it("a saving read leaves an unread row's read action in its menu, disabled", async () => {
   const h = fixture();
   render(h.view);
   await waitFor(() => expect(rows()).toHaveLength(2));
@@ -2712,13 +3284,15 @@ it("a saving read leaves an unread row's one action in its menu, disabled", asyn
     ).toBeInTheDocument();
     const action = await openRowMenu("context", "Mark as read");
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getAllByRole("menuitem")).toEqual([action]);
+    expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+      action,
+    ]);
   } finally {
     await act(async () => release());
   }
 });
 
-// The menu's action is the one that applied when it opened. A row that changes
+// The menu's read action is the one that applied when it opened. A row that changes
 // state under the open menu keeps that item, disabled, rather than reversing
 // it under the pointer.
 it.each(["context", "keyboard"] as const)(
@@ -2750,7 +3324,9 @@ it.each(["context", "keyboard"] as const)(
     // The open menu hides the page from role queries, so read the row's state.
     await waitFor(() => expect(row).toHaveAttribute("data-unread"));
     expect(row).toBeInTheDocument();
-    expect(screen.getAllByRole("menuitem")).toEqual([action]);
+    expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+      action,
+    ]);
     expect(action).toHaveTextContent("Mark as unread");
     expect(action).toHaveAttribute("aria-disabled", "true");
     const before = h.journal();
@@ -2773,7 +3349,9 @@ it("a row read elsewhere under its open menu leaves Mark as read in place, disab
   await markRead(h, "room");
   await waitFor(() => expect(row).not.toHaveAttribute("data-unread"));
   expect(row).toBeInTheDocument();
-  expect(screen.getAllByRole("menuitem")).toEqual([action]);
+  expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+    action,
+  ]);
   expect(action).toHaveTextContent("Mark as read");
   expect(action).toHaveAttribute("aria-disabled", "true");
   const before = h.journal();
@@ -2911,6 +3489,7 @@ it.each([false, true])(
       {
         target: { kind: "thread", channelId: "room", rootId: root.id },
         messageId: child.id,
+        wholeItem: true,
       },
     ]);
     const release = h.holdSave();
@@ -3235,9 +3814,7 @@ it.each([true, false])(
       retry.focus();
       await user.keyboard("{Enter}");
       await waitFor(() =>
-        expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(
-          h.mention.id,
-        ),
+        expect(h.owner.session.inboxFeed.snapshot().status).toBe("loading"),
       );
       expect(retry).toHaveFocus();
       expect(retry).toHaveAttribute("aria-disabled", "true");
@@ -3962,137 +4539,61 @@ it("keeps the captured reply selected when its older root is verified", async ()
   expect(h.open).not.toHaveBeenCalled();
 });
 
-it("a Solo chat row previewing unfinished workflow output that is not its evidence shows its placeholder", async () => {
-  const h = fixture({ soloChannel: true });
-  // Output attributed to the viewer without a workflow mention is not Inbox
-  // evidence, but the addressed feed still settles its stored overlays.
-  const output = signed(h.relayKey, {
-    kind: 9,
-    content: "OLD BODY",
-    created_at: 39,
-    tags: [
-      ["h", "room"],
-      ["p", h.viewer.pubkey],
-      ["buzz:workflow", "true"],
-      ["buzz:workflow-owner", h.viewer.pubkey],
-    ],
-  });
-  // Fill the bounded addressed page so the row's own mention stays settled.
-  h.events.unshift(
-    output,
-    ...Array.from({ length: 49 }, (_, i) =>
-      message(h.viewer, "room", `Note ${i}`, 1 + i, [["p", h.viewer.pubkey]]),
-    ),
-  );
-  const release = h.holdAux();
-  render(h.view);
-  act(() => h.emit([output]));
-  const timeline = () => {
-    const row = rows().find(
-      (item) => !item.textContent?.includes("A thread update"),
-    );
-    if (!row) throw Error("Missing timeline row");
-    return row;
-  };
-  try {
-    await waitFor(() =>
-      expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(
-        output.id,
-      ),
-    );
-    expect(h.owner.session.inboxFeed.snapshot().incomplete).not.toContain(
-      h.mention.id,
-    );
-    await waitFor(() =>
-      expect(timeline()).toHaveTextContent("Preview updating…"),
-    );
-    expect(timeline()).not.toHaveTextContent("OLD BODY");
-    h.failAux();
-  } finally {
-    await act(async () => release());
-  }
-  await waitFor(() =>
-    expect(timeline()).toHaveTextContent(
-      "Preview unavailable. Retry activity.",
-    ),
-  );
-  expect(timeline()).not.toHaveTextContent("OLD BODY");
-});
-
-it("shows only the exact unfinished row's placeholder through held edits and retry, never an unverified body", async () => {
+it("keeps every shown preview through a held and failed refresh, then shows the settled edit", async () => {
   const h = fixture();
-  const old = message(h.alice, "room", "OLD BODY", 39, [
-    ["p", h.viewer.pubkey],
-  ]);
-  const edit = signed(h.alice, {
-    kind: 40003,
-    content: "CURRENT BODY",
-    created_at: 40,
-    tags: [
-      ["h", "room"],
-      ["e", old.id],
-    ],
-  });
-  h.events.push(old, edit);
-  const release = h.holdAux();
   render(h.view);
-  try {
-    await waitFor(() =>
-      expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(old.id),
-    );
-    const unfinished = rows().find((row) =>
-      row.textContent?.includes("Preview updating…"),
-    );
-    if (!unfinished) throw Error("Missing pending preview row");
-    expect(unfinished).not.toHaveTextContent("OLD BODY");
-    expect(
-      within(unfinished).getByRole("button", { name: /^Open / }),
-    ).toHaveAccessibleDescription("Preview updating…");
-    const unaffected = rows().find((row) =>
-      row.textContent?.includes("A thread update"),
-    );
-    expect(unaffected).toBeDefined();
-    expect(unaffected).not.toHaveTextContent("Preview updating…");
-    fireEvent.click(within(unfinished).getByRole("button", { name: /^Open / }));
-    expect(
-      screen.getByRole("button", {
-        name: /^Open /,
-        current: "page",
-      }),
-    ).toHaveAccessibleDescription("Preview updating…");
-    expect(unfinished).not.toHaveTextContent("OLD BODY");
-    h.failAux();
-  } finally {
-    await act(async () => release());
-  }
   await waitFor(() =>
-    expect(
-      screen.getByRole("button", {
-        name: /^Open /,
-        current: "page",
-      }),
-    ).toHaveAccessibleDescription("Preview unavailable. Retry activity."),
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
   );
+  const previews = () => rows().map((row) => row.textContent);
+  const before = previews();
+  expect(before).toHaveLength(2);
+  h.events.push(
+    signed(h.alice, {
+      kind: 40003,
+      content: "CURRENT BODY",
+      created_at: 40,
+      tags: [
+        ["h", "room"],
+        ["e", h.mention.id],
+      ],
+    }),
+  );
+  const seen: unknown[] = [];
+  const observer = new MutationObserver(() => seen.push(previews()));
+  observer.observe(screen.getByRole("list", { name: "Activity" }), {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  try {
+    const release = h.holdAux();
+    let refreshed = Promise.resolve();
+    act(() => {
+      refreshed = h.owner.session.inboxFeed.refresh();
+    });
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("loading");
+    h.failAux();
+    await act(async () => {
+      release();
+      await refreshed;
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "auxiliary history unavailable",
+    );
+    expect(previews()).toEqual(before);
+    for (const shown of seen) expect(shown).toEqual(before);
+  } finally {
+    observer.disconnect();
+  }
   h.failAux(false);
   fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
   await waitFor(() =>
-    expect(h.owner.session.inboxFeed.snapshot()).toMatchObject({
-      status: "ready",
-      incomplete: [],
-    }),
+    expect(
+      rows().some((row) => row.textContent?.includes("CURRENT BODY")),
+    ).toBe(true),
   );
-  expect(
-    screen.getByRole("button", {
-      name: /^Open /,
-      current: "page",
-    }),
-  ).toHaveAccessibleDescription("CURRENT BODY");
-  expect(rows().some((row) => row.textContent?.includes("CURRENT BODY"))).toBe(
-    true,
-  );
-  expect(rows().some((row) => row.textContent?.includes("OLD BODY"))).toBe(
-    false,
-  );
+  expect(rows()).toHaveLength(2);
 });
 
 it("freezes the top-level origin coordinate when read-state switches representative to a reply", async () => {
@@ -4162,63 +4663,6 @@ it("retires a deleted selected row", async () => {
     ).toBe(false),
   );
   expect(rows().some((row) => row.hasAttribute("data-selected"))).toBe(false);
-});
-
-it("keeps the exact selected group visibly incomplete when a held reply regroups under an older root", async () => {
-  const h = fixture();
-  const root = message(h.alice, "room", "Older root", 29);
-  const reply = message(h.alice, "room", "ORIGINAL REPLY", 30, [
-    ["p", h.viewer.pubkey],
-    ["e", root.id, "", "reply"],
-  ]);
-  const edit = signed(h.alice, {
-    kind: 40003,
-    content: "Edited reply",
-    created_at: 31,
-    tags: [
-      ["h", "room"],
-      ["e", reply.id],
-    ],
-  });
-  h.addEvent(reply);
-  h.addEvent(edit);
-  const release = h.holdAux();
-  render(h.view);
-  try {
-    await waitFor(() =>
-      expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(
-        reply.id,
-      ),
-    );
-    const original = rows().find((row) =>
-      row.textContent?.includes("Preview updating…"),
-    );
-    if (!original) throw Error("No pending orphan reply");
-    fireEvent.click(within(original).getByRole("button", { name: /^Open / }));
-    act(() => h.emit([root]));
-    expect(
-      h.owner.session.unread
-        .inbox()
-        .items.some(
-          (row) =>
-            row.id === `room:${root.id}` && row.messageIds.includes(reply.id),
-        ),
-    ).toBe(true);
-    const selected = screen.getByRole("button", {
-      name: /^Open /,
-      current: "page",
-    });
-    expect(selected).toHaveAccessibleDescription("Preview updating…");
-    expect(selected.closest("li")).not.toHaveTextContent("ORIGINAL REPLY");
-  } finally {
-    await act(async () => release());
-  }
-  await waitFor(() =>
-    expect(h.owner.session.inboxFeed.snapshot().incomplete).toEqual([]),
-  );
-  expect(rows().some((row) => row.textContent?.includes("Edited reply"))).toBe(
-    true,
-  );
 });
 
 it("retries the remaining captured prefix after a harmless new reply while the second save fails", async () => {
@@ -4370,9 +4814,7 @@ it("Retry with a ready roster waits for both evidence reads before retrying sync
   try {
     fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
     await waitFor(() =>
-      expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(
-        h.mention.id,
-      ),
+      expect(h.owner.session.inboxFeed.snapshot().status).toBe("loading"),
     );
     expect(h.retrySync).not.toHaveBeenCalled();
     expect(screen.getByRole("list", { name: "Activity" })).toHaveAttribute(
@@ -5119,7 +5561,7 @@ it("Undo returns the row unread even after Activity has closed", async () => {
     hidden: true,
   });
   await waitFor(() => expect(rows()).toHaveLength(0));
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   view.rerender(<ToastProvider>{null}</ToastProvider>);
   expect(screen.queryByRole("list", { name: "Activity" })).toBeNull();
   fireEvent.click(undo);
@@ -5154,7 +5596,7 @@ it("Undo runs while another read is still saving", async () => {
   await waitFor(() => expect(rows()).toHaveLength(1));
   const [thread] = rows();
   if (!thread) throw new Error("Missing thread row");
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   const release = h.holdSave();
   try {
     fireEvent.click(
@@ -5187,7 +5629,7 @@ it("a failed Undo says it couldn't mark the row unread", async () => {
     name: "Undo",
     hidden: true,
   });
-  vi.spyOn(h.session.unread, "markUnreadLocal").mockRejectedValue(
+  vi.spyOn(h.session.unread, "undoMessageRead").mockRejectedValue(
     Error("disk full"),
   );
   fireEvent.click(undo);
@@ -5584,7 +6026,7 @@ it.each(["solo", "dm", "thread"] as const)(
 );
 
 it.each(["page", "preview"] as const)(
-  "keeps direct mentions and DMs in the %s when channels are muted",
+  "keeps followed threads, direct mentions, and DMs in the %s when channels are muted, while hiding reactions and unfollowed threads",
   async (surface) => {
     const h = fixture({ withDm: true, withMutes: true });
     const root = h.root;
@@ -5618,14 +6060,21 @@ it.each(["page", "preview"] as const)(
       await preferences.setMute("room", true);
     });
     expect(screen.getByText("A direct reply")).toBeVisible();
-    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByText("A thread update")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
     if (surface === "preview")
       expect(
-        screen.getByText("2 unread · 1 mention · 1 DM"),
+        screen.getByText("3 unread · 1 mention · 1 thread · 1 DM"),
       ).toBeInTheDocument();
+
+    // Unfollowing the thread hides its ordinary replies while preserving direct mentions.
+    await act(async () => {
+      await h.session.unread.follow("room", root.id, false);
+    });
+    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
     const threadMention = message(
       h.alice,
@@ -5642,14 +6091,6 @@ it.each(["page", "preview"] as const)(
     ]);
     act(() => h.emit([threadMention, laterReply]));
     await screen.findByText("Direct mention in thread");
-    // Wait for the session to project the reply so its absence proves the mute.
-    await waitFor(() =>
-      expect(
-        h.session.unread
-          .inbox()
-          .items.some((item) => item.messageIds.includes(laterReply.id)),
-      ).toBe(true),
-    );
     expect(screen.queryByText("Another thread reply")).not.toBeInTheDocument();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
 
@@ -5662,13 +6103,20 @@ it.each(["page", "preview"] as const)(
     expect(screen.getByText("Direct mention in thread")).toBeVisible();
     expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
+    // Re-following brings ordinary thread replies back through channel mute.
     await act(async () => {
-      await preferences.setMute("room", false);
+      await h.session.unread.follow("room", root.id, true);
     });
     expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(
       screen.queryByText("Direct mention in thread"),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+    await act(async () => {
+      await preferences.setMute("room", false);
+    });
+    expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.getByRole("button", reaction)).toBeVisible();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
@@ -5721,7 +6169,7 @@ it.each(["page", "preview"] as const)(
   },
 );
 
-it("hides an ordinary Activity-row Mark as unread after its channel is muted", async () => {
+it("keeps a followed thread's Mark as unread in Activity after its channel is muted", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -5747,8 +6195,8 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
   await act(async () => {
     await preferences.setMute("room", true);
   });
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 
   page.unmount();
   render(
@@ -5757,11 +6205,11 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
       <InboxBadge relay={h.relay} />
     </>,
   );
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 });
 
-it("opens a muted mention at the mention rather than an ordinary reply", async () => {
+it("opens a muted mention at the mention and a muted followed thread at its first unread reply", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -5781,6 +6229,90 @@ it("opens a muted mention at the mention rather than an ordinary reply", async (
       detail.querySelector(`[data-message-id="${h.mention.id}"]`),
     ).toHaveFocus(),
   );
+
+  // Clicking an unread followed thread in a muted channel resumes at the first unread reply.
+  const threadRow = rows().find((row) =>
+    row.textContent?.includes("A thread update"),
+  );
+  if (!threadRow) throw new Error("Missing muted thread row");
+  fireEvent.click(within(threadRow).getByRole("button", { name: /^Open / }));
+  const threadDetail = await findReader();
+  await waitFor(() =>
+    expect(
+      within(threadDetail).getByRole("separator", { name: "New messages" }),
+    ).toBeInTheDocument(),
+  );
+  const line = within(threadDetail).getByRole("separator", {
+    name: "New messages",
+  });
+  expect(
+    line.compareDocumentPosition(
+      threadDetail.querySelector(`[data-message-id="${h.reply.id}"]`) as Node,
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("strips an ordinary Solo thread root under channel mute so reading the thread clears it", async () => {
+  const h = fixture({ withSolo: true, withMutes: true });
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  const soloRoot = message(h.alice, "solo-room", "Ordinary Solo root", 30);
+  const myJoin = message(h.viewer, "solo-room", "Following up", 31, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  const aliceReply = message(h.alice, "solo-room", "Solo thread reply", 32, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  h.addEvent(soloRoot);
+  h.addEvent(myJoin);
+  h.addEvent(aliceReply);
+  render(
+    <>
+      {h.view}
+      <InboxBadge relay={h.relay} />
+    </>,
+  );
+  await screen.findByText("A Solo update");
+  act(() => h.emit([soloRoot, myJoin, aliceReply]));
+  await screen.findByText("Solo thread reply");
+  await act(async () => {
+    await preferences.setMute("solo-room", true);
+  });
+  // Ordinary Solo timeline ("A Solo update") stays hidden; the joined Solo thread stays visible.
+  expect(screen.queryByText("A Solo update")).not.toBeInTheDocument();
+  expect(screen.getByText("Solo thread reply")).toBeVisible();
+  const soloItem = h.session.unread
+    .inbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(soloItem?.unreadCount).toBe(2);
+  expect(soloItem?.muted?.unreadCount).toBe(1);
+  expect(soloItem?.muted?.messageId).toBe(aliceReply.id);
+  expect(soloItem?.muted?.rootId).toBe(soloRoot.id);
+
+  // Opening the muted Solo chat clears its sidebar/Dock row projection (`rowInbox`).
+  const rowBefore = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowBefore?.muted?.unreadCount).toBe(1);
+  await act(async () => {
+    await h.session.unread.enterChannel("solo-room");
+  });
+  const rowAfter = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowAfter?.muted?.unreadCount).toBe(0);
+  // Activity still keeps the thread unread until the thread itself is marked read.
+  expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+  // Marking the thread read clears the muted Solo thread even while its ordinary root stays unread.
+  await act(async () => {
+    await h.session.unread.markThrough(
+      { kind: "thread", channelId: "solo-room", rootId: soloRoot.id },
+      aliceReply.id,
+    );
+  });
+  // Only the two unmuted "room" conversations remain unread; the ordinary Solo root stays quiet.
+  expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 });
 
 it("mixes hover reactions by time, preserves unread filtering, and opens the exact target", async () => {

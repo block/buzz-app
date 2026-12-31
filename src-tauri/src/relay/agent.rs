@@ -1,7 +1,9 @@
 //! Purpose-bound agent operations. Never return key material or unscoped plaintext.
 use super::{origin, send, Result};
 use crate::federated_identity::FederatedIdentity;
-use crate::identity::{EventTemplate, IdentityHost};
+use crate::identity::{
+    decrypt_with_conversation, ConversationResolver, EventTemplate, IdentityHost,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::AppAgents;
 use hmac::{Hmac, KeyInit, Mac};
@@ -11,7 +13,8 @@ use secp256k1::{schnorr, schnorr::Signature, Keypair, XOnlyPublicKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, OnceLock, RwLock};
 
 const HEX: &str = "0123456789abcdef";
 fn key(value: &str) -> bool {
@@ -115,7 +118,83 @@ pub(crate) struct AgentEvent {
     pub(crate) tags: Vec<Vec<String>>,
     pub(crate) content: String,
 }
+const MAX_VERIFIED_SIGNATURES: usize = MEMORY_EVENTS;
+const MAX_OBSERVER_BATCH: usize = 64;
+const MAX_OBSERVER_BATCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CONCURRENT_OBSERVER_CALLS: usize = 4;
+
+static OBSERVER_CALL_SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn observer_call_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    OBSERVER_CALL_SLOTS
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_OBSERVER_CALLS)))
+}
+
+pub(crate) type VerifiedSignatureKey = ([u8; 32], [u8; 32], [u8; 64]);
+
+#[derive(Default)]
+struct VerifiedSignatureCache {
+    seen: HashSet<VerifiedSignatureKey>,
+    order: VecDeque<VerifiedSignatureKey>,
+}
+
+static VERIFIED_SIGNATURES: OnceLock<RwLock<VerifiedSignatureCache>> = OnceLock::new();
+
+fn verified_signature_cached(key: &VerifiedSignatureKey) -> bool {
+    VERIFIED_SIGNATURES
+        .get_or_init(|| RwLock::new(VerifiedSignatureCache::default()))
+        .read()
+        .is_ok_and(|cache| cache.seen.contains(key))
+}
+
+fn remember_verified_signature(key: VerifiedSignatureKey) {
+    remember_verified_signatures(std::iter::once(key));
+}
+
+pub(crate) fn remember_verified_signatures(keys: impl IntoIterator<Item = VerifiedSignatureKey>) {
+    if let Ok(mut cache) = VERIFIED_SIGNATURES
+        .get_or_init(|| RwLock::new(VerifiedSignatureCache::default()))
+        .write()
+    {
+        for key in keys {
+            if !cache.seen.insert(key) {
+                continue;
+            }
+            cache.order.push_back(key);
+            while cache.seen.len() > MAX_VERIFIED_SIGNATURES {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.seen.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn observer_batch_bytes(events: &[AgentEvent]) -> usize {
+    events.iter().fold(0usize, |acc, event| {
+        let tag_bytes = event
+            .tags
+            .iter()
+            .flat_map(|tag| tag.iter())
+            .fold(0usize, |sum, item| sum.saturating_add(item.len()));
+        acc.saturating_add(event.id.len())
+            .saturating_add(event.pubkey.len())
+            .saturating_add(event.sig.len())
+            .saturating_add(event.content.len())
+            .saturating_add(tag_bytes)
+    })
+}
+
 pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
+    if let Some(cache_key) = verified_checked(event)? {
+        remember_verified_signature(cache_key);
+    }
+    Ok(())
+}
+
+fn verified_checked(event: &AgentEvent) -> Result<Option<VerifiedSignatureKey>> {
     if !key(&event.id)
         || !key(&event.pubkey)
         || event.sig.len() != 128
@@ -128,40 +207,51 @@ pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
     {
         return Err("Invalid agent envelope".into());
     }
-    let bytes = serde_json::to_vec(&(
-        0,
-        &event.pubkey,
-        event.created_at,
-        event.kind,
-        &event.tags,
-        &event.content,
-    ))
+    let mut id_bytes = [0u8; 32];
+    hex::decode_to_slice(&event.id, &mut id_bytes).map_err(|_| "Invalid agent envelope")?;
+    let mut writer = super::HashWriter(Sha256::new());
+    serde_json::to_writer(
+        &mut writer,
+        &(
+            0u8,
+            &event.pubkey,
+            event.created_at,
+            event.kind,
+            &event.tags,
+            &event.content,
+        ),
+    )
     .map_err(|_| "Invalid agent envelope")?;
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    if hex_digest(&digest) != event.id {
+    let digest: [u8; 32] = writer.0.finalize().into();
+    if digest != id_bytes {
         return Err("Invalid agent envelope".into());
     }
-    let pubkey = event
-        .pubkey
-        .parse::<XOnlyPublicKey>()
-        .map_err(|_| "Invalid agent envelope")?;
-    let sig = event
-        .sig
-        .parse::<Signature>()
-        .map_err(|_| "Invalid agent envelope")?;
+    let mut pubkey_bytes = [0u8; 32];
+    let mut sig_bytes = [0u8; 64];
+    hex::decode_to_slice(&event.pubkey, &mut pubkey_bytes).map_err(|_| "Invalid agent envelope")?;
+    hex::decode_to_slice(&event.sig, &mut sig_bytes).map_err(|_| "Invalid agent envelope")?;
+    let cache_key = (digest, pubkey_bytes, sig_bytes);
+    if verified_signature_cached(&cache_key) {
+        return Ok(None);
+    }
+    let pubkey =
+        XOnlyPublicKey::from_byte_array(pubkey_bytes).map_err(|_| "Invalid agent envelope")?;
+    let sig = Signature::from_byte_array(sig_bytes);
     sig.verify(&digest, &pubkey)
-        .map_err(|_| "Invalid agent envelope".into())
+        .map_err(|_| "Invalid agent envelope")?;
+    Ok(Some(cache_key))
 }
 fn hex_digest(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(bytes)
 }
 pub(crate) fn exact(event: &AgentEvent, name: &str, value: &str) -> bool {
-    let tags: Vec<_> = event
+    let mut tags = event
         .tags
         .iter()
-        .filter(|tag| tag.first().map(String::as_str) == Some(name))
-        .collect();
-    tags.len() == 1 && tags[0].len() == 2 && tags[0][1] == value
+        .filter(|tag| tag.first().map(String::as_str) == Some(name));
+    tags.next()
+        .is_some_and(|tag| tag.len() == 2 && tag[1] == value)
+        && tags.next().is_none()
 }
 fn single_memory_tag(event: &AgentEvent, name: &str, value: &str) -> bool {
     let mut tags = event
@@ -172,20 +262,112 @@ fn single_memory_tag(event: &AgentEvent, name: &str, value: &str) -> bool {
         .is_some_and(|tag| tag.get(1).is_some_and(|item| item == value))
         && tags.next().is_none()
 }
-fn decrypt(secret: &[u8; 32], agent: &str, content: &str) -> Result<String> {
-    let secret = NostrSecretKey::from_slice(secret).map_err(|_| "Invalid identity")?;
-    let agent = NostrPublicKey::from_hex(agent).map_err(|_| "Invalid agent envelope")?;
-    nip44::decrypt(&secret, &agent, content).map_err(|_| "Invalid encrypted agent envelope".into())
-}
 #[tauri::command]
-pub(crate) async fn relay_agent_observer(
+pub(crate) async fn relay_agent_observer_batch(
     host: tauri::State<'_, IdentityHost>,
     community: String,
+    events: Vec<AgentEvent>,
+) -> Result<Vec<Option<Value>>> {
+    origin(&community)?;
+    if events.len() > MAX_OBSERVER_BATCH || observer_batch_bytes(&events) > MAX_OBSERVER_BATCH_BYTES
+    {
+        return Err("Observer batch is too large".into());
+    }
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    decode_observer_batch_with_host(&host, events).await
+}
+
+#[cfg(test)]
+pub(crate) async fn decode_observer_with_host(
+    host: &IdentityHost,
     event: AgentEvent,
 ) -> Result<Value> {
-    origin(&community)?;
-    host.with_key(move |secret, viewer| decode_observer_with_key(secret, viewer, &event))
+    decode_observer_batch_with_host(host, vec![event])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| "Invalid observer envelope".into())
+}
+
+pub(crate) async fn decode_observer_batch_with_host(
+    host: &IdentityHost,
+    events: Vec<AgentEvent>,
+) -> Result<Vec<Option<Value>>> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    let permit = Arc::clone(observer_call_slots())
+        .acquire_owned()
         .await
+        .map_err(|_| "Observer decoding could not complete")?;
+    host.with_conversations(move |conversations, viewer| {
+        let _permit = permit;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Invalid clock")?
+            .as_secs();
+        // Validate envelopes and signatures before touching the owner's secret key
+        // or conversation-key LRU, so invalid events cannot force ECDH or evict peers.
+        let validated = super::parallel_map(&events, |event| {
+            if !conversations.is_current() || event.kind != 24200 {
+                return None;
+            }
+            validate_archive_envelope_checked(viewer, event, false, now).ok()
+        });
+        if !conversations.is_current() {
+            return Err("Signing out".into());
+        }
+        let mut new_sigs = Vec::new();
+        let mut keys = HashMap::new();
+        for (event, valid) in events.iter().zip(&validated) {
+            let Some(maybe_sig) = valid else {
+                continue;
+            };
+            if let Some(sig) = *maybe_sig {
+                new_sigs.push(sig);
+            }
+            if !conversations.is_current() {
+                return Err("Signing out".into());
+            }
+            if keys.contains_key(event.pubkey.as_str()) {
+                continue;
+            }
+            match conversations.conversation_key(&event.pubkey) {
+                Ok(conversation) => {
+                    keys.insert(event.pubkey.as_str(), conversation);
+                }
+                Err(_) if !conversations.is_current() => return Err("Signing out".into()),
+                Err(_) => {}
+            }
+        }
+        if !new_sigs.is_empty() {
+            remember_verified_signatures(new_sigs);
+        }
+        let decrypt_items: Vec<Option<(&AgentEvent, &[u8; 32])>> = events
+            .iter()
+            .zip(&validated)
+            .map(|(event, valid)| {
+                valid.as_ref()?;
+                keys.get(event.pubkey.as_str())
+                    .map(|conv| (event, &***conv))
+            })
+            .collect();
+        let frames = super::parallel_map(&decrypt_items, |item| {
+            if !conversations.is_current() {
+                return None;
+            }
+            let (event, conversation) = (*item)?;
+            decrypt_archive_payload(conversation, event).ok()
+        });
+        if !conversations.is_current() {
+            return Err("Signing out".into());
+        }
+        Ok(frames)
+    })
+    .await
 }
 /// The only control frames the owner may send: stop an agent's turn in one
 /// conversation. NIP-AO `cancel_turn` names no thread, for a whole
@@ -279,23 +461,36 @@ fn control_template(
         content,
     })
 }
-fn decode_observer_with_key(secret: &[u8; 32], viewer: &str, event: &AgentEvent) -> Result<Value> {
-    if event.kind != 24200 {
-        return Err("Invalid observer envelope".into());
-    }
-    decode_archive(secret, viewer, event, false)
-}
-pub(crate) fn decode_archive(
-    secret: &[u8; 32],
+pub(crate) fn decode_archive_with_conversations(
+    conversations: &ConversationResolver,
     viewer: &str,
     event: &AgentEvent,
     history: bool,
 ) -> Result<Value> {
-    verified(event)?;
+    validate_archive_envelope(viewer, event, history)?;
+    let conversation = conversations
+        .conversation_key(&event.pubkey)
+        .map_err(|_| "Invalid encrypted agent envelope".to_owned())?;
+    decrypt_archive_payload(&conversation, event)
+}
+
+fn validate_archive_envelope(viewer: &str, event: &AgentEvent, history: bool) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Invalid clock")?
         .as_secs();
+    if let Some(sig) = validate_archive_envelope_checked(viewer, event, history, now)? {
+        remember_verified_signature(sig);
+    }
+    Ok(())
+}
+
+fn validate_archive_envelope_checked(
+    viewer: &str,
+    event: &AgentEvent,
+    history: bool,
+    now: u64,
+) -> Result<Option<VerifiedSignatureKey>> {
     if !matches!(event.kind, 24200 | 44200)
         || !exact(event, "p", viewer)
         || !exact(event, "agent", &event.pubkey)
@@ -307,7 +502,12 @@ pub(crate) fn decode_archive(
     {
         return Err("Invalid observer envelope".into());
     }
-    let text = decrypt(secret, &event.pubkey, &event.content)?;
+    verified_checked(event)
+}
+
+fn decrypt_archive_payload(conversation: &[u8; 32], event: &AgentEvent) -> Result<Value> {
+    let text = decrypt_with_conversation(conversation, &event.content)
+        .map_err(|_| "Invalid encrypted agent envelope".to_owned())?;
     if text.len() > 65535 {
         return Err("Invalid observer frame".into());
     }
@@ -549,9 +749,7 @@ async fn read_agent_memories(
         MemoryBudget::new()
     };
     let deadline = MemoryBudget::stop(budget.page_wait, budget.deadline, Default::default());
-    let Ok(viewer) =
-        tokio::time::timeout_at(deadline, host.with_key(|_, viewer| Ok(viewer.to_owned()))).await
-    else {
+    let Ok(viewer) = tokio::time::timeout_at(deadline, host.viewer()).await else {
         return Ok(unread_memories());
     };
     let viewer = viewer?;
@@ -567,13 +765,9 @@ async fn read_agent_memories(
     }
     if let Some(name) = slug.clone() {
         let target = agent.clone();
-        let address = host.with_key(move |secret, _| {
-            let secret = NostrSecretKey::from_slice(secret).map_err(|_| "Invalid identity")?;
-            let target = NostrPublicKey::from_hex(&target).map_err(|_| "Invalid memory target")?;
-            memory_address(
-                &ConversationKey::derive(&secret, &target).map_err(|_| "Invalid memory target")?,
-                &name,
-            )
+        let address = host.with_conversations(move |conversations, _| {
+            let conversation = conversations.conversation_key(&target)?;
+            memory_address(&ConversationKey::new(**conversation), &name)
         });
         let Ok(address) = tokio::time::timeout_at(deadline, address).await else {
             return Ok(unread_memories());
@@ -630,8 +824,6 @@ impl Drop for ReadEnd {
     }
 }
 
-/// Decodes `records` into `decoder` under the identity, stopping at `stop`
-/// or once `ended` is set.
 fn decode_page<'a>(
     host: &'a IdentityHost,
     viewer: &str,
@@ -642,10 +834,26 @@ fn decode_page<'a>(
     ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> impl std::future::Future<Output = Result<()>> + 'a {
     let (viewer, agent) = (viewer.to_owned(), agent.to_owned());
-    host.with_key(move |secret, now| {
-        decode_memory_events(&decoder, secret, now, &viewer, &agent, &records, || {
-            ended.load(std::sync::atomic::Ordering::Relaxed) || std::time::Instant::now() >= stop
-        })
+    host.with_conversations(move |conversations, now| {
+        if !key(&agent) || agent == now || now != viewer || records.len() > MEMORY_EVENTS {
+            return Err("Invalid memory target".into());
+        }
+        let conversation = conversations
+            .conversation_key(&agent)
+            .map_err(|_| "Invalid memory target".to_owned())?;
+        decode_memory_events_with_conversation(
+            &decoder,
+            &ConversationKey::new(**conversation),
+            now,
+            &viewer,
+            &agent,
+            &records,
+            || {
+                ended.load(std::sync::atomic::Ordering::Relaxed)
+                    || !conversations.is_current()
+                    || std::time::Instant::now() >= stop
+            },
+        )
     })
 }
 
@@ -923,6 +1131,7 @@ fn decode_memories_with_key(
 /// only to take each entry. It stops, marking the listing partial, once
 /// `expired` says the read's time is up or the kept entries reach
 /// `MEMORY_DECODED_BYTES`.
+#[cfg(test)]
 fn decode_memory_events(
     decoder: &std::sync::Mutex<MemoryDecoder>,
     secret: &[u8; 32],
@@ -940,6 +1149,30 @@ fn decode_memory_events(
     let public_key = NostrPublicKey::from_hex(agent).map_err(|_| "Invalid memory target")?;
     let conversation =
         ConversationKey::derive(&secret_key, &public_key).map_err(|_| "Invalid memory target")?;
+    decode_memory_events_with_conversation(
+        decoder,
+        &conversation,
+        viewer,
+        captured_viewer,
+        agent,
+        events,
+        expired,
+    )
+}
+
+fn decode_memory_events_with_conversation(
+    decoder: &std::sync::Mutex<MemoryDecoder>,
+    conversation: &ConversationKey,
+    viewer: &str,
+    captured_viewer: &str,
+    agent: &str,
+    events: &[Option<Value>],
+    expired: impl Fn() -> bool,
+) -> Result<()> {
+    if !key(agent) || agent == viewer || viewer != captured_viewer || events.len() > MEMORY_EVENTS {
+        return Err("Invalid memory target".into());
+    }
+
     let lock = || decoder.lock().unwrap_or_else(|e| e.into_inner());
     for raw in events {
         if lock().full {
@@ -976,13 +1209,13 @@ fn decode_memory_events(
                 return Err("Invalid memory envelope".into());
             }
             let text = String::from_utf8(
-                nip44::v2::decrypt_to_bytes(&conversation, &payload)
+                nip44::v2::decrypt_to_bytes(conversation, &payload)
                     .map_err(|_| "Invalid memory envelope")?,
             )
             .map_err(|_| "Invalid memory envelope")?;
             if STANDARD.encode(&payload) != event.content
                 || nip44::v2::encrypt_to_bytes_with_nonce(
-                    &conversation,
+                    conversation,
                     text.as_bytes(),
                     payload[1..33]
                         .try_into()
@@ -1001,7 +1234,7 @@ fn decode_memory_events(
             if !slug(name) {
                 return Err("Invalid memory slug".into());
             }
-            if memory_address(&conversation, name)? != d[0][1] {
+            if memory_address(conversation, name)? != d[0][1] {
                 return Err("Invalid memory address".into());
             }
             let body = if name == "core" {
@@ -1065,7 +1298,7 @@ pub(crate) async fn relay_agent_library(
     community: String,
 ) -> Result<Value> {
     origin(&community)?;
-    let viewer = host.with_key(|_, viewer| Ok(viewer.to_owned())).await?;
+    let viewer = host.viewer().await?;
     let agents = state
         .agents()
         .map_err(|_| "Current Buzz library unavailable")?;
@@ -1214,10 +1447,19 @@ mod tests {
         tags: Vec<Vec<String>>,
         content: String,
     ) -> AgentEvent {
+        signed_event_at(secret, kind, tags, content, 1_700_000_000)
+    }
+
+    fn signed_event_at(
+        secret: &[u8; 32],
+        kind: u16,
+        tags: Vec<Vec<String>>,
+        content: String,
+        created_at: u64,
+    ) -> AgentEvent {
         let pair =
             Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(*secret).unwrap());
         let pubkey = pair.x_only_public_key().0.to_string();
-        let created_at = 1_700_000_000;
         let bytes =
             serde_json::to_vec(&json!([0, pubkey, created_at, kind, tags, content])).unwrap();
         let id = hex_digest(&Sha256::digest(bytes));
@@ -1413,8 +1655,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn encrypted_memory_and_observer_fixtures() {
+    #[tokio::test]
+    async fn encrypted_memory_and_observer_fixtures() {
         let (viewer_secret, viewer) = fixture();
         let agent_secret = [2; 32];
         let agent_key = NostrSecretKey::from_slice(&agent_secret).unwrap();
@@ -1639,26 +1881,56 @@ mod tests {
             .unwrap()
             .as_secs();
         resign(&mut observer, &agent_secret);
+        let identity = IdentityHost::fixture_with_secret(viewer_secret);
+        let decode_history = |event: &AgentEvent, expected_viewer: &str| {
+            let identity = identity.clone();
+            let event = event.clone();
+            let expected_viewer = expected_viewer.to_string();
+            async move {
+                identity
+                    .with_conversations(move |conversations, _| {
+                        decode_archive_with_conversations(
+                            conversations,
+                            &expected_viewer,
+                            &event,
+                            true,
+                        )
+                    })
+                    .await
+            }
+        };
         assert_eq!(
-            decode_observer_with_key(&viewer_secret, &viewer, &observer).unwrap()["agent"],
+            decode_observer_with_host(&identity, observer.clone())
+                .await
+                .unwrap()["agent"],
             agent
         );
+        let mut wrong_kind = observer.clone();
+        wrong_kind.kind = 44200;
+        resign(&mut wrong_kind, &agent_secret);
+        assert!(decode_observer_with_host(&identity, wrong_kind)
+            .await
+            .is_err());
         let mut historical = observer.clone();
         historical.created_at -= 3600;
         resign(&mut historical, &agent_secret);
-        assert!(decode_observer_with_key(&viewer_secret, &viewer, &historical).is_err());
+        assert!(decode_observer_with_host(&identity, historical.clone())
+            .await
+            .is_err());
         assert_eq!(
-            decode_archive(&viewer_secret, &viewer, &historical, true).unwrap()["plaintext"],
+            decode_history(&historical, &viewer).await.unwrap()["plaintext"],
             r#"{"type":"status","message":"active"}"#
         );
-        assert!(decode_archive(&viewer_secret, &agent, &historical, true).is_err());
+        assert!(decode_history(&historical, &agent).await.is_err());
         historical.created_at -= 90 * 24 * 60 * 60;
         resign(&mut historical, &agent_secret);
-        assert!(decode_archive(&viewer_secret, &viewer, &historical, true).is_err());
+        assert!(decode_history(&historical, &viewer).await.is_err());
         observer.tags.push(vec!["p".into(), viewer.clone()]);
         resign(&mut observer, &agent_secret);
-        assert!(decode_observer_with_key(&viewer_secret, &viewer, &observer).is_err());
-        assert!(decode_archive(&viewer_secret, &viewer, &observer, true).is_err());
+        assert!(decode_observer_with_host(&identity, observer.clone())
+            .await
+            .is_err());
+        assert!(decode_history(&observer, &viewer).await.is_err());
     }
 
     /// Pages `events` the way the relay answers `until`, `before_id` and
@@ -2167,6 +2439,13 @@ mod tests {
         .await
         .expect("the identity is released")
         .unwrap();
+        while !decoder.lock().unwrap().partial {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(1),
+                "blocking decode did not observe cancellation"
+            );
+            tokio::task::yield_now().await;
+        }
         let decoder = decoder.lock().unwrap();
         assert!(decoder.partial);
         assert!(
@@ -2258,5 +2537,175 @@ mod tests {
         assert_ne!(auth, scoped);
         assert_eq!(relay("https://relay.test").unwrap(), "wss://relay.test");
         assert!(relay("https://relay.test/path").is_err());
+    }
+
+    #[test]
+    fn verified_signature_cache_rejects_tampered_envelopes_after_caching_valid_one() {
+        let (_, viewer) = fixture();
+        let mut event = signed_event(
+            &[44u8; 32],
+            24200,
+            vec![
+                vec!["p".into(), viewer.clone()],
+                vec!["frame".into(), "telemetry".into()],
+            ],
+            "payload".into(),
+        );
+        verified(&event).unwrap();
+        verified(&event).unwrap();
+
+        let mut bad_content = event.clone();
+        bad_content.content.push('x');
+        assert!(verified(&bad_content).is_err());
+
+        let mut bad_created_at = event.clone();
+        bad_created_at.created_at += 1;
+        assert!(verified(&bad_created_at).is_err());
+
+        let mut bad_sig = event.clone();
+        let flipped = if bad_sig.sig.starts_with('0') {
+            '1'
+        } else {
+            '0'
+        };
+        bad_sig.sig.replace_range(0..1, &flipped.to_string());
+        assert!(verified(&bad_sig).is_err());
+
+        event.id = "0".repeat(64);
+        assert!(verified(&event).is_err());
+    }
+
+    #[tokio::test]
+    async fn decode_observer_batch_preserves_order_and_isolates_invalid() {
+        let viewer_secret = [9u8; 32];
+        let viewer = secp256k1::Keypair::from_secret_key(
+            &secp256k1::SecretKey::from_secret_bytes(viewer_secret).unwrap(),
+        )
+        .x_only_public_key()
+        .0
+        .to_string();
+        let viewer_pk = NostrPublicKey::from_hex(&viewer).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let make_frame = |index: usize, salt: u8| -> AgentEvent {
+            let mut secret = [0u8; 32];
+            secret[0] = ((index + 1) & 0xff) as u8;
+            secret[1] = (((index + 1) >> 8) & 0xff) as u8;
+            secret[31] = 0x55;
+            let pubkey = secp256k1::Keypair::from_secret_key(
+                &secp256k1::SecretKey::from_secret_bytes(secret).unwrap(),
+            )
+            .x_only_public_key()
+            .0
+            .to_string();
+            let sk = NostrSecretKey::from_slice(&secret).unwrap();
+            let conv = ConversationKey::derive(&sk, &viewer_pk).unwrap();
+            let plaintext = format!(r#"{{"seq":{index}}}"#);
+            let mut nonce = [0u8; 32];
+            nonce[0] = (index & 0xff) as u8;
+            nonce[1] = salt;
+            nonce[2] = 7;
+            let ciphertext = STANDARD.encode(
+                nip44::v2::encrypt_to_bytes_with_nonce(&conv, plaintext.as_bytes(), nonce).unwrap(),
+            );
+            let mut ev = signed_event(
+                &secret,
+                24200,
+                vec![
+                    vec!["p".into(), viewer.clone()],
+                    vec!["agent".into(), pubkey],
+                    vec!["frame".into(), "telemetry".into()],
+                ],
+                ciphertext,
+            );
+            ev.created_at = now;
+            resign(&mut ev, &secret);
+            ev
+        };
+
+        // Build 24 events (>= PARALLEL_VERIFY_MIN) and tamper slots 3, 10, 17.
+        let mut events: Vec<AgentEvent> = (0..24).map(|i| make_frame(i, 1)).collect();
+        for slot in [3, 10, 17] {
+            events[slot].content.push('x');
+        }
+
+        let identity = IdentityHost::fixture_with_secret(viewer_secret);
+        let decoded = decode_observer_batch_with_host(&identity, events.clone())
+            .await
+            .unwrap();
+        assert_eq!(decoded.len(), 24);
+        for (i, slot) in decoded.iter().enumerate() {
+            if matches!(i, 3 | 10 | 17) {
+                assert!(slot.is_none(), "slot {i} must be rejected");
+            } else {
+                let frame = slot.as_ref().expect("valid slot must decode");
+                assert_eq!(frame["id"], events[i].id);
+                assert_eq!(frame["plaintext"], format!(r#"{{"seq":{i}}}"#));
+            }
+        }
+
+        // Empty batch succeeds without error.
+        assert!(decode_observer_batch_with_host(&identity, Vec::new())
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Command-level boundary enforcement: 64 events / 2 MiB accepted, +1 rejected.
+        use tauri::Manager as _;
+        let app = tauri::test::mock_builder()
+            .manage(identity.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<IdentityHost>();
+        let community = "https://relay.example.org".to_owned();
+        let at_count: Vec<AgentEvent> = (0..MAX_OBSERVER_BATCH).map(|i| make_frame(i, 3)).collect();
+        let accepted = relay_agent_observer_batch(state.clone(), community.clone(), at_count)
+            .await
+            .unwrap();
+        assert_eq!(accepted.len(), MAX_OBSERVER_BATCH);
+        assert!(accepted.iter().all(Option::is_some));
+
+        let over_count: Vec<AgentEvent> =
+            (0..=MAX_OBSERVER_BATCH).map(|i| make_frame(i, 4)).collect();
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), over_count)
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
+        let mut at_bytes = make_frame(0, 5);
+        let base_bytes =
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)) - at_bytes.content.len();
+        at_bytes.content = "a".repeat(MAX_OBSERVER_BATCH_BYTES - base_bytes);
+        assert_eq!(
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)),
+            MAX_OBSERVER_BATCH_BYTES
+        );
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), vec![at_bytes.clone()])
+                .await
+                .unwrap(),
+            vec![None]
+        );
+        let mut over_bytes = at_bytes;
+        over_bytes.content.push('a');
+        assert_eq!(
+            relay_agent_observer_batch(state, community, vec![over_bytes])
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
+        // Sign-out rejects batch decoding without leaking plaintext.
+        identity.close();
+        assert!(
+            decode_observer_batch_with_host(&identity, vec![make_frame(0, 2)])
+                .await
+                .is_err()
+        );
     }
 }

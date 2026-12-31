@@ -11,11 +11,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Context } from "@deepseek-ai/cordis";
+import { Suspense, use, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Select } from "../../shared/design-system/ui/Select";
 import { GaugeIcon } from "../../shared/design-system/icons";
 import { BrowserHostView } from "./BrowserHostView";
+import { setOpenLinksInBrowser } from "./link-preference";
 import { BrowserAttachError, type BrowserPlatform } from "./platform";
 import { BrowserService } from "./service";
 import { BrowserSessions } from "./sessions";
@@ -269,7 +272,15 @@ it("hides when an already-open modal is inserted and shows after removal", async
 });
 
 it("hides for host popups marked after the browser is attached", async () => {
-  const platform = fakePlatform();
+  let nextVisibility = deferred<boolean>();
+  const { platform: base } = recordingPlatform();
+  const platform: BrowserPlatform = {
+    ...base,
+    async setBounds(sessionId, rect, visible) {
+      await base.setBounds(sessionId, rect, visible);
+      nextVisibility.resolve(visible);
+    },
+  };
   render(
     <BrowserHostView
       url="https://example.com"
@@ -277,27 +288,27 @@ it("hides for host popups marked after the browser is attached", async () => {
       sessions={new BrowserSessions(platform)}
     />,
   );
-  await waitFor(() => expect(platform.setBounds).toHaveBeenCalledTimes(1));
+  expect(await nextVisibility.promise).toBe(true);
   const popup = document.createElement("nav");
   popup.setAttribute("data-side", "bottom");
   document.body.append(popup);
+  nextVisibility = deferred<boolean>();
   popup.setAttribute("data-open", "");
-  await waitFor(() =>
-    expect(platform.setBounds).toHaveBeenLastCalledWith(
-      "session-1",
-      expect.any(Object),
-      false,
-    ),
-  );
+  expect(await nextVisibility.promise).toBe(false);
+  nextVisibility = deferred<boolean>();
   popup.removeAttribute("data-open");
-  await waitFor(() =>
-    expect(platform.setBounds).toHaveBeenLastCalledWith(
-      "session-1",
-      expect.any(Object),
-      true,
-    ),
-  );
+  expect(await nextVisibility.promise).toBe(true);
   popup.remove();
+
+  nextVisibility = deferred<boolean>();
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  expect(await nextVisibility.promise).toBe(false);
+  nextVisibility = deferred<boolean>();
+  menu.setAttribute("data-closed", "");
+  expect(await nextVisibility.promise).toBe(true);
+  menu.remove();
 });
 
 it("hides while its tab is covered and shows when it is selected again", async () => {
@@ -522,6 +533,295 @@ it("parks a kept-storage guest on unmount and adopts it when remounted", async (
   );
   expect(platform.attach).toHaveBeenCalledTimes(1);
   expect(platform.detach).not.toHaveBeenCalled();
+});
+
+function recordingPlatform() {
+  let next = 0;
+  const attaches: Array<{ url: string; storage: string | undefined }> = [];
+  const detaches: string[] = [];
+  const bounds: Array<{ sessionId: string; visible: boolean }> = [];
+  const urls = new Map<string, string>();
+  const platform: BrowserPlatform = {
+    available: true,
+    async attach(url, _bounds, storage) {
+      const id = `session-${++next}`;
+      attaches.push({ url, storage });
+      urls.set(id, url);
+      return id;
+    },
+    async setBounds(sessionId, _bounds, visible) {
+      bounds.push({ sessionId, visible });
+    },
+    async setMediaSuspended() {},
+    async navigate() {},
+    async action() {},
+    async status(sessionId) {
+      return {
+        url: urls.get(sessionId) ?? "https://example.com/",
+        title: "Example",
+        loading: false,
+        error: null,
+      };
+    },
+    async detach(sessionId) {
+      detaches.push(sessionId);
+    },
+    async openExternal() {},
+  };
+  return { platform, attaches, detaches, bounds };
+}
+
+it("advertises supportsPark, discards stale parked guests, and closes on unmount when park is false", async () => {
+  const { platform, attaches, detaches, bounds } = recordingPlatform();
+  const context = new Context();
+  new BrowserService(context, platform);
+  try {
+    expect(context.browser.supportsPark).toBe(true);
+    const first = render(
+      <context.browser.View
+        url="https://app.example/report"
+        storage="app-storage"
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        first.container.querySelector('[data-browser-session="session-1"]'),
+      ).not.toBeNull(),
+    );
+    first.unmount();
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({
+        sessionId: "session-1",
+        visible: false,
+      }),
+    );
+    expect(detaches).toEqual([]);
+
+    const second = render(
+      <div data-testid="pane">
+        <context.browser.View
+          url="https://app.example/report"
+          storage="app-storage"
+          park={false}
+        />
+      </div>,
+    );
+    await waitFor(() =>
+      expect(
+        second.container.querySelector('[data-browser-session="session-2"]'),
+      ).not.toBeNull(),
+    );
+    expect(detaches).toEqual(["session-1"]);
+    expect(attaches).toEqual([
+      { url: "https://app.example/report", storage: "app-storage" },
+      { url: "https://app.example/report", storage: "app-storage" },
+    ]);
+
+    const pane = second.getByTestId("pane");
+    pane.setAttribute("data-covered", "");
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({
+        sessionId: "session-2",
+        visible: false,
+      }),
+    );
+    pane.removeAttribute("data-covered");
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({
+        sessionId: "session-2",
+        visible: true,
+      }),
+    );
+    expect(attaches).toHaveLength(2);
+    expect(detaches).toEqual(["session-1"]);
+
+    second.unmount();
+    await waitFor(() => expect(detaches).toEqual(["session-1", "session-2"]));
+
+    const third = render(
+      <context.browser.View
+        url="https://app.example/report"
+        storage="app-storage"
+        park={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        third.container.querySelector('[data-browser-session="session-3"]'),
+      ).not.toBeNull(),
+    );
+    expect(attaches).toHaveLength(3);
+    expect(attaches[2]).toEqual({
+      url: "https://app.example/report",
+      storage: "app-storage",
+    });
+    third.unmount();
+    await waitFor(() =>
+      expect(detaches).toEqual(["session-1", "session-2", "session-3"]),
+    );
+  } finally {
+    await context.fiber.dispose();
+  }
+});
+
+it("applies each url's own park policy across simultaneous url changes and live toggles", async () => {
+  const { platform, attaches, detaches } = recordingPlatform();
+  const sessions = new BrowserSessions(platform);
+  const view = render(
+    <BrowserHostView
+      url="https://app.example/report"
+      storage="app-storage"
+      park={false}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      view.container.querySelector('[data-browser-session="session-1"]'),
+    ).not.toBeNull(),
+  );
+
+  view.rerender(
+    <BrowserHostView
+      url="https://app.example/workspace"
+      storage="app-storage"
+      park={true}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      view.container.querySelector('[data-browser-session="session-2"]'),
+    ).not.toBeNull(),
+  );
+  expect(detaches).toEqual(["session-1"]);
+
+  view.rerender(
+    <BrowserHostView
+      url="https://app.example/report"
+      storage="app-storage"
+      park={false}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      view.container.querySelector('[data-browser-session="session-3"]'),
+    ).not.toBeNull(),
+  );
+  expect(detaches).toEqual(["session-1"]);
+
+  view.rerender(
+    <BrowserHostView
+      url="https://app.example/workspace"
+      storage="app-storage"
+      park={true}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      view.container.querySelector('[data-browser-session="session-2"]'),
+    ).not.toBeNull(),
+  );
+  expect(detaches).toEqual(["session-1", "session-3"]);
+  expect(attaches).toHaveLength(3);
+
+  view.rerender(
+    <BrowserHostView
+      url="https://app.example/workspace"
+      storage="app-storage"
+      park={false}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  expect(
+    view.container.querySelector('[data-browser-session="session-2"]'),
+  ).not.toBeNull();
+  expect(attaches).toHaveLength(3);
+
+  view.unmount();
+  await waitFor(() =>
+    expect(detaches).toEqual(["session-1", "session-3", "session-2"]),
+  );
+});
+
+it("discards a stale parked guest when an unattached covered view uncovers with park false in the same commit", async () => {
+  const { platform, attaches, detaches } = recordingPlatform();
+  const sessions = new BrowserSessions(platform);
+  const first = render(
+    <BrowserHostView
+      url="https://app.example/report"
+      storage="app-storage"
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      first.container.querySelector('[data-browser-session="session-1"]'),
+    ).not.toBeNull(),
+  );
+  first.unmount();
+  await act(async () => {});
+  expect(detaches).toEqual([]);
+
+  let uncover!: () => void;
+  function Harness() {
+    const [covered, setCovered] = useState(true);
+    uncover = () => setCovered(false);
+    return (
+      <div data-covered={covered ? "" : undefined}>
+        <BrowserHostView
+          url="https://app.example/report"
+          storage="app-storage"
+          park={covered}
+          platform={platform}
+          sessions={sessions}
+          pollInterval={50_000}
+        />
+      </div>
+    );
+  }
+
+  const second = render(<Harness />);
+  await act(async () => {});
+  expect(second.container.querySelector("[data-browser-session]")).toBeNull();
+  expect(attaches).toHaveLength(1);
+
+  const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousAct = actGlobal.IS_REACT_ACT_ENVIRONMENT;
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    uncover();
+    await waitFor(() =>
+      expect(
+        second.container.querySelector('[data-browser-session="session-2"]'),
+      ).not.toBeNull(),
+    );
+  } finally {
+    if (previousAct === undefined) {
+      delete actGlobal.IS_REACT_ACT_ENVIRONMENT;
+    } else {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    }
+  }
+  expect(detaches).toEqual(["session-1"]);
+  expect(attaches).toHaveLength(2);
+
+  second.unmount();
+  await waitFor(() => expect(detaches).toEqual(["session-1", "session-2"]));
 });
 
 it("stays shown for a popup that does not reach over it", async () => {
@@ -1553,5 +1853,183 @@ it("takes mouse back/forward requests for its page from app navigation", async (
   } finally {
     window.removeEventListener("buzz:history-back", app);
     window.removeEventListener("buzz:history-forward", app);
+  }
+});
+
+it("renders toolbar actions, yields the native guest to an open toolbar select, and isolates throwing actions", async () => {
+  const { platform, attaches, detaches, bounds } = recordingPlatform();
+  const context = new Context();
+  new BrowserService(context, platform);
+  const user = userEvent.setup();
+  try {
+    expect(context.browser.supportsActions).toBe(true);
+    function BrokenActions(): never {
+      throw new Error("boom");
+    }
+    function Harness({
+      url,
+      broken = false,
+    }: {
+      url: string;
+      broken?: boolean;
+    }) {
+      const [environment, setEnvironment] = useState("staging");
+      const [opened, setOpened] = useState(0);
+      const actions = broken ? (
+        <BrokenActions />
+      ) : (
+        <>
+          <Select
+            label="Environment"
+            variant="compact"
+            appearance={environment === "production" ? "subtle" : "outlined"}
+            value={environment}
+            groups={[
+              {
+                label: "Environment",
+                options: [
+                  { value: "staging", label: "Staging" },
+                  { value: "production", label: "Production" },
+                ],
+              },
+            ]}
+            onValueChange={setEnvironment}
+          />
+          <IconButton
+            aria-label={`Inspect (${opened})`}
+            icon={<GaugeIcon size={16} />}
+            onClick={() => setOpened((count) => count + 1)}
+          />
+        </>
+      );
+      return <context.browser.View url={url} actions={actions} />;
+    }
+
+    const view = render(<Harness url="https://app.example/report" />);
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({ sessionId: "session-1", visible: true }),
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Browser controls" });
+    const trigger = within(toolbar).getByRole("combobox", {
+      name: "Environment",
+    });
+    expect(trigger).toHaveTextContent("Staging");
+    await user.click(
+      within(toolbar).getByRole("button", { name: "Inspect (0)" }),
+    );
+    expect(
+      within(toolbar).getByRole("button", { name: "Inspect (1)" }),
+    ).toBeInTheDocument();
+
+    await user.click(trigger);
+    const production = await screen.findByRole("option", {
+      name: "Production",
+    });
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({
+        sessionId: "session-1",
+        visible: false,
+      }),
+    );
+
+    await user.click(production);
+    await waitFor(() => expect(trigger).toHaveTextContent("Production"));
+    await waitFor(() =>
+      expect(bounds.at(-1)).toEqual({ sessionId: "session-1", visible: true }),
+    );
+
+    view.rerender(<Harness url="https://app.example/report" broken />);
+    expect(
+      within(toolbar).queryByRole("combobox", { name: "Environment" }),
+    ).toBeNull();
+    expect(attaches).toHaveLength(1);
+    expect(detaches).toEqual([]);
+    expect(
+      within(toolbar).getByRole("textbox", { name: "Address" }),
+    ).toBeInTheDocument();
+
+    view.rerender(<Harness url="https://app.example/summary" />);
+    expect(
+      within(toolbar).getByRole("combobox", { name: "Environment" }),
+    ).toBeInTheDocument();
+  } finally {
+    await context.fiber.dispose();
+  }
+});
+
+it("keeps navigation and guest attach available while toolbar actions suspend", async () => {
+  const { platform: base, attaches, detaches } = recordingPlatform();
+  const attached = deferred<void>();
+  const platform: BrowserPlatform = {
+    ...base,
+    async attach(...args) {
+      const id = await base.attach(...args);
+      attached.resolve();
+      return id;
+    },
+  };
+  const label = deferred<string>();
+  function AsyncAction({ promise }: { promise: Promise<string> }) {
+    return (
+      <IconButton
+        aria-label={use(promise)}
+        icon={<GaugeIcon size={16} />}
+        onClick={() => {}}
+      />
+    );
+  }
+  const context = new Context();
+  new BrowserService(context, platform);
+  try {
+    await act(async () => {
+      render(
+        <Suspense fallback={<div>outer fallback</div>}>
+          <context.browser.View
+            url="https://app.example/report"
+            actions={<AsyncAction promise={label.promise} />}
+          />
+        </Suspense>,
+      );
+    });
+    await attached.promise;
+    const toolbar = screen.getByRole("toolbar", { name: "Browser controls" });
+    expect(screen.queryByText("outer fallback")).toBeNull();
+    expect(
+      within(toolbar).getByRole("textbox", { name: "Address" }),
+    ).toBeInTheDocument();
+    expect(attaches).toHaveLength(1);
+    expect(
+      within(toolbar).queryByRole("button", { name: "Inspect" }),
+    ).toBeNull();
+
+    await act(async () => {
+      label.resolve("Inspect");
+      await label.promise;
+    });
+    expect(
+      within(toolbar).getByRole("button", { name: "Inspect" }),
+    ).toBeInTheDocument();
+    expect(attaches).toHaveLength(1);
+    expect(detaches).toEqual([]);
+  } finally {
+    await context.fiber.dispose();
+  }
+});
+
+it("exposes live openLinksInBrowser preference on ctx.browser", async () => {
+  const platform = fakePlatform();
+  const context = new Context();
+  new BrowserService(context, platform);
+  try {
+    const read = context.browser.openLinksInBrowser;
+    expect(read).toBeTypeOf("function");
+    setOpenLinksInBrowser(false);
+    expect(read?.()).toBe(false);
+    setOpenLinksInBrowser(true);
+    expect(read?.()).toBe(true);
+  } finally {
+    setOpenLinksInBrowser(false);
+    localStorage.clear();
+    await context.fiber.dispose();
   }
 });

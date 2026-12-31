@@ -1397,7 +1397,8 @@ mod tests {
         let path = dir.path().join(super::SCALE);
         let live = dir.path().join(tauri_plugin_window_state::DEFAULT_FILENAME);
         let state = saved_state(200, 66, 2400, 1500);
-        std::fs::write(&live, serde_json::to_vec(&state).unwrap()).unwrap();
+        let live_disk = serde_json::to_vec(&state).unwrap();
+        std::fs::write(&live, &live_disk).unwrap();
         let disk = bound(&state, json!({"scale": 2.0}));
         std::fs::write(&path, &disk).unwrap();
         let mut plugin = super::builder().build();
@@ -1413,24 +1414,18 @@ mod tests {
         };
         let (main, other) = (window("main"), window("other"));
         let scales = || *app.state::<super::KeptScale>().kept.lock().unwrap();
-        let has_pending = || {
-            app.state::<super::KeptScale>()
-                .pending_save
-                .lock()
-                .unwrap()
-                .is_some()
-        };
         // The kept scales start from the file, as the plugin's cache does.
         super::restore(&main).unwrap();
+        app.state::<super::KeptScale>()
+            .save_debounce_ms
+            .store(20, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(scales(), kept(2.0, 2.0, 2.0));
-        assert!(!has_pending());
         // MockRuntime's windows are normal, at 1x.
         let moved = tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200));
         let resized = tauri::WindowEvent::Resized(tauri::PhysicalSize::new(2400, 1500));
         super::window_event(&other, &moved);
         super::window_event(&main, &tauri::WindowEvent::Focused(true));
         assert_eq!(scales(), kept(2.0, 2.0, 2.0));
-        assert!(!has_pending());
         // While restore holds its lock, Moved and Resized are ignored and do not save.
         let restoring = &app.state::<super::KeptScale>().restoring;
         restoring.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1438,16 +1433,16 @@ mod tests {
         super::window_event(&main, &resized);
         restoring.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(scales(), kept(2.0, 2.0, 2.0));
-        assert!(!has_pending());
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert_eq!(std::fs::read(&live).unwrap(), live_disk);
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
         super::window_event(&main, &moved);
         assert_eq!(scales(), kept(2.0, 1.0, 2.0));
         super::window_event(&main, &resized);
         assert_eq!(scales(), kept(1.0, 1.0, 2.0));
-        assert!(has_pending());
         // Exit: the plugin saves, then Buzz cancels any pending debounce and writes the paired scales.
         plugin.on_event(app.handle(), &tauri::RunEvent::Exit);
         super::save_scale(app.handle());
-        assert!(!has_pending());
         let saved = super::saved_geometry(&std::fs::read(&live).unwrap(), "main").unwrap();
         assert_eq!(
             super::saved_scale(&std::fs::read(&path).unwrap(), "main"),
@@ -1458,6 +1453,12 @@ mod tests {
                 geometry: Some(saved.pairing()),
             })
         );
+        // No stale debounced write fires after Exit cancelled the pending save.
+        std::fs::remove_file(&live).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(!live.exists());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1532,26 +1533,17 @@ mod tests {
             .window();
         plugin.window_created(main.clone());
         super::restore(&main).unwrap();
+        app.state::<super::KeptScale>()
+            .save_debounce_ms
+            .store(20, std::sync::atomic::Ordering::SeqCst);
 
         super::window_event(
             &main,
             &tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200)),
         );
-        assert!(app
-            .state::<super::KeptScale>()
-            .pending_save
-            .lock()
-            .unwrap()
-            .is_some());
 
         // Closing the window persists immediately and cancels the debounced timer.
         super::on_update(&main, super::Update::Saved);
-        assert!(app
-            .state::<super::KeptScale>()
-            .pending_save
-            .lock()
-            .unwrap()
-            .is_none());
         let saved = super::saved_geometry(&std::fs::read(&live).unwrap(), "main").unwrap();
         assert_eq!(
             super::saved_scale(&std::fs::read(&path).unwrap(), "main"),
@@ -1562,6 +1554,12 @@ mod tests {
                 geometry: Some(saved.pairing()),
             })
         );
+        // No stale debounced write fires after CloseRequested cancelled the pending save.
+        std::fs::remove_file(&live).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(!live.exists());
+        assert!(!path.exists());
     }
 
     #[test]

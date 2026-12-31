@@ -43,6 +43,7 @@ pub(crate) fn is_legacy_cli_arg(arg: &OsStr) -> bool {
             | "mem"
             | "pack"
             | "moderation"
+            | "operator"
             | "--help"
             | "-h"
             | "--version"
@@ -91,6 +92,7 @@ mod tests {
             "mem",
             "pack",
             "moderation",
+            "operator",
             "--help",
             "-h",
             "--version",

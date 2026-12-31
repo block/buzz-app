@@ -1854,7 +1854,7 @@ export class AgentSessions<S = unknown> {
     if (setup !== undefined) {
       const before = session.beforeTurn;
       session.beforeTurn = async (untimed) => {
-        if (!this.unmark(key)) {
+        if (!this.unmark(key, session.id)) {
           this.dropWhenIdle(key, live);
           throw new Error(
             `${this.options.label} could not save this conversation's session`,
@@ -2044,10 +2044,12 @@ export class AgentSessions<S = unknown> {
       ...(session.effort ? { effort: session.effort } : {}),
     });
   }
-  /** Clears the conversation's clean mark: whether none is left. */
-  private unmark(key: string) {
+  /** Clears the conversation's clean mark, or only session `id`'s: whether
+   * none is left. */
+  private unmark(key: string, id?: string) {
     const { store } = this.options;
-    if (!store || !savedConversation(store.get(key))?.clean) return true;
+    const clean = store && savedConversation(store.get(key))?.clean;
+    if (!clean || (id !== undefined && clean.id !== id)) return true;
     return store.mark?.(key, undefined) ?? false;
   }
   /** The clean mark of the conversation's newest saved session, when it is

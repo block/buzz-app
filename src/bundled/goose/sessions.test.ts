@@ -67,6 +67,8 @@ const setup = (
     hold,
     ...(silent && { silent }),
     providers: [{ providerId: "openai", defaultModel: "gpt-default" }],
+    // As goose does, so a clean session can reopen.
+    ...(reopens && { load: true }),
   });
   const process = new AgentProcess(
     wrap ? { ...fake, spawn: wrap(fake.spawn) } : fake,

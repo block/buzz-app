@@ -883,21 +883,19 @@ it("explains disabled invitations before trying to add a sender", async () => {
   expect(memberAdministration.run).not.toHaveBeenCalled();
 });
 
-it("explains an owner-only sender instead of offering an add the relay refuses", async () => {
+it("warns about an owner-only sender but leaves the decision to the relay", async () => {
   await setup({ policy: "owner_only" });
   await openAdd();
   fireEvent.click(
-    screen.getByRole("checkbox", { name: /Show all integrations/ }),
+    await screen.findByRole("checkbox", { name: /Show all integrations/ }),
   );
   await choose("Integration", "GitHub repo (Owned by Rowan)");
-  await screen.findByText(/Only its owner can add/);
-  expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
-  await choose("Integration", "PagerDuty prod (Owned by you)");
+  await screen.findByText(/Only its owner, or someone they made an admin/);
   await screen.findByRole("button", { name: "Add to channel" });
 });
 
 it("lists your integrations and ones shared for reuse, and the rest only on request", async () => {
-  const { send } = await setup({
+  const { send, readRemote } = await setup({
     includeBuildkite: true,
     owners: {
       [PAGERDUTY]: OTHER_OWNER,
@@ -910,16 +908,26 @@ it("lists your integrations and ones shared for reuse, and the rest only on requ
       ["7".repeat(64)]: undefined,
     },
   });
+  const policyReads = () =>
+    readRemote.mock.calls.flatMap(([[filter]]) =>
+      (filter?.kinds as number[] | undefined)?.[0] === 10100
+        ? [filter?.authors]
+        : [],
+    );
+  expect(policyReads()).toEqual([]);
   await openAdd();
   expect(await optionsOf("Integration")).toEqual([
     "Buildkite (Owned by you)",
     "PagerDuty prod (Owned by Rowan)",
   ]);
+  expect(policyReads()).toEqual([[GITHUB, PAGERDUTY].sort()]);
   const showAll = screen.getByRole("checkbox", {
     name: /Show all integrations/,
   });
   fireEvent.click(showAll);
   await choose("Integration", "GitHub repo (Owned by Rowan)");
+  // It was the only one hidden, but the checkbox stays while it's on.
+  expect(showAll.isConnected).toBe(true);
   // Hiding the rest again keeps the one already chosen.
   fireEvent.click(showAll);
   expect(await optionsOf("Integration")).toContain(

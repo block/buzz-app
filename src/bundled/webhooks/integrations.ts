@@ -291,7 +291,7 @@ export function providerHint(name: string | undefined) {
 }
 
 export type AddPolicy = "anyone" | "owner_only" | "nobody";
-type Policy = AddPolicy | "unset" | "unknown";
+export type Policy = AddPolicy | "unset" | "unknown";
 type PolicyEvent = Readonly<{
   pubkey: string;
   kind: number;
@@ -328,20 +328,31 @@ export async function readAddPolicy(
   );
 }
 
-/** Saves an active sender's policy through its sign-in server. Rejects unless
- * the server reports success and the relay shows the new policy. */
+/** Saves an active sender's policy through its sign-in server, then reads back
+ * what the relay holds. A server can report failure after the relay took the
+ * change, so the returned policy decides; `reason` says why it isn't `next`. */
 export async function saveAddPolicy(
   session: Pick<Session, "readRemote">,
   keys: Pick<AgentKeys, "attest">,
   agent: string,
   authorization: NipOaAuthorization,
   community: string,
-  policy: AddPolicy,
-) {
-  await keys.attest(agent, authorization, community, policy);
-  // A sign-in server that doesn't know this setting ignores it.
-  if ((await readAddPolicy(session, agent, "strong")) !== policy)
-    throw new Error("The community’s sign-in server didn’t save it.");
+  next: AddPolicy,
+): Promise<{ policy: Policy; reason: string }> {
+  // A sign-in server that doesn't know this setting reports success.
+  let reason = "The community’s sign-in server didn’t save it.";
+  await keys
+    .attest(agent, authorization, community, next)
+    .catch((failure: unknown) => {
+      reason = message(failure);
+    });
+  const policy = await readAddPolicy(session, agent, "strong").catch(
+    (failure: unknown) => {
+      reason = message(failure);
+      return "unknown" as const;
+    },
+  );
+  return { policy, reason: policy === next ? "" : reason };
 }
 
 /** A hint for the selected source only. The relay decides on the actual add. */
@@ -382,20 +393,23 @@ export function useReusable(
     if (key === undefined) return;
     let live = true;
     const wanted = key ? key.split(",") : [];
-    const pages: string[][] = [];
-    for (let at = 0; at < wanted.length; at += PAGE)
-      pages.push(wanted.slice(at, at + PAGE));
-    Promise.all(
-      pages.map((authors) =>
-        session.readRemote([
-          { kinds: [10100], authors, limit: authors.length },
-        ]),
-      ),
-    ).then(
+    const readPages = async () => {
+      const found: PolicyEvent[] = [];
+      for (let at = 0; live && at < wanted.length; at += PAGE) {
+        const authors = wanted.slice(at, at + PAGE);
+        found.push(
+          ...(await session.readRemote([
+            { kinds: [10100], authors, limit: authors.length },
+          ])),
+        );
+      }
+      return found;
+    };
+    readPages().then(
       (found) => {
         if (!live) return;
         const latest = new Map<string, PolicyEvent>();
-        for (const event of found.flat())
+        for (const event of found)
           if (
             event.kind === 10100 &&
             (latest.get(event.pubkey)?.created_at ?? -1) < event.created_at

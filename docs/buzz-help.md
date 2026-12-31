@@ -1312,8 +1312,8 @@ Reopen an integration to edit expressions, choose
 
 **List for reuse** shows the integration to everyone who adds one to a channel.
 It’s off by default, but other people can still add it from **Show all
-integrations**. Turning it off again means only you can add it to more channels;
-channels that already use it keep it.
+integrations**. Turning it off again means only you can add it to more channels
+or message it directly; channels that already use it keep it.
 
 ### Verify delivery
 

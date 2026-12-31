@@ -5,23 +5,28 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import type { AgentKeys } from "./agent-keys";
 import { ErrorText, message } from "./fields";
-import { type AddPolicy, saveAddPolicy, useAddPolicy } from "./integrations";
+import {
+  type AddPolicy,
+  type Policy,
+  saveAddPolicy,
+  useAddPolicy,
+} from "./integrations";
 import styles from "./Webhooks.module.css";
 
 const DESCRIPTIONS = {
   anyone:
-    "Everyone sees it when they add an integration to a channel. If you turn this off, only you can add it to more channels.",
+    "Everyone sees it when they add an integration to a channel. If you turn this off, only you can add it to more channels or message it directly.",
   owner_only:
-    "Not listed, and only you can add it to more channels. Channels that already use it keep it.",
+    "Not listed, and only you can add it to more channels or message it directly. Channels that already use it keep it.",
   nobody:
-    "Not listed, and nobody can add it to more channels. Channels that already use it keep it.",
+    "Not listed, and nobody can add it to more channels or message it directly. Channels that already use it keep it.",
   unset:
     "Not listed by default. Other people can still add it from Show all integrations.",
   unknown: "",
 };
 
 /** Whether the integration is offered to other channels. The sender's own
- * add policy holds this, so turning it off also restricts who can add it. */
+ * add policy holds this, so turning it off also restricts who can add it to a channel or DM. */
 export function ReuseSwitch({
   session,
   relay,
@@ -37,7 +42,7 @@ export function ReuseSwitch({
 }) {
   const [revision, setRevision] = useState(0);
   const read = useAddPolicy(session, agent, revision);
-  const [saved, setSaved] = useState<AddPolicy>();
+  const [saved, setSaved] = useState<Policy>();
   const [saving, setSaving] = useState<AddPolicy>();
   const [error, setError] = useState("");
   const lifetime = useRef(new AbortController());
@@ -56,14 +61,23 @@ export function ReuseSwitch({
     try {
       const authorization = await authorize(agent, signal);
       signal.throwIfAborted();
-      await saveAddPolicy(session, keys, agent, authorization, relay, next);
-      if (!signal.aborted) setSaved(next);
-    } catch (reason) {
+      const result = await saveAddPolicy(
+        session,
+        keys,
+        agent,
+        authorization,
+        relay,
+        next,
+      );
       if (signal.aborted) return;
-      setError(`Couldn’t confirm this change. ${message(reason)}`);
-      // The change may still have gone through.
-      setSaved(undefined);
-      setRevision((count) => count + 1);
+      setSaved(result.policy);
+      if (result.policy !== next)
+        setError(
+          `Couldn’t ${result.policy === "unknown" ? "confirm this change" : "change this setting"}. ${result.reason}`,
+        );
+    } catch (reason) {
+      if (!signal.aborted)
+        setError(`Couldn’t change this setting. ${message(reason)}`);
     } finally {
       if (!signal.aborted) setSaving(undefined);
     }
@@ -91,6 +105,7 @@ export function ReuseSwitch({
               variant="subtle"
               onClick={() => {
                 setError("");
+                setSaved(undefined);
                 setRevision((count) => count + 1);
               }}
             >

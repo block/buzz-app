@@ -135,7 +135,7 @@ async function setup({
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
-  savesPolicy?: boolean | "fails";
+  savesPolicy?: boolean | "fails" | "saves but fails";
 } = {}) {
   const requests: AuthenticatedRequest[] = [];
   const addPolicies = new Map<string, string>();
@@ -149,10 +149,10 @@ async function setup({
       const { agent_pubkey, channel_add_policy } = JSON.parse(
         request.body ?? "{}",
       );
-      if (savesPolicy === "fails" && channel_add_policy)
-        return { status: 500, headers: {}, body: "Relay didn't confirm it" };
-      if (savesPolicy && request.path === ATTEST && channel_add_policy)
+      if (channel_add_policy && savesPolicy && savesPolicy !== "fails")
         addPolicies.set(agent_pubkey, channel_add_policy);
+      if (channel_add_policy && typeof savesPolicy === "string")
+        return { status: 500, headers: {}, body: "Relay didn't confirm it" };
       return {
         status: 200,
         headers: {},
@@ -2227,20 +2227,23 @@ const subscribing = {
   config: { ...savedConfig, delivery_mode: "channel_subscriptions" },
 };
 
-it("shares a new integration only when asked, and never one whose caller picks the channel", async () => {
-  const { requests } = await setup();
-  await ready();
-  const share = () =>
-    screen.queryByRole("checkbox", { name: /List for reuse/ });
-  fireEvent.click(must(share()));
-  toggleRouting();
-  expect(share()).toBeNull();
-  toggleRouting();
-  create();
-  await waitFor(() => expect(delivery()).toContain("Integration created"));
-  expect(policiesSent(requests)).toEqual([undefined, "anyone"]);
-  expect(screen.queryByRole("alert")).toBeNull();
-});
+it.each([true, "saves but fails"] as const)(
+  "shares a new integration only when asked, and never one whose caller picks the channel (%s)",
+  async (savesPolicy) => {
+    const { requests } = await setup({ savesPolicy });
+    await ready();
+    const share = () =>
+      screen.queryByRole("checkbox", { name: /List for reuse/ });
+    fireEvent.click(must(share()));
+    toggleRouting();
+    expect(share()).toBeNull();
+    toggleRouting();
+    create();
+    await waitFor(() => expect(delivery()).toContain("Integration created"));
+    expect(policiesSent(requests)).toEqual([undefined, "anyone"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
 
 it.each([
   [false, /didn’t save it/],
@@ -2257,26 +2260,31 @@ it.each([
   },
 );
 
-it("lets the owner share an existing integration and stop sharing it", async () => {
-  const { requests } = await setup({
-    creating: false,
-    profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
-    registrations: [
-      { ...registration("pagerduty", AGENT), settings: subscribing },
-    ],
-  });
-  const control = await reuse();
-  await waitFor(() => expect(disabled(control)).toBe(false));
-  expect(control.getAttribute("aria-checked")).toBe("false");
-  fireEvent.click(control);
-  await screen.findByText(/Everyone sees it/);
-  await waitFor(() => expect(disabled(control)).toBe(false));
-  expect(control.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(control);
-  await screen.findByText(/only you can add it to more channels/);
-  expect(control.getAttribute("aria-checked")).toBe("false");
-  expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
-});
+it.each([true, "saves but fails"] as const)(
+  "lets the owner share an existing integration and stop sharing it (%s)",
+  async (savesPolicy) => {
+    const { requests } = await setup({
+      savesPolicy,
+      creating: false,
+      profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+      registrations: [
+        { ...registration("pagerduty", AGENT), settings: subscribing },
+      ],
+    });
+    const control = await reuse();
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(control);
+    await screen.findByText(/Everyone sees it/);
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(control);
+    await screen.findByText(/only you can add it to more channels/);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
 
 it.each([
   [false, /didn’t save it/],

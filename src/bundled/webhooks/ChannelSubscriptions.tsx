@@ -206,7 +206,6 @@ function IntegrationPicker({
     );
   if (
     !integrations ||
-    reusable === undefined ||
     (archiveState?.readAt === undefined &&
       (archiveState?.status === "idle" || archiveState?.status === "loading"))
   )
@@ -250,7 +249,9 @@ function IntegrationPicker({
           managedProvider(session, key) !== undefined,
       )
     : available;
-  const options = showAll ? available : suggested;
+  // Keep the picker in place while reading, so focus can start on it.
+  const loading = reusable === undefined;
+  const options = loading ? [] : showAll ? available : suggested;
   const picked = options.find((item) => item.key === selected);
   function optionRow(item: (typeof options)[number], compact = false) {
     return (
@@ -298,7 +299,11 @@ function IntegrationPicker({
       <Combobox.Trigger label="Integration" disabled={disabled}>
         {picked ? optionRow(picked, true) : "Choose an integration"}
       </Combobox.Trigger>
-      <Combobox.Popup search empty="No matching integrations." size="compact">
+      <Combobox.Popup
+        search
+        empty={loading ? "Loading integrations…" : "No matching integrations."}
+        size="compact"
+      >
         <Combobox.List>
           {(item: (typeof options)[number]) => (
             <Combobox.Item key={item.key} aria-label={item.label} value={item}>
@@ -311,14 +316,14 @@ function IntegrationPicker({
   );
   return (
     <>
-      {options.length ? (
+      {loading || options.length ? (
         picker
       ) : (
         <p className={styles.help}>
           No other integrations here are listed for reuse.
         </p>
       )}
-      {suggested.length < available.length && (
+      {!loading && (showAll || suggested.length < available.length) && (
         <Checkbox
           label="Show all integrations"
           description="Includes ones not listed for reuse. Check with the owner before adding one."
@@ -369,12 +374,7 @@ function SubscriptionDialog({
   const members = session.memberAdministration;
   const alreadyMember =
     !!picked && !!members.snapshot(channelId).authority.roles[picked];
-  // An unknown owner could still be the viewer, so leave that to the relay.
-  const ownerOnly =
-    policy === "owner_only" &&
-    !!integration?.owner &&
-    integration.owner !== session.viewer;
-  const blocked = !alreadyMember && (policy === "nobody" || ownerOnly);
+  const blocked = !alreadyMember && policy === "nobody";
   const filter = draftFilter(draft).trim();
   const changed = filter !== original?.filter.trim();
   const current = subscriptions.find((entry) => entry.agent === picked);
@@ -547,10 +547,11 @@ function SubscriptionDialog({
             <p className={styles.hint}>
               {alreadyMember
                 ? "This sender is already a channel member."
-                : ownerOnly
-                  ? "Only its owner can add this integration to more channels. Ask them to add it here or list it for reuse."
-                  : blocked
-                    ? "This sender has disabled new invitations."
+                : blocked
+                  ? "This sender has disabled new invitations."
+                  : policy === "owner_only" &&
+                      session.viewer !== integration?.owner
+                    ? "Only its owner, or someone they made an admin, can add this integration to more channels. Check with the owner first."
                     : "Adding this integration makes the sender a channel member."}
             </p>
           </div>
@@ -628,10 +629,20 @@ function ChannelSubscriptions(channel: Channel) {
   // A refresh retains the last authority. Keep the actions mounted but disabled
   // until the new role is confirmed.
   const manager = members.available && roles.authority.canManage;
-  // Read before the dialog opens, so it can start on the picker.
   const reusable = useReusable(
     session,
-    manager ? directory.integrations?.map(({ agent }) => agent) : undefined,
+    manager && action?.kind === "add"
+      ? directory.integrations
+          ?.filter(
+            // The picker lists the viewer's own either way, and never these.
+            ({ agent, owner }) =>
+              owner !== session.viewer &&
+              managedProvider(session, agent) === undefined &&
+              !archiveState?.archived.includes(agent) &&
+              !subscriptions.some((entry) => entry.agent === agent),
+          )
+          .map(({ agent }) => agent)
+      : undefined,
   );
   const canManage = manager && roles.status === "ready" && inventory;
   const readOnly = !members.available

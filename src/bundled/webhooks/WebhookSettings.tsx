@@ -841,17 +841,16 @@ function Form({
         // there's nothing for other channels to reuse. The integration works
         // without this, so a failure is reported instead of stopping setup.
         if (reusable && mode === "channel_subscriptions") {
-          await saveAddPolicy(
+          const { reason } = await saveAddPolicy(
             session,
             keys,
             agent,
             authorization,
             community,
             "anyone",
-          ).catch((reason: unknown) => {
-            pending.shareError = message(reason);
-          });
+          );
           live();
+          pending.shareError = reason;
         }
       }
       pending.sent ??= configureBody({
@@ -905,7 +904,7 @@ function Form({
       <>
         <ErrorText>
           {shareError &&
-            `The integration works, but listing it for reuse couldn’t be confirmed. ${shareError} You can try again on the integration’s page.`}
+            `The integration works, but listing it for reuse couldn’t be confirmed. ${shareError} Check the setting on the integration’s page.`}
         </ErrorText>
         <Setup
           registered={registered}

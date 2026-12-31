@@ -5656,21 +5656,6 @@ it("pastes a Slack message's emphasis, code, list and links as formatting", () =
   expect(h.markdown()).toBe("");
 });
 
-it("falls back to the plain text when flattened rich paste is too long", () => {
-  act(() => setMarkdownAsTypedPreference(true));
-  try {
-    const onPasteTooLong = vi.fn();
-    const h = mount("abc", { maxLength: 5, onPasteTooLong });
-    act(() => h.input.setSelectionRange(3, 3));
-    paste(h.input, "OK", "<p><b>OK</b></p>");
-    expect(h.markdown()).toBe("abcOK");
-    expect(onPasteTooLong).not.toHaveBeenCalled();
-  } finally {
-    act(() => setMarkdownAsTypedPreference(false));
-    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
-  }
-});
-
 it("keeps blank lines between wrapped paragraphs and around a table", () => {
   const h = mount();
   paste(h.input, "one\n\ntwo", "<div><p><b>one</b></p><p>two</p></div>");
@@ -5941,20 +5926,67 @@ it("leaves a code editor's highlighting out, but not Google Docs' styles", () =>
   expect(docs.markdown()).toBe("**a** b");
 });
 
-it("never mentions someone else when formatting splits a pasted handle", () => {
-  act(() => setMarkdownAsTypedPreference(true));
-  try {
-    const onPastedMentions = vi.fn();
-    const h = mount("", { onPastedMentions });
-    paste(h.input, "hi @Robinson ok", "<p>hi @Robin<b>son</b> ok</p>");
-    expect(h.markdown()).toBe("hi @Robinson ok");
-    expect(JSON.stringify(onPastedMentions.mock.calls)).not.toContain(
-      '"Robin"',
-    );
-  } finally {
-    act(() => setMarkdownAsTypedPreference(false));
-    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
-  }
+it.each([
+  ["Q4 launch is on", "<p><b>Q4 launch</b> is on</p>"],
+  ["hot", "<i>hot</i>"],
+  ["one\ntwo", "<ul><li>one</li><li>two</li></ul>"],
+])(
+  "pastes another app's text without Markdown marks when formatting is off: %j",
+  (plain, html) => {
+    act(() => setMarkdownAsTypedPreference(true));
+    try {
+      const h = mount("leftright");
+      act(() => h.input.setSelectionRange(4, 4));
+      paste(h.input, plain, html);
+      expect(h.markdown()).toBe(`left${plain}right`);
+    } finally {
+      act(() => setMarkdownAsTypedPreference(false));
+      localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+    }
+  },
+);
+
+it.each([
+  "<b>hot</b>",
+  "<p><b>hot</b></p>",
+  " <b>hot</b> ",
+  "<ul><li><b>hot</b></li></ul>",
+])("keeps the copied spaces around formatted words: %s", (html) => {
+  const h = mount("leftOLDright");
+  act(() => h.input.setSelectionRange(4, 7));
+  paste(h.input, " hot ", html);
+  expect(h.markdown()).toBe("left **hot** right");
+});
+
+it("pastes a Google Docs heading as a bold line, though its text states a normal weight", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "Launch plan\nNotes",
+    '<b style="font-weight:normal"><h1 dir="ltr"><span style="font-weight:400">Launch plan</span></h1><p><span style="font-weight:400">Notes</span></p></b>',
+  );
+  expect(h.markdown()).toBe("**Launch plan**\nNotes");
+});
+
+it.each([
+  ["over the cell limit", 101, ""],
+  ["over the limit beside text", 101, "<p>Totals</p>"],
+  ["with merged cells", 3, ""],
+])("pastes a table %s as its plain text", (reason, count, intro) => {
+  const row = (r: number) => Array.from({ length: 10 }, (_, c) => `r${r}c${c}`);
+  const rows = Array.from({ length: count }, (_, r) => row(r));
+  const merged =
+    reason === "with merged cells" ? ' rowspan="1" colspan="2"' : "";
+  const html = `${intro}<table>${rows
+    .map(
+      (cells) =>
+        `<tr>${cells.map((cell) => `<td${merged}><b>${cell}</b></td>`).join("")}</tr>`,
+    )
+    .join("")}</table>`;
+  const plain = `${intro ? "Totals\n" : ""}${rows.map((cells) => cells.join("\t")).join("\n")}`;
+  const h = mount();
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(plain);
 });
 
 it("pastes external text without its formatting when only the formatting is too long", () => {

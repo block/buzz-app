@@ -1131,8 +1131,13 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
     for (const mark of styleMarks(node) ?? []) wrap(mark);
   };
   if (/^H[1-6]$/.test(tag)) {
-    // Chat has no headings; a heading reads as its bold line.
+    // Chat has no headings; a heading reads as its bold line, even where its
+    // text states a normal weight, as every Google Docs heading's does.
     if (mode === "document") return [element(tag.toLowerCase())];
+    const heading = element("div");
+    for (const span of heading.querySelectorAll(`[${normalWeight}]`))
+      span.replaceWith(...span.childNodes);
+    children = [...heading.childNodes];
     wrap("strong");
     return [element("p")];
   }
@@ -1544,6 +1549,39 @@ function fromCodeEditor(body: Element): boolean {
   return [...styles].at(-1)?.[1]?.trim().toLowerCase() === "pre";
 }
 
+/** A table that pastes as its copied text: one that is all that was copied,
+ * which {@link externalTableMarkdown} turned down, or any over its cell limit.
+ * A single cell or a nested table is a page's or an email's layout. */
+function pastesAsPlainTable(body: Element): boolean {
+  const tables = [...body.querySelectorAll("table")];
+  const cells = tables.map((table) => table.querySelectorAll("td, th").length);
+  if (cells.some((count) => count > PASTED_TABLE_CELLS)) return true;
+  return (
+    tables.length === 1 &&
+    (cells[0] ?? 0) > 1 &&
+    ink(tables[0]?.textContent) === ink(body.textContent)
+  );
+}
+
+/** Give a one-line copy, which joins the caret's line, the spaces at the plain
+ * text's edges, which HTML can leave out, so its words stay apart from the
+ * text around it. */
+function keepEdgeSpaces(copy: Element, plain: string) {
+  const [block, ...others] = copy.children;
+  const blocks = [...copy.children].filter((child) =>
+    topBlock.test(child.tagName),
+  );
+  const line = !blocks.length
+    ? copy
+    : block && !others.length && /^(P|DIV)$/.test(block.tagName)
+      ? block
+      : undefined;
+  if (!line) return;
+  const text = line.textContent ?? "";
+  if (!/^\s/.test(text)) line.prepend(/^[^\S\r\n]*/.exec(plain)?.[0] ?? "");
+  if (!/\s$/.test(text)) line.append(/[^\S\r\n]*$/.exec(plain)?.[0] ?? "");
+}
+
 const externalFormatting =
   "strong, em, s, code, blockquote, pre, ul, ol, h1, h2, h3, h4, h5, h6";
 
@@ -1571,7 +1609,7 @@ export function externalCopyDocument(
     pastedHandles(plain ?? body.textContent ?? "").length
   )
     return;
-  if (fromCodeEditor(body)) return;
+  if (fromCodeEditor(body) || pastesAsPlainTable(body)) return;
   flattenLinkLabels(body);
   nestIndentedLists(body);
   // Safari writes the spaces around formatted text as non-breaking ones.
@@ -1596,6 +1634,7 @@ export function externalCopyDocument(
   if (plain !== undefined) unwrapLoneLine(copy, plain);
   if (!copy.querySelector(externalFormatting)) return;
   if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
+  if (plain !== undefined) keepEdgeSpaces(copy, plain);
   escapeLinkBangs(copy);
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }
@@ -1636,7 +1675,7 @@ export function externalTableMarkdown(
 }
 
 /** Whether this Markdown mentions no one the copied text didn't. */
-export function mentionsOnly(markdown: string, plain: string): boolean {
+function mentionsOnly(markdown: string, plain: string): boolean {
   const copied = new Set(mentionedNames(plain));
   return mentionedNames(markdown).every((name) => copied.has(name));
 }

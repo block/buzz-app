@@ -152,7 +152,6 @@ import {
   externalCopyDocument,
   externalLinkMarkdown,
   externalTableMarkdown,
-  mentionsOnly,
   composerClipboard,
   hasProtectedClipboardMentions,
   identityLink,
@@ -3814,11 +3813,13 @@ export function EditableInput({
               });
               return whole;
             };
-            // A bare URL pasted over a selection links it below, however the
-            // copied URL was formatted.
-            const formatted =
+            // With formatting off, another app's text arrives without it, as
+            // the setting says. A bare URL pasted over a selection links it
+            // below, however the copied URL was formatted.
+            const rich =
               code ||
               own ||
+              markdownAsTyped() ||
               copiedTableMarkdown ||
               (!editor.state.selection.empty && bare(unwrapped(plain)))
                 ? undefined
@@ -3829,32 +3830,19 @@ export function EditableInput({
                     !!current.current.images,
                     current.current.maxLength,
                   );
-            // Flattened to Markdown, formatting can split a handle, as in
-            // `@Robin**son**`, and mention someone the copied text didn't.
-            const rich =
-              formatted &&
-              hasPlain &&
-              markdownAsTyped() &&
-              !mentionsOnly(flattenedSource(formatted), plain)
-                ? undefined
-                : formatted;
             const copy = own ?? rich;
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
             const paragraph = copy?.childCount === 1 ? copy.firstChild : null;
-            const plainProse =
+            const prose =
               paragraph?.type === composerSchema.nodes.paragraph &&
               paragraph.childCount <= 1 &&
               (paragraph.firstChild?.isText ?? true) &&
-              !paragraph.firstChild?.marks.length;
-            const prose = plainProse
-              ? paragraph.textContent
-              : copy && markdownAsTyped() && !hasTags(copy)
-                ? flattenedSource(copy)
-                : undefined;
-            // Another app's formatting flattened to Markdown is optional too:
-            // when its source is too long, the copied plain text can still fit.
-            const flattenedRich = !!rich && !plainProse && prose !== undefined;
+              !paragraph.firstChild?.marks.length
+                ? paragraph.textContent
+                : copy && markdownAsTyped() && !hasTags(copy)
+                  ? flattenedSource(copy)
+                  : undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3905,7 +3893,7 @@ export function EditableInput({
             const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
             const fallbackPlain =
-              (external || flattenedRich) && hasPlain && plain && text !== plain
+              external && hasPlain && plain && external !== plain
                 ? plain
                 : undefined;
             // A bare URL pasted over selected text links the selection, as other

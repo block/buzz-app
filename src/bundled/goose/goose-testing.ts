@@ -205,6 +205,8 @@ export function fakeSpawn(
       closed,
     };
   };
+  /** The sessions its processes opened, which `session/list` lists too. */
+  const created: FakeSession[] = [];
   const spawn = async (
     id: string,
     process: HostProcessOptions = {},
@@ -355,6 +357,17 @@ export function fakeSpawn(
               (params.mcpServers ?? []) as { name?: string; url?: string }[]
             ).find((item) => item.name === "buzz")?.url;
           if (url) declared.set(sessionId, url);
+          // Listed under its tags, as goose indexes what it opens.
+          created.push({
+            sessionId,
+            title: "",
+            cwd: String(params.cwd ?? ""),
+            updatedAt: new Date(0).toISOString(),
+            conversation: [],
+            ...(meta?.tags
+              ? { tags: meta.tags as Record<string, string> }
+              : {}),
+          });
           return reply(id, {
             sessionId,
             configOptions: configOptions(sessionId),
@@ -595,10 +608,10 @@ export function fakeSpawn(
           // Newest last message first, as goose orders its listing.
           const last = (session: FakeSession) =>
             session.lastMessageAt ?? session.updatedAt;
-          const listed = (options.history ?? [])
+          const listed = [...(options.history ?? []), ...created]
             .filter(
               (session) =>
-                session.cwd === params.cwd &&
+                (params.cwd === undefined || session.cwd === params.cwd) &&
                 Object.entries(tags ?? {}).every(
                   ([key, value]) => session.tags?.[key] === value,
                 ),
@@ -715,6 +728,7 @@ export function fakeSpawn(
       path.replace(/^~/, options.home ?? "/home/test"),
     serve,
     processes,
+    created,
     /** The MCP servers `serve` started, in order. */
     servers,
     /** The `goose` processes started, without `workspace` lookups. */

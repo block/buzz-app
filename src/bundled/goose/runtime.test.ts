@@ -170,9 +170,12 @@ function setup(
     mcpPaused?: string;
     /** Another run's storage, as after a restart. */
     storage?: Storage;
+    /** Sessions goose saved in another run. */
+    history?: NonNullable<Parameters<typeof fakeSpawn>[0]>["history"];
   }> = {},
 ) {
   const fake = fakeSpawn({
+    ...(options.history && { history: options.history }),
     ...(options.extensions && { extensions: options.extensions }),
     ...(options.plugins && { plugins: options.plugins }),
     ...(options.extensionErrors && {
@@ -2823,7 +2826,10 @@ describe("GooseRuntime", () => {
     );
     if (changed) before.runtime.defaultsChanged();
     before.runtime.dispose();
-    const after = setup({ storage: before.storage });
+    const after = setup({
+      storage: before.storage,
+      history: before.fake.created,
+    });
     inherit(after);
     try {
       await after.deliver(
@@ -2839,6 +2845,59 @@ describe("GooseRuntime", () => {
         expect(after.fake.geese[0]?.turns).toHaveLength(1),
       );
       expect(after.fake.geese[0]?.loaded).toEqual(changed ? [] : ["session-1"]);
+    } finally {
+      after.runtime.dispose();
+    }
+  });
+
+  it.each([
+    ["reopens its saved session on a new model", "model"],
+    [
+      "opens a new session when goose gave its ID to another conversation",
+      "recycled",
+    ],
+  ])("after a restart, %s", async (_name, change) => {
+    const before = setup();
+    const first = message("1", "@Gander first");
+    await before.deliver(first);
+    await vi.waitFor(() =>
+      expect(
+        localSessions(before.storage, self).list()[0]?.[1].clean,
+      ).toBeDefined(),
+    );
+    before.runtime.dispose();
+    const history = before.fake.created.map((session) =>
+      change === "recycled"
+        ? {
+            ...session,
+            tags: { ...session.tags, "buzz.conversation": "other" },
+          }
+        : session,
+    );
+    const after = setup({ storage: before.storage, history });
+    if (change === "model")
+      after.runtime.sync([
+        {
+          ...after.agent,
+          config: { ...DEFAULT_CONFIG, model: "another-model" },
+        } as unknown as Agent,
+      ]);
+    try {
+      await after.deliver(
+        message("2", "@Gander next", {
+          tags: [
+            ["h", channel],
+            ["e", first.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(after.fake.geese[0]?.turns).toHaveLength(1),
+      );
+      expect(after.fake.geese[0]?.loaded).toEqual(
+        change === "model" ? ["session-1"] : [],
+      );
     } finally {
       after.runtime.dispose();
     }

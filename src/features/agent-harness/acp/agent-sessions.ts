@@ -324,8 +324,13 @@ export type SessionsOptions<S = unknown> = Readonly<{
     /** What a session opened on `launch` in `cwd` runs on; a saved one
      * reopens only on the same. */
     setup(launch: Launch, cwd: string): string;
-    /** Whether saved session `id` may load in `process`. */
-    loads(id: string, process: AcpProcess): Promise<boolean>;
+    /** Whether saved session `id` of `conversation` may load in `process`:
+     * an id the harness reused for another is not. */
+    loads(
+      id: string,
+      process: AcpProcess,
+      conversation: string,
+    ): Promise<boolean>;
   }>;
   /** Opt-in: an opening conversation resumes its saved record, through
    * `store.load`, when its `context` matches the pinned one. */
@@ -359,6 +364,9 @@ export type Exclusive = Readonly<{
   saved: string | undefined;
   /** New session was asked for since the newest session was saved. */
   reset: boolean;
+  /** With `reopens`: `saved` is an unbound session reopened on its clean
+   * mark, which had been shown through this. */
+  covered?: number;
   /** What the work saved with `saved`, read by `association`. */
   binding: ReturnType<typeof association>;
   /** Saves `id` as its newest session with `binding`, while the work holds
@@ -1118,14 +1126,15 @@ export class AgentSessions<S = unknown> {
     // With `reopens`, an unbound session loads only once, on a clean mark;
     // one held work bound loads as before.
     const newest = reset ? undefined : saved?.sessions?.[0];
-    const loadable =
+    const consumed =
       newest !== undefined &&
       this.options.reopens &&
       association(saved) === undefined
-        ? this.consume(key)?.id
-        : newest;
+        ? (this.consume(key) ?? null)
+        : undefined;
     return await work({
-      saved: loadable,
+      saved: consumed === undefined ? newest : consumed?.id,
+      ...(consumed ? { covered: consumed.covered } : {}),
       reset,
       binding: reset ? undefined : association(saved),
       keep: (id, binding) => {
@@ -1776,16 +1785,20 @@ export class AgentSessions<S = unknown> {
           try {
             session = await start(undefined, reopened.id);
           } catch (error) {
-            // Its mark is consumed: a new session opens, in a process that
-            // runs, as a timed-out load stops the one it ran in.
             console.warn(
               `${this.options.label} could not reopen a session`,
               error,
             );
+            reopened = undefined;
             discard();
-            pool.release(slot);
-            return this.start(key, title, use, named, pinned, untimed, signal);
           }
+        // A timed-out load or check stops the process it ran in: its mark
+        // consumed, a new session opens in the one that replaces it.
+        if (!session && process.stopping) {
+          pool.release(slot);
+          await process.exited;
+          return this.start(key, title, use, named, pinned, untimed, signal);
+        }
       }
       session ??= await start().catch(async (error: unknown) => {
         // Other plugins hold servers too: make room once, and try again.
@@ -1855,7 +1868,8 @@ export class AgentSessions<S = unknown> {
       const before = session.beforeTurn;
       session.beforeTurn = async (untimed) => {
         if (!this.unmark(key, session.id)) {
-          this.dropWhenIdle(key, live);
+          // Retired with what waits for it: the store may yet say clean.
+          this.drop(key, live);
           throw new Error(
             `${this.options.label} could not save this conversation's session`,
           );
@@ -2083,7 +2097,7 @@ export class AgentSessions<S = unknown> {
       // One put on a level goes back to the harness's own only when new.
       (clean.effort && !effort && !this.options.choice().effort) ||
       this.closes(clean.id, process) ||
-      !(await reopens.loads(clean.id, process).catch(() => false))
+      !(await reopens.loads(clean.id, process, key).catch(() => false))
     )
       // A new session saved after it leaves its mark unread.
       return undefined;

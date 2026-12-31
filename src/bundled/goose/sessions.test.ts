@@ -2142,9 +2142,12 @@ const storageOf = () => {
   const items = new Map<string, string>();
   const storage = {
     failing: false,
+    /** Like the server's file storage: memory changes, then the disk fails. */
+    lagging: false,
     getItem: (key: string) => items.get(key) ?? null,
     setItem: (key: string, value: string) => {
-      if (storage.failing) throw new Error("disk full");
+      if (storage.lagging) items.set(key, value);
+      if (storage.failing || storage.lagging) throw new Error("disk full");
       items.set(key, value);
     },
   };
@@ -2155,12 +2158,14 @@ describe("AgentSessions reopening a clean session", () => {
   const reopening = (
     storage = storageOf(),
     loads: (id: string) => Promise<boolean> = async () => true,
+    silent?: readonly string[],
   ) => {
     let setup$ = "setup-1";
     const store = localSessions(storage as unknown as Storage, "agent");
     const made = setup({}, false, {
       store,
       reopens: { setup: () => setup$, loads },
+      ...(silent && { silent }),
     });
     return {
       ...made,
@@ -2285,7 +2290,7 @@ describe("AgentSessions reopening a clean session", () => {
     await expect(sessions.deliver("a", "two", 2)).resolves.toEqual({
       ok: true,
     });
-    expect(loads).toHaveBeenCalledWith("session-1", expect.anything());
+    expect(loads).toHaveBeenCalledWith("session-1", expect.anything(), "a");
     const [goose] = fake.geese;
     expect(goose?.loaded).toEqual([]);
     expect(goose?.turns.at(-1)?.sessionId).toBe("session-2");
@@ -2330,5 +2335,57 @@ describe("AgentSessions reopening a clean session", () => {
       ["session-1", "two"],
       ["session-1", "three"],
     ]);
+  });
+
+  it("shows a new session the whole conversation once when the load fails", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening();
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const [goose] = fake.geese;
+    if (goose) goose.loadError = "no such session";
+    const refresh = vi.fn(async (fresh?: boolean) =>
+      fresh ? "the whole thread" : "only what's new",
+    );
+    await sessions.deliver("a", "two", 2, { refresh });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(goose?.turns.at(-1)).toMatchObject({
+      sessionId: "session-2",
+      text: "the whole thread",
+    });
+  });
+
+  it("retires an open session whose mark it can't clear, though memory says it did", async () => {
+    const { fake, sessions, storage, store } = reopening();
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    expect(store.get("a")?.clean?.id).toBe("session-1");
+    storage.lagging = true;
+    await expect(sessions.deliver("a", "two", 2)).resolves.toMatchObject({
+      ok: false,
+    });
+    const [goose] = fake.geese;
+    expect(goose?.turns.map((turn) => turn.text)).toEqual(["one"]);
+    await vi.waitFor(() => expect(goose?.closed).toEqual(["session-1"]));
+    storage.lagging = false;
+    await sessions.deliver("a", "three", 3);
+    expect(goose?.loaded).toEqual([]);
+    expect(goose?.turns.at(-1)?.sessionId).toBe("session-2");
+  });
+
+  it("opens a new session in a new goose when a load times out", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening(storageOf(), undefined, [
+      "session/load",
+    ]);
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const two = sessions.deliver("a", "two", 2);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await expect(two).resolves.toEqual({ ok: true });
+    expect(fake.geese).toHaveLength(2);
+    expect(fake.geese[1]?.turns.map((turn) => turn.text)).toEqual(["two"]);
   });
 });

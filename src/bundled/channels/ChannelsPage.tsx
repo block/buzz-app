@@ -506,6 +506,10 @@ type StartupFallback = {
     | undefined;
 };
 
+/** How long a top-level message is sought before its thread opens instead:
+ * well within the visit's own deadline, so the thread has time to load. */
+const TOP_LEVEL_SEEK_MS = 5_000;
+
 function ChannelWorkspace({
   extensions,
   chatMenus,
@@ -1701,6 +1705,7 @@ function ChannelWorkspace({
     currentId ?? "",
     contextRoot,
     contextVisit.current.request,
+    requestedTopLevel ? TOP_LEVEL_SEEK_MS : undefined,
   );
   // Found or not, the message is placed once per visit, as any exact opening.
   useLayoutEffect(() => {

@@ -15,7 +15,7 @@ import { sidebarTarget } from "../features/channel-navigation/routes";
 import { ChannelNavigationProvider } from "../features/channel-navigation/ChannelNavigationState";
 import { AgentsContext } from "../features/agents/react";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
-import { AlertDialog } from "../shared/design-system/ui/AlertDialog";
+import { DiscardChanges } from "../shared/design-system/ui/DiscardChanges";
 import { Button } from "../shared/design-system/ui/Button";
 import { EmptyState } from "../shared/design-system/ui/EmptyState";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
@@ -37,6 +37,7 @@ import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
+import { MessagePreviewProvider } from "../features/conversation/MessagePreviewContent";
 import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
@@ -248,7 +249,9 @@ function ConnectedApp({ services }: { services: AppServices }) {
           navigation={services.navigation}
         >
           <ReportMessageProvider relay={services.relay}>
-            <ConnectedAppContent services={services} />
+            <MessagePreviewProvider messages={services.conversation.messages}>
+              <ConnectedAppContent services={services} />
+            </MessagePreviewProvider>
           </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>
@@ -314,6 +317,11 @@ function WorkspacePage({
   useLayoutEffect(() => {
     rendered.current = presentation;
   }, [presentation]);
+  // Only re-render for a presentation carrying this page's own request
+  // (such as a Settings return reusing the same request); ignore unrelated
+  // presentations for Settings sections or parked siblings.
+  const presented =
+    presentation && presentation.request === request ? presentation : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a request presented again (a Settings return) renders the page again.
   return useMemo(() => {
     const hidden = !!retained && !request;
@@ -343,7 +351,7 @@ function WorkspacePage({
       </Activity>
     );
   }, [
-    presentation,
+    presented,
     request,
     page,
     retained,
@@ -421,6 +429,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const client = useSyncExternalStore(
     services.communities.subscribe,
     services.communities.snapshot,
+  );
+  const pairingCommunities = useMemo(
+    () => client.memberships.map((membership) => membership.id),
+    [client.memberships],
   );
   // The join dialog is presentation over the current visit, for the viewer it
   // was opened for only; its code and one-use connect live in memory.
@@ -719,7 +731,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     return () => window.removeEventListener("buzz:check-for-updates", check);
   }, [services]);
   useEffect(
-    () => registerNavigationShortcuts(services.shortcuts, services.navigation),
+    () =>
+      registerNavigationShortcuts(
+        services.shortcuts,
+        services.navigation,
+        services.commands,
+      ),
     [services],
   );
   useEffect(installComposerClickFocus, []);
@@ -1387,7 +1404,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       <SignInEnding identity={services.federatedIdentity} />
       {isTauri() && (
         <PairingPrompt
-          communities={client.memberships.map((membership) => membership.id)}
+          communities={pairingCommunities}
           active={client.selected}
         />
       )}
@@ -1545,10 +1562,15 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           }}
           finalFocus={() => {
             // Only a return to the visit Settings covered restores the prior
-            // focus; a destination opened from Settings starts at main.
-            const returning =
-              services.navigation.snapshot().entry.id ===
-              settingsReturnEntry.current;
+            // focus; a newly opened conversation places its own focus.
+            const { entry, attempt } = services.navigation.snapshot();
+            const returning = entry.id === settingsReturnEntry.current;
+            if (
+              !returning &&
+              attempt.focus !== "preserve" &&
+              entry.target.kind === "conversation"
+            )
+              return false;
             const previous = parkedKey
               ? settingsOpeningFocus.current
               : settingsFocus.current;
@@ -1564,30 +1586,19 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         >
           {settingsModal && settingsContent}
           {confirmSettingsDiscard && settings && settingsUnsaved && (
-            <AlertDialog
-              title="Discard changes?"
+            <DiscardChanges
               description="You have unsaved changes in Settings."
-              onClose={keepSettings}
-              actions={
-                <>
-                  <Button onClick={keepSettings}>Keep editing</Button>
-                  <Button
-                    variant="destructive"
-                    onClick={() => {
-                      setConfirmSettingsDiscard(false);
-                      const decide = settingsTraversal.current;
-                      settingsTraversal.current = undefined;
-                      if (decide) decide(true);
-                      else {
-                        discardSettings.current = true;
-                        route.leaveSettings();
-                      }
-                    }}
-                  >
-                    Discard changes
-                  </Button>
-                </>
-              }
+              onKeep={keepSettings}
+              onDiscard={() => {
+                setConfirmSettingsDiscard(false);
+                const decide = settingsTraversal.current;
+                settingsTraversal.current = undefined;
+                if (decide) decide(true);
+                else {
+                  discardSettings.current = true;
+                  route.leaveSettings();
+                }
+              }}
             />
           )}
         </Dialog>

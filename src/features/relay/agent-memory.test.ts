@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
 import { keypair, roster, scriptedTransport } from "./testing";
 import type { LiveCallbacks } from "./live";
-import { memorySlug } from "../agents/memory";
+import { MEMORY_READ_MS, MEMORY_WAIT_MS, memorySlug } from "../agents/memory";
 import type { MemoryListing, MemoryReader } from "../agents/memory";
 const viewer = keypair(),
   relay = keypair(),
@@ -177,30 +177,180 @@ it("passes deleted entries' tombstones through a runtime read and rejects malfor
   }
 });
 
-it("serializes runtime reads outside the mounted-view budget", async () => {
-  const next = keypair();
-  const releases: ((value: MemoryListing) => void)[] = [];
+it("bounds runtime reads, and listings never hold back one-entry reads", async () => {
+  const releases = new Map<string, (value: MemoryListing) => void>();
   const read = vi.fn<MemoryReader>(
-    () => new Promise((resolve) => releases.push(resolve)),
+    (key, _signal, slug) =>
+      new Promise((resolve) => releases.set(`${key} ${slug}`, resolve)),
   );
   const h = harness(read);
   for (let i = 0; i < 4; i++) h.session.agentMemories.open(agent.pubkey);
+  const signal = new AbortController().signal;
+  const agents = Array.from({ length: 3 }, () => keypair().pubkey);
+  const listings = agents.map((key) =>
+    h.session.agentMemories.read(key, signal),
+  );
+  // Mounted views take none of the room; the third listing waits for it.
+  await vi.waitFor(() => expect(releases.size).toBe(2));
+  const slugs = ["core", "mem/a", "mem/b", "mem/c", "mem/d"];
+  const entries = slugs.map((slug) =>
+    h.session.agentMemories.read(agent.pubkey, signal, slug),
+  );
+  // One-entry reads start beside the waiting listing, four at a time.
+  await vi.waitFor(() => expect(releases.size).toBe(6));
+  expect(releases.has(`${agents[2]} undefined`)).toBe(false);
+  expect(releases.has(`${agent.pubkey} mem/d`)).toBe(false);
+  releases.get(`${agent.pubkey} core`)?.(listing);
+  await expect(entries[0]).resolves.toEqual(listing);
+  await vi.waitFor(() =>
+    expect(releases.has(`${agent.pubkey} mem/d`)).toBe(true),
+  );
+  for (const slug of slugs.slice(1))
+    releases.get(`${agent.pubkey} ${slug}`)?.(listing);
+  await Promise.all(entries);
 
-  const first = h.session.agentMemories.read(
-    agent.pubkey,
-    new AbortController().signal,
+  // A finished listing makes room, and each caller gets its own answer.
+  const own = (key: string | undefined): MemoryListing => ({
+    entries: listing.entries.map((item) => ({ ...item, body: key ?? "" })),
+    partial: false,
+  });
+  releases.get(`${agents[0]} undefined`)?.(own(agents[0]));
+  await vi.waitFor(() =>
+    expect(releases.has(`${agents[2]} undefined`)).toBe(true),
   );
-  const second = h.session.agentMemories.read(
-    next.pubkey,
-    new AbortController().signal,
-  );
-  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  releases[0]?.(listing);
-  await expect(first).resolves.toEqual(listing);
-  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-  releases[1]?.(listing);
-  await expect(second).resolves.toEqual(listing);
+  for (const key of agents.slice(1))
+    releases.get(`${key} undefined`)?.(own(key));
+  await expect(Promise.all(listings)).resolves.toEqual(agents.map(own));
 });
+
+it("starts a read's time limit when it starts, and limits its wait apart", async () => {
+  vi.useFakeTimers();
+  // AbortSignal.timeout runs on real time; put it on the fake clock.
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException("", "TimeoutError")),
+      ms,
+    );
+    return controller.signal;
+  });
+  try {
+    // Ignores its signal, so a place frees only when the test says.
+    const answers: ((value: MemoryListing) => void)[] = [];
+    const h = harness(
+      () => new Promise<MemoryListing>((resolve) => answers.push(resolve)),
+    );
+    const ask = () =>
+      h.session.agentMemories.read(agent.pubkey, new AbortController().signal);
+    const busy = Promise.allSettled([ask(), ask()]);
+    const waited = ask();
+    const late = expect(ask()).rejects.toMatchObject({ name: "TimeoutError" });
+    // Past a read's own limit, a waiting read still has all of it.
+    await vi.advanceTimersByTimeAsync(MEMORY_WAIT_MS - 5_000);
+    expect(answers).toHaveLength(2);
+    answers[0]?.(listing);
+    await vi.advanceTimersByTimeAsync(MEMORY_READ_MS - 1);
+    expect(answers).toHaveLength(3);
+    answers[2]?.(listing);
+    await expect(waited).resolves.toEqual(listing);
+    // The one still waiting gave up, and never started.
+    await late;
+    answers[1]?.(listing);
+    await busy;
+    expect(answers).toHaveLength(3);
+    // And it holds no place: both are free again.
+    void ask();
+    void ask();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers).toHaveLength(5);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("refuses a read it cannot serve at once, without a turn", async () => {
+  // Both listing places stay busy until the session ends.
+  const h = harness(
+    (_agent, signal) =>
+      new Promise<MemoryListing>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  const signal = new AbortController().signal;
+  const busy = [1, 2].map(() =>
+    h.session.agentMemories.read(agent.pubkey, signal).catch(() => {}),
+  );
+  for (const key of [viewer.pubkey, "bad"])
+    await expect(h.session.agentMemories.read(key, signal)).rejects.toThrow(
+      "Memory read unavailable",
+    );
+  h.dispose();
+  await Promise.all(busy);
+});
+
+it("keeps every place when a read stops waiting just as its turn comes", async () => {
+  // Ignores its signal, so a place frees only when the test says.
+  const open: ((value: MemoryListing) => void)[] = [];
+  const h = harness(
+    () => new Promise<MemoryListing>((resolve) => open.push(resolve)),
+  );
+  const flush = () => new Promise((done) => setTimeout(done));
+  const ask = (signal = new AbortController().signal) =>
+    h.session.agentMemories.read(agent.pubkey, signal).catch(() => {});
+  const drain = async () => {
+    while (open.length) {
+      open.shift()?.(listing);
+      await flush();
+    }
+  };
+  // The place is handed over between two of these turns; stop at each.
+  for (let turns = 0; turns < 20; turns++) {
+    const stop = new AbortController();
+    const reads = [ask(), ask(), ask(stop.signal)];
+    open.shift()?.(listing);
+    for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+    stop.abort();
+    await flush();
+    await drain();
+    await Promise.all(reads);
+    const next = [ask(), ask()];
+    await flush();
+    expect(open).toHaveLength(2);
+    await drain();
+    await Promise.all(next);
+  }
+});
+
+it.each(["disconnect", "cache", "dispose"])(
+  "%s ends runtime reads, running or waiting",
+  async (mode) => {
+    // Rejects when aborted, as the native reader does.
+    const read = vi.fn<MemoryReader>(
+      (_agent, signal) =>
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
+        ),
+    );
+    const h = harness(read);
+    const outcomes = Array.from({ length: 3 }, () =>
+      h.session.agentMemories
+        .read(agent.pubkey, new AbortController().signal)
+        .then(
+          () => "read",
+          (error: Error) => error.name,
+        ),
+    );
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    if (mode === "disconnect") h.live.state({ status: "error", routes: [] });
+    if (mode === "cache") await h.clearCache();
+    if (mode === "dispose") h.dispose();
+    await expect(Promise.all(outcomes)).resolves.toEqual(
+      Array(3).fill("AbortError"),
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("disconnect subscribers cannot reenter with stale connected authority", async () => {
   const read = vi.fn<MemoryReader>().mockResolvedValue(listing);

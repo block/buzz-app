@@ -3434,7 +3434,7 @@ it("stops a standalone turn's conversation when its signal aborts", async () => 
 it("offers the provider's models with the thinking levels each supports", async () => {
   let defaults = { provider: "anthropic", model: "claude-x", thinking: "high" };
   const { runtime } = setup({
-    defaults: () => defaults,
+    providers: () => ({ defaults, providers: [] }),
     models: () => [
       { id: "claude-x", name: "Claude X", thinking: ["off", "low", "high"] },
       { id: "claude-y", name: "Claude Y", thinking: ["off"] },
@@ -3450,6 +3450,7 @@ it("offers the provider's models with the thinking levels each supports", async 
     models: [
       {
         id: "claude-x",
+        aliases: ["pi:anthropic/claude-x"],
         label: "Claude X",
         efforts: [
           { id: "off", label: "Off" },
@@ -3460,6 +3461,7 @@ it("offers the provider's models with the thinking levels each supports", async 
       },
       {
         id: "claude-y",
+        aliases: ["pi:anthropic/claude-y"],
         label: "Claude Y",
         efforts: [{ id: "off", label: "Off" }],
         effort: "off",
@@ -3482,6 +3484,137 @@ it("offers the provider's models with the thinking levels each supports", async 
     current: "claude-y",
     models: [{ effort: "low" }, { effort: "off" }],
   });
+});
+
+it("keeps identical models on different connections distinct for one turn", async () => {
+  const { runtime, host, deliver } = setup({
+    providers: () => ({
+      defaults: { provider: "anthropic", model: "family/x" },
+      providers: [
+        { id: "anthropic", name: "Anthropic", configured: "OAuth" },
+        { id: "databricks", name: "Databricks", configured: "OAuth" },
+        { id: "other", name: "Other" },
+      ],
+    }),
+    models: ({ provider }) => [
+      {
+        id: "family/x",
+        name: "X",
+        thinking:
+          provider === "databricks" ? ["low", "xhigh"] : ["low", "high"],
+      },
+    ],
+  });
+  const catalog = await runtime.models({
+    key: self,
+    config: DEFAULT_CONFIG,
+  } as Agent<Config>);
+  expect(catalog.current).toBe("family/x");
+  expect(catalog.models.map((item) => item.provider?.name)).toEqual([
+    "Anthropic",
+    "Databricks",
+  ]);
+  const other = catalog.models[1];
+  if (!other) throw new Error("Missing second provider");
+  expect(other.id).not.toBe(catalog.current);
+  expect(other.efforts.map((item) => item.id)).toEqual(["low", "xhigh"]);
+  await deliver(
+    { type: "mention", event: reply("2", "@Pi look") },
+    { model: other.id, effort: "xhigh" },
+  ).run;
+  expect(host.requests("deliver")[0]?.params).toMatchObject({
+    provider: "",
+    model: "",
+    pick: { provider: "databricks", model: "family/x", thinking: "xhigh" },
+  });
+});
+
+it("lists the agent's own models while another connection is slow, and waits for the one a turn picked", async () => {
+  vi.useFakeTimers();
+  try {
+    let answer = (_: unknown) => {};
+    const slow = new Promise((resolve) => (answer = resolve));
+    const { runtime } = setup({
+      providers: () => ({
+        defaults: { provider: "anthropic", model: "x" },
+        providers: [
+          { id: "anthropic", name: "Anthropic", configured: "OAuth" },
+          { id: "databricks", name: "Databricks", configured: "OAuth" },
+        ],
+      }),
+      models: ({ provider }) =>
+        provider === "databricks"
+          ? slow
+          : [{ id: "x", name: "X", thinking: ["low"] }],
+    });
+    const changed = vi.fn();
+    runtime.setup.subscribe(changed);
+    const agent = { key: self, config: DEFAULT_CONFIG } as Agent<Config>;
+    const listing = runtime.models(agent);
+    const delivery = runtime.models(agent, "pi:databricks/y");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = await listing;
+    expect(first.models.map((model) => model.id)).toEqual(["x"]);
+    expect(first.incomplete).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+    answer([{ id: "y", name: "Y", thinking: ["low"] }]);
+    const ids = async (list: ReturnType<typeof runtime.models>) =>
+      (await list).models.map((model) => model.id);
+    expect(await ids(delivery)).toEqual(["x", "pi:databricks/y"]);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    const second = runtime.models(agent);
+    expect(await ids(second)).toEqual(["x", "pi:databricks/y"]);
+    expect((await second).incomplete).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("labels gateway picks and excludes connections the gateway can't route", async () => {
+  const { runtime } = setup(
+    {
+      providers: () => ({
+        defaults: { provider: "anthropic", model: "x" },
+        providers: ["anthropic", "openai", "databricks", "other"].map((id) => ({
+          id,
+          name: id,
+          configured: "OAuth",
+        })),
+      }),
+      models: () => [{ id: "x", name: "X", thinking: ["low"] }],
+    },
+    [],
+    undefined,
+    undefined,
+    {
+      ...routes(eligible).seam,
+      upstreamFor: (name) => (name === "pi" ? PI_UPSTREAM : undefined),
+    },
+  );
+  const catalog = await runtime.models({
+    key: self,
+    config: DEFAULT_CONFIG,
+  } as Agent<Config>);
+  expect(catalog.models.map((item) => item.provider?.name)).toEqual([
+    "anthropic (gateway)",
+    "openai (gateway)",
+  ]);
+});
+
+it("doesn't send to the default when an explicit provider pick is no longer listed", async () => {
+  const { host, deliver, settled } = setup();
+  const original = reply("2", "@Pi look");
+  const event = {
+    ...original,
+    tags: [...original.tags, ["model", self, "pi:gone/family/x"]],
+  };
+  const turn = deliver({ type: "mention", event });
+  await turn.run;
+  expect(await settled(turn)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("no longer available"),
+  });
+  expect(host.requests("deliver")).toHaveLength(0);
 });
 
 it("runs a turn at the agent's saved thinking level, apart from a pick", async () => {

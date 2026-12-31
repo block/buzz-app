@@ -1,5 +1,5 @@
 import { usePluginReview } from "../features/marketplace/PluginProductDialog";
-import { checkoutDescription } from "./PluginCheckout";
+import { checkoutDescription, GitInstallDetails } from "./PluginCheckout";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Field } from "../shared/design-system/ui/Field";
 import { Input } from "../shared/design-system/ui/Input";
@@ -94,6 +94,8 @@ type PluginImportError = {
   message: string;
   recoveryHint?: string;
   closeOnDismiss?: boolean;
+  /** The review can't go on; the only way forward is to close it. */
+  ends?: boolean;
 };
 
 function errorMessage(reason: unknown) {
@@ -204,6 +206,14 @@ export function PluginImport({
     | {
         origin?: string | undefined;
         validate(): string | { message: string; transient: true } | undefined;
+        /**
+         * Takes `release` as the one under review, if a recent check found it.
+         * "moved" means the installed plugin or its update settings changed.
+         */
+        adopt(release: {
+          revision: string;
+          publisher?: string | null;
+        }): boolean | "moved";
         confirmed(): (() => void) | undefined;
         settled(outcome: PluginInstallOutcome): void;
         ended(error?: string): void;
@@ -274,8 +284,15 @@ export function PluginImport({
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [abandonable, setAbandonable] = useState(false);
+  const [fetchingLatest, setFetchingLatest] = useState(false);
+  // A newer check finished while this preview was being read.
+  const [superseded, setSuperseded] = useState(false);
+  // Fetches since the review last matched a check.
+  const latestAttempts = useRef(0);
   const mounted = useRef(true);
   const [bound, setBound] = useState<GitPluginInstallRequest>();
+  // A link's repository is read only once the user asks.
+  const linked = !!initialGit && !bound;
   const catalogById = useMemo(
     () => new Map(catalog.plugins.map((item) => [item.manifest.id, item])),
     [catalog.plugins],
@@ -387,28 +404,8 @@ export function PluginImport({
   const previewBack = useRef<HTMLButtonElement>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
   const installButton = useRef<HTMLButtonElement>(null);
+  const doneButton = useRef<HTMLButtonElement>(null);
   const errorReturnsToBack = useRef(false);
-  useLayoutEffect(() => {
-    if (!open || loading || discarding) return;
-    if (preview) {
-      const checked = !reviewing
-        ? previewRegion.current?.querySelector<HTMLElement>(
-            '[role="radio"][aria-checked="true"], input[type="radio"]:checked, [role="checkbox"][aria-checked="true"]',
-          )
-        : null;
-      (
-        checked ?? (updateId ? installButton.current : previewBack.current)
-      )?.focus();
-    } else if (sourceTrigger.current) {
-      if (
-        sourceTrigger.current === document.body ||
-        !sourceTrigger.current.isConnected
-      )
-        browse.current?.focus();
-      else sourceTrigger.current.focus();
-      sourceTrigger.current = null;
-    }
-  }, [open, preview, loading, discarding, reviewing, updateId]);
   const errorTrigger = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (busy || loading || discarding) return;
@@ -443,7 +440,9 @@ export function PluginImport({
       : undefined;
     setError(recoveryHint ? { message, recoveryHint } : { message });
   }
-  const [enableOnInstall, setEnableOnInstall] = useState(true);
+  // A link can come from anyone, so its plugin waits for the user to turn it on.
+  const enableByDefault = !initialGit;
+  const [enableOnInstall, setEnableOnInstall] = useState(enableByDefault);
   const lifetime = useRef({ active: true, token: "", installing: false });
   const pending = useRef(false);
   const lastClaimed = useRef(0);
@@ -537,6 +536,18 @@ export function PluginImport({
   }, [imports]);
 
   const updating = !!existing;
+  const reviewPreview =
+    reviewing && !error && !showUnchanged ? preview : undefined;
+  const checkoutSummary =
+    productDialog && reviewPreview && singleReviewTarget
+      ? {
+          id: singleReviewTarget.manifest.id,
+          source: reviewPreview.source,
+          release: reviewPreview.commit
+            ? { label: "Commit", value: reviewPreview.commit }
+            : undefined,
+        }
+      : undefined;
   const installedSource = existing?.updateSource;
   const conflict =
     requested &&
@@ -575,6 +586,17 @@ export function PluginImport({
     pinned && preview && preview.commit?.toLowerCase() !== pinned
       ? "This repository is not at the commit that was requested. Nothing was installed."
       : null;
+  const gitReview =
+    reviewPreview?.commit &&
+    !updating &&
+    installTargets.length > 0 &&
+    !productDialog
+      ? {
+          repository: reviewPreview.source,
+          reference,
+          commit: reviewPreview.commit,
+        }
+      : undefined;
   const candidateDriftError = (
     reviewedCandidate = candidate,
   ): string | null => {
@@ -591,8 +613,8 @@ export function PluginImport({
       return "The update publisher changed after it was checked. Check for updates again before reviewing it.";
     return null;
   };
-  const updateError = pinError ?? candidateDriftError();
-  queuedUpdateError.current = updateError ?? undefined;
+  const driftError = candidateDriftError();
+  const updateError = pinError ?? driftError;
   const duplicate = updating && !updateId && (!requested || !!conflict);
   const updateTarget = updateId
     ? currentPlugin
@@ -618,6 +640,47 @@ export function PluginImport({
     !increasesEffectiveAccess(candidate, releaseTarget) &&
     !!existing &&
     samePluginRelease(candidate, releaseTarget);
+  const overtaken =
+    superseded &&
+    !!candidate &&
+    !!checkedRelease &&
+    !samePluginRelease(candidate, checkedRelease);
+  // The source moved since the check that opened this review.
+  const outdated =
+    !!queuedUpdate &&
+    !!reviewing &&
+    !pinError &&
+    !error &&
+    (overtaken || (!!driftError && !upToDate));
+  const nowCurrent = !!queuedUpdate && !!driftError && upToDate && !overtaken;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A disabled Update can't take focus, so refocus once a newer version is adopted.
+  useLayoutEffect(() => {
+    if (!open || loading || discarding) return;
+    if (preview) {
+      const checked = !reviewing
+        ? previewRegion.current?.querySelector<HTMLElement>(
+            '[role="radio"][aria-checked="true"], input[type="radio"]:checked, [role="checkbox"][aria-checked="true"]',
+          )
+        : null;
+      (
+        checked ??
+        (updateId
+          ? (installButton.current ?? doneButton.current)
+          : previewBack.current)
+      )?.focus();
+    } else if (sourceTrigger.current) {
+      if (
+        sourceTrigger.current === document.body ||
+        !sourceTrigger.current.isConnected
+      )
+        browse.current?.focus();
+      else sourceTrigger.current.focus();
+      sourceTrigger.current = null;
+    }
+  }, [open, preview, loading, discarding, reviewing, updateId, outdated]);
+  // Closing while Buzz catches up cancels the review; it did not fail.
+  queuedUpdateError.current =
+    outdated || nowCurrent ? undefined : (updateError ?? undefined);
   const updateAvailable =
     !error &&
     !(checkError && !preview) &&
@@ -662,22 +725,6 @@ export function PluginImport({
     });
   }, [reviewRequested, busy]);
 
-  const linkedRequest = useRef<AbortSignal | GitPluginSource>(undefined);
-  const startLinkedGit = useEffectEvent(() => {
-    if (!initialGit || requestSignal?.aborted || !imports || busy) return;
-    const request = requestSignal ?? initialGit;
-    if (linkedRequest.current === request) return;
-    linkedRequest.current = request;
-    void loadGit(initialGit.repository, initialGit.reference, true);
-  });
-  useEffect(() => {
-    if (!initialGit || requestSignal?.aborted || !imports || busy) return;
-    const current = lifetime.current;
-    queueMicrotask(() => {
-      if (current.active) startLinkedGit();
-    });
-  }, [initialGit, requestSignal, imports, busy]);
-
   // A request retired by its requester while Find or an install is in flight is
   // released once that settles; until then it can't be confirmed. Release is
   // attempted once per request: if discard fails, the error stays up and
@@ -695,6 +742,39 @@ export function PluginImport({
   }, [retired, busy, loading, discarding]);
 
   const blocked = busy || loading || discarding;
+  const catchUp = () => {
+    if (!queuedUpdate || !candidate) return;
+    const adopted = queuedUpdate.adopt(candidate);
+    if (adopted === "moved") {
+      const message = `${existing?.manifest.name ?? "This plugin"} or its update settings changed. Close this review and check again.`;
+      rememberQueuedUpdateFailure(message);
+      setError({ message, ends: true });
+      setPreview(null);
+      return;
+    }
+    if (adopted) {
+      latestAttempts.current = 0;
+      setSuperseded(false);
+      return;
+    }
+    // One newer release can land during a fetch; try once more, then stop.
+    if (latestAttempts.current >= 2) {
+      latestAttempts.current = 0;
+      showError(
+        `${existing?.manifest.name ?? "This plugin"} changed again while Buzz was getting it. Try again.`,
+        null,
+      );
+      setPreview(null);
+      return;
+    }
+    latestAttempts.current++;
+    prepareReview(true);
+  };
+  const catchUpOutdated = useEffectEvent(catchUp);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A quick read can finish without `blocked` ever rendering.
+  useEffect(() => {
+    if (outdated && !blocked) catchUpOutdated();
+  }, [outdated, blocked, preview]);
   const canAbandonPreview =
     abandonable &&
     loading &&
@@ -706,6 +786,7 @@ export function PluginImport({
     operation: () => Promise<ImportPreview | null>,
     linked = false,
     fromGit = false,
+    keepPreview = false,
   ) {
     if (!imports || pending.current || blocked) return;
     const observe =
@@ -713,19 +794,26 @@ export function PluginImport({
         ? checks.observe(currentPlugin, updateAction?.source)
         : undefined;
     const returnTo = document.activeElement as HTMLElement | null;
-    sourceTrigger.current = returnTo;
+    if (!keepPreview) sourceTrigger.current = returnTo;
     pending.current = true;
     const current = lifetime.current;
     setLoading(true);
     setAbandonable(linked);
     if (!savedSource) setError(null);
-    setPreview(null);
+    setFetchingLatest(keepPreview);
+    if (!keepPreview) setPreview(null);
     setShowUnchanged(false);
-    setEnableOnInstall(true);
+    setEnableOnInstall(enableByDefault);
     const previous = importOperations.get(imports);
     const acquisition = (async () => {
       if (previous) await previous;
       if (!current.active) return null;
+      if (keepPreview && current.token) {
+        const token = current.token;
+        current.token = "";
+        await imports.discard(token);
+        if (!current.active) return null;
+      }
       const result = await operation();
       if (!current.active && result) {
         await imports?.discard(result.token);
@@ -789,8 +877,11 @@ export function PluginImport({
           throw new Error(failure);
         }
       }
-      if (next?.candidates.length === 1 && next.candidates[0])
-        observe?.(next.candidates[0], null, next.candidates[0]);
+      setSuperseded(
+        next?.candidates.length === 1 &&
+          !!next.candidates[0] &&
+          observe?.(next.candidates[0], null, next.candidates[0]) === false,
+      );
       lastQueuedUpdateFailure.current = undefined;
       setError(null);
       setPreview(next);
@@ -810,11 +901,13 @@ export function PluginImport({
       if (current.active) {
         observe?.(undefined, String(reason));
         showError(reason, returnTo, false, fromGit);
+        setPreview(null);
       }
     } finally {
       pending.current = false;
       if (current.active) {
         setLoading(false);
+        setFetchingLatest(false);
       }
     }
   }
@@ -918,16 +1011,21 @@ export function PluginImport({
     }
   }
   const rollbackWarning = importRollbackWarning(candidate, existing);
-  function prepareReview() {
+  function prepareReview(keepPreview = false) {
     if (!imports) return;
     setOpen(true);
     if (savedSource && "root" in savedSource && updateId) {
-      void load(() => imports.previewFolder(updateId), !!updateAction);
+      void load(
+        () => imports.previewFolder(updateId),
+        !!updateAction,
+        false,
+        keepPreview,
+      );
       return;
     }
-    checkSavedSource(false);
+    checkSavedSource(false, keepPreview);
   }
-  function checkSavedSource(checkOnly = true) {
+  function checkSavedSource(checkOnly = true, keepPreview = false) {
     const source = savedSource;
     if (!imports || !source) return;
     if (checkOnly) {
@@ -948,7 +1046,7 @@ export function PluginImport({
         ...gitScope(updateGit?.commit, source.path),
       );
     };
-    void load(acquire, !!updateAction, true);
+    void load(acquire, !!updateAction, true, keepPreview);
   }
   async function installCandidate() {
     if (
@@ -994,6 +1092,13 @@ export function PluginImport({
         showError(message, installButton.current);
         return;
       }
+    }
+    // Update installs only what a recent check found; otherwise get the latest
+    // and wait for another press.
+    if (queuedUpdate && candidate && !queuedUpdate.adopt(candidate)) {
+      latestAttempts.current = 0;
+      catchUp();
+      return;
     }
     if (candidate) {
       const candidateError = candidateDriftError(candidate);
@@ -1142,6 +1247,9 @@ export function PluginImport({
         return;
       }
       setOpen(false);
+      // A linked plugin starts off, so show it where the user can turn it on.
+      if (initialGit && !existing && targets.length === 1 && targets[0])
+        onOpenInstalled?.(targets[0].manifest.id);
       onClosed?.();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
@@ -1350,20 +1458,7 @@ export function PluginImport({
           )
         }
         description={checkoutDescription(
-          productDialog &&
-            reviewing &&
-            !error &&
-            !showUnchanged &&
-            singleReviewTarget &&
-            preview
-            ? {
-                id: singleReviewTarget.manifest.id,
-                source: preview.source,
-                release: preview.commit
-                  ? { label: "Commit", value: preview.commit }
-                  : undefined,
-              }
-            : undefined,
+          checkoutSummary,
           updateAction
             ? "Save unfinished forms and stop active plugin workers before you update. Updating an enabled plugin reloads it immediately."
             : error || showUnchanged
@@ -1381,13 +1476,13 @@ export function PluginImport({
                 : "Load built plugins containing manifest.json and plugin.js. Buzz doesn’t build source code or run install scripts.",
         )}
         size={
-          productDialog
+          productDialog || gitReview
             ? "medium"
             : error || (reviewing && (updating || batchAllExisting))
               ? "compact"
               : "wide"
         }
-        footerGap={reviewing && updating ? "compact" : "default"}
+        footerGap={gitReview || (reviewing && updating) ? "compact" : "default"}
         leadingActions={
           !error &&
           !showUnchanged &&
@@ -1421,12 +1516,14 @@ export function PluginImport({
               disabled={busy || discarding}
               loading={loading}
               onClick={() => {
-                if (error.closeOnDismiss) void close();
-                else if (!preview && savedSource) prepareReview();
-                else setError(null);
+                if (error.closeOnDismiss || error.ends) void close();
+                else if (!preview && savedSource) {
+                  latestAttempts.current = 0;
+                  prepareReview();
+                } else setError(null);
               }}
             >
-              {error.closeOnDismiss
+              {error.closeOnDismiss || error.ends
                 ? "Done"
                 : !preview && savedSource
                   ? "Try again"
@@ -1471,8 +1568,13 @@ export function PluginImport({
               )}
               {reviewing &&
                 (batchAllExisting ||
-                  (duplicate ? !onOpenInstalled : upToDate)) && (
-                  <Button disabled={blocked} onClick={() => void close()}>
+                  !!pinError ||
+                  (duplicate ? !onOpenInstalled : upToDate && !overtaken)) && (
+                  <Button
+                    ref={doneButton}
+                    disabled={blocked}
+                    onClick={() => void close()}
+                  >
                     Done
                   </Button>
                 )}
@@ -1513,7 +1615,7 @@ export function PluginImport({
                 installTargets.length > 0 &&
                 !upToDate &&
                 !conflict &&
-                !updateError &&
+                (!updateError || outdated) &&
                 (!existing || !!updateId || requested) && (
                   <Button
                     ref={installButton}
@@ -1522,9 +1624,14 @@ export function PluginImport({
                     disabled={
                       blocked ||
                       retired ||
+                      outdated ||
                       existing?.source === "bundled" ||
                       awaitingDeviceEnv
                     }
+                    // A held Enter must not confirm a preview that just took focus.
+                    onKeyDown={(event) => {
+                      if (event.repeat) event.preventDefault();
+                    }}
                     onClick={() => void installCandidate()}
                   >
                     {updating
@@ -1548,6 +1655,7 @@ export function PluginImport({
           returnFocus?.() ?? trigger.current ?? checkAgain.current
         }
       >
+        {gitReview && <GitInstallDetails {...gitReview} />}
         {error && (
           <p role="alert" className="error break-words">
             <span>{error.message}</span>
@@ -1636,7 +1744,8 @@ export function PluginImport({
                   className={styles.git}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    if (repository.trim()) void loadGit(repository, reference);
+                    if (!repository.trim()) return;
+                    void loadGit(repository, reference, linked);
                   }}
                 >
                   <SettingsGroup layout="form">
@@ -1688,8 +1797,14 @@ export function PluginImport({
                         onChange={(event) => setFolder(event.target.value)}
                       />
                     </Field>
-                    {(bound || linkConstrained) && (
-                      <p className="m-0 break-all text-caption text-muted">
+                    {linked && (
+                      <p className="m-0 wrap-anywhere text-caption text-muted">
+                        Repository:{" "}
+                        <code className={styles.sourcePath}>{repository}</code>
+                      </p>
+                    )}
+                    {(bound || linkConstrained || linked) && (
+                      <p className="m-0 wrap-anywhere text-caption text-muted">
                         {bound
                           ? `Opened from ${requester(bound.origin)}. `
                           : "Opened from a link. "}
@@ -1701,7 +1816,9 @@ export function PluginImport({
                           : ""}
                         {bound
                           ? "Review the source, then choose Find to read it. Nothing is installed until you confirm."
-                          : "Nothing is installed until you confirm."}
+                          : linked
+                            ? "Nothing is downloaded until you choose Review plugin."
+                            : "Nothing is installed until you confirm."}
                       </p>
                     )}
                     <p className="m-0 text-caption text-muted">
@@ -1714,10 +1831,12 @@ export function PluginImport({
                       <Button
                         type="submit"
                         size="sm"
-                        aria-label="Find plugins"
+                        variant={linked ? "prominent" : "subtle"}
+                        aria-label={linked ? undefined : "Find plugins"}
+                        loading={linked && loading}
                         disabled={blocked || !repository.trim()}
                       >
-                        Find
+                        {linked ? "Review plugin" : "Find"}
                       </Button>
                     </div>
                   </SettingsGroup>
@@ -1730,7 +1849,13 @@ export function PluginImport({
               Reading plugin folders… Git imports may take up to a minute.
             </p>
           )}
-          {loading && preview && (
+          {(outdated || fetchingLatest) && preview && (
+            <p role="status">Getting the latest version…</p>
+          )}
+          {nowCurrent && (
+            <p role="status">{existing?.manifest.name} is up to date.</p>
+          )}
+          {loading && preview && !fetchingLatest && (
             <p role="status">
               {updating
                 ? "Updating plugin…"
@@ -1936,11 +2061,16 @@ export function PluginImport({
                     {bound ? requester(bound.origin) : queuedUpdate?.origin}.
                   </p>
                 )}
-                {reviewing && updateError && error?.message !== updateError && (
-                  <p className="m-0">{updateError}</p>
-                )}
+                {reviewing &&
+                  updateError &&
+                  !outdated &&
+                  !nowCurrent &&
+                  error?.message !== updateError && (
+                    <p className="m-0">{updateError}</p>
+                  )}
                 {reviewing &&
                   !productDialog &&
+                  !gitReview &&
                   (requested || pinned) &&
                   preview.commit && (
                     <p className="m-0 break-all text-caption text-muted">

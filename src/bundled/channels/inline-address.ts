@@ -2,6 +2,7 @@ import type { OpenLayer } from "../../features/messages/view-layer";
 import type { OpenTarget, ViewLayer } from "../../features/navigation/targets";
 import { sheetVisits } from "../../features/panels/opening-pane";
 import { panelSide, type PanelOpening } from "../../features/panels/service";
+import { transcriptPanel } from "./placement";
 
 /** The inline thread and the layer over a view live in the conversation's
  * address. These are the transforms its openings and closings make to it:
@@ -89,12 +90,14 @@ export function inlineDismissal(
     revealReply: _reveal,
     threadRootId: _root,
     context: _context,
+    detail,
     ...alone
   } = named;
-  const rest = besideTab ? alone : named;
+  const beside = besideTab || !!detail;
+  const rest = beside ? alone : named;
   const kept = layer && layer.rootId !== rootId ? layer : undefined;
   const visits = sheetVisits(target, rootId);
-  const opener = kept || besideTab ? undefined : beneath?.(visits);
+  const opener = kept || beside ? undefined : beneath?.(visits);
   return {
     visits,
     fallback: kept
@@ -240,16 +243,28 @@ export function threadInChannel(
 /** The visit of `opening`'s tab, for `current`'s viewer: the conversation
  * the tab is beside, with the panel as its detail. The detail names the
  * conversation the panel was opened in when that is another one, so the
- * address restores the panel acting where it was opened. */
+ * address restores the panel acting where it was opened. A transcript keeps
+ * the thread read inline, which it is read over or next to. */
 export function panelVisit(
   current: ConversationTarget,
-  opening: Pick<PanelOpening, "channelId" | "rootId" | "beside" | "target">,
+  opening: Pick<
+    PanelOpening,
+    "channelId" | "rootId" | "beside" | "target" | "panel"
+  >,
 ) {
+  const { inline, inlineMessage, inlineChannel } = current;
   return {
     version: 1 as const,
     kind: "conversation" as const,
     scope: current.scope,
     channelId: panelSide(opening),
+    ...(inline &&
+      transcriptPanel(opening.panel) &&
+      panelSide(opening) === current.channelId && {
+        inline,
+        ...(inlineMessage && { inlineMessage }),
+        ...(inlineChannel && { inlineChannel }),
+      }),
     detail: {
       target: opening.target,
       ...(opening.rootId ? { rootId: opening.rootId } : {}),
@@ -279,8 +294,13 @@ export function layerVisit(
           ...(layer.threadId ? { threadId: layer.threadId } : {}),
           ...view,
         };
+  // A tab the visit names would show in place of the inline thread.
+  const { detail: _detail, ...thread } = current;
   return layer.rootId
-    ? { ...current, layer: value }
+    ? {
+        ...(layer.rootId === current.inline ? thread : current),
+        layer: value,
+      }
     : {
         version: 1,
         kind: "conversation",

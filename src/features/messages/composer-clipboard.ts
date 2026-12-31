@@ -26,13 +26,14 @@ import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { documentEditorDraft } from "./document-editor-markdown";
 import {
   copyDocument,
+  quietPlainText,
   serializeNode,
   spoilerDelimiter,
 } from "./selection-copy";
 
-/** A profile URL needs `nostr`, possibly written with character references. */
-export const mayHaveIdentityLink = (text: string) =>
-  /nostr|&#?[a-zA-Z0-9]+;/.test(text);
+import { mayHaveIdentityLink } from "./profile-mentions";
+
+export { mayHaveIdentityLink };
 
 /** The identity locator a whole source is: `[@Name](nostr:npub…)`, or
  * `[@.Name](…)` for a name given without notifying them. */
@@ -163,7 +164,10 @@ function humanised(node: EditorNode): EditorNode {
       return composerSchema.text(node.attrs.source, node.marks);
     // A quiet name pastes back as one, as a typed `@.Name` does.
     if (node.attrs.reference)
-      return composerSchema.text(`@.${node.attrs.reference.name}`, node.marks);
+      return composerSchema.text(
+        quietPlainText(node.attrs.reference.name),
+        node.marks,
+      );
     const link = node.attrs.recipient ? undefined : tokenLink(node);
     const buzz = link && parseBuzzLink(link.href);
     return link &&

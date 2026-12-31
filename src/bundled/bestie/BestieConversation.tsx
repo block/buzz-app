@@ -16,7 +16,11 @@ import { UnreadOptions } from "../channels/UnreadBadge";
 import { diagnosticsAvailable } from "../../features/developer/mode";
 import { ChannelBody } from "../channels/ChannelBody";
 import { InlineThreadSheet } from "../channels/InlineThreadSheet";
-import { composesIn, placeOpening } from "../channels/placement";
+import {
+  composesIn,
+  placeOpening,
+  transcriptPanel,
+} from "../channels/placement";
 import { openFromTab } from "../../features/panels/opening-pane";
 import {
   historyPanel,
@@ -74,7 +78,11 @@ import { flushSync } from "react-dom";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { GearIcon, SidebarRightIcon } from "../../shared/design-system/icons";
+import {
+  GearIcon,
+  SidebarRightIcon,
+  XIcon,
+} from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   type BestieRoute,
@@ -295,7 +303,9 @@ export function BestieConversation({
     if (
       navigation?.target.kind !== "page" ||
       !ownsCurrentVisit() ||
-      (detail?.detail === entry.target && detail.rootId === entry.rootId)
+      (detail?.detail === entry.target && detail.rootId === entry.rootId) ||
+      // An address here holds the inline thread or a tab, never both.
+      (inline && transcriptPanel(entry.panel))
     )
       return;
     state.leaveVisit();
@@ -640,18 +650,26 @@ export function BestieConversation({
       ) ?? main.current
     )?.focus({ preventScroll: true });
   });
-  const toggle = (expanded: boolean) => (
+  const closePane = (
+    <IconButton
+      size="sm"
+      variant="ghost"
+      aria-label="Close all tabs in side pane"
+      title="Close all tabs in side pane"
+      icon={<XIcon size="1rem" />}
+      onClick={secondary.closeSidePane}
+    />
+  );
+  const openPane = (
     <IconButton
       ref={secondary.splitTrigger}
       size="sm"
       variant="ghost"
       aria-label="Toggle tab pane"
-      title={expanded ? "Close tab pane" : "Open tab pane"}
-      aria-expanded={expanded}
+      title="Open tab pane"
+      aria-expanded={false}
       icon={<SidebarRightIcon size="1rem" />}
-      onClick={() =>
-        expanded ? secondary.closePane() : state.setPaneOpen(true)
-      }
+      onClick={() => state.setPaneOpen(true)}
     />
   );
   return (
@@ -750,7 +768,7 @@ export function BestieConversation({
                         />
                         {!paneOpen &&
                         (sideItems.length > 0 || secondary.drawer.side)
-                          ? toggle(false)
+                          ? openPane
                           : null}
                       </>
                     }
@@ -840,7 +858,7 @@ export function BestieConversation({
                       items={sideItems}
                       value={secondary.selectedTab}
                       select={secondary.selectPanelTab}
-                      actions={toggle(true)}
+                      actions={closePane}
                       tabMenu={tabMenu}
                       drag={secondary.drag.side}
                     />

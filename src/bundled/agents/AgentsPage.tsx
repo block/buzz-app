@@ -23,6 +23,7 @@ import { ConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { AgentDetails, useSyncLine } from "./AgentDetails";
 import { ProfileArchiveNotice } from "../profiles/ProfileArchiveNotice";
+import { useProfileName } from "../profiles/useProfileName";
 import { communityDestination } from "../../features/communities/destination";
 import { communityIcon } from "../../features/communities/community-icon";
 import { communityName } from "../../features/communities/names";
@@ -40,6 +41,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useMemo,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
@@ -54,9 +56,19 @@ import {
   NoImportTypes,
   SharedAgentPanel,
   type SharedAgentSelection,
+  type SharedSelection,
+  type SharedTeamSelection,
   SharedImportDialog,
 } from "./AgentBrowse";
 import { AgentShareDialog } from "./AgentShareDialog";
+import {
+  readTeamSnapshot,
+  type SharedTeam,
+} from "../../features/agents/team-share";
+import { TeamImportDialog } from "./TeamImportDialog";
+import type { SharedTeamListing } from "../../features/agents/team-catalog";
+import { SharedTeamPanel } from "./SharedTeamPanel";
+import { TeamShareDialog } from "./TeamShareDialog";
 import type { SharedAgent } from "../../features/agents/shared-agents";
 import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
@@ -74,9 +86,9 @@ import {
 import { AttentionSummary } from "../../features/agents/AttentionPanel";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
 } from "../../features/agents/AgentSaveButton";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { useAgents, useChannelChoices } from "../../features/agents/react";
 import type { OldTeam, PortableAgent } from "../../features/agents/native";
 import type {
@@ -226,8 +238,7 @@ export function AgentsPage({
     connection.status === "ready" ? connection.session.channels : undefined,
   );
   const [tab, setTab] = useState<Tab>("yours");
-  const [sharedSelection, setSharedSelection] =
-    useState<SharedAgentSelection>();
+  const [sharedSelection, setSharedSelection] = useState<SharedSelection>();
   // The Marketplace's search, kept as you switch tabs.
   const [marketplaceQuery, setMarketplaceQuery] = useState("");
   const catalog = useSharedCatalog(
@@ -241,6 +252,8 @@ export function AgentsPage({
     sharedSelection?.session === connection.session
       ? sharedSelection
       : undefined;
+  const sharedId =
+    shared && ("listing" in shared ? shared.listing : shared.agent).id;
   // Commit first: a narrow layout hides the list, and its tile, while open.
   const closeShared = () => {
     flushSync(() => setSharedSelection(undefined));
@@ -292,10 +305,6 @@ export function AgentsPage({
   };
   const joinable = agents.joinable();
   const agentImports = [...joinable, ...(legacy?.agents ?? [])];
-  const discoveryIncomplete = !legacy || legacy.warnings.length > 0;
-  const canImportTeam =
-    discoveryIncomplete ||
-    legacy.teams.length + teamsToJoin(snapshot.teams, joinable).length > 0;
   const firstAgent = snapshot.status === "ready" && !snapshot.agents.length;
   const [localProviderKey, setLocalProviderKey] = useState<string>();
   const routed = !!navigation && !!navigator;
@@ -569,15 +578,35 @@ export function AgentsPage({
     setFlow(undefined);
     changeTab(next);
   };
-  const returnToAgents = returnTo("yours");
   // The listing and its trigger go with it, so focus follows to the tab now
   // shown.
-  const leaveListing = () => {
+  const leaveListing = (next: "yours" | "teams" = "yours") => {
     flushSync(() => {
       setSharedSelection(undefined);
-      returnToAgents();
+      returnTo(next)();
     });
-    document.getElementById("agents-yours-tab")?.focus();
+    document.getElementById(`agents-${next}-tab`)?.focus();
+  };
+  // Its tile goes with it too, so focus moves to the tab it was listed in.
+  const listingRemoved = (session: RelaySession) => {
+    flushSync(() => setSharedSelection(undefined));
+    document.getElementById("agents-marketplace-tab")?.focus();
+    void sharedCatalog(session).refresh(!!marketplaceQuery.trim());
+  };
+  // A published agent's or team's toast opens it where everyone else finds it.
+  const viewListing = (
+    item:
+      | Pick<SharedAgentSelection, "agent">
+      | Pick<SharedTeamSelection, "listing">,
+  ) => {
+    if (connection.status !== "ready") return;
+    sharedTrigger.current = null;
+    changeTab("marketplace");
+    setSharedSelection({
+      ...item,
+      session: connection.session,
+      community: connection.origin,
+    });
   };
 
   const toolbarAction =
@@ -655,7 +684,7 @@ export function AgentsPage({
       )}
     </div>
   );
-  // Teams have no marketplace, so New team offers only making and importing.
+  // The Marketplace has its own tab, so New team only makes and imports.
   const newTeamMenu = (
     <MenuRoot onOpenChange={refreshOnOpen}>
       <MenuTrigger
@@ -686,11 +715,10 @@ export function AgentsPage({
         >
           <PlusIcon size={16} aria-hidden="true" /> Create a new team
         </MenuItem>
-        {canImportTeam && (
-          <MenuItem onClick={() => setFlow("import-team")}>
-            <DownloadIcon size={16} aria-hidden="true" /> Import a team
-          </MenuItem>
-        )}
+        {/* Even when discovery finds nothing, a file can be imported. */}
+        <MenuItem onClick={() => setFlow("import-team")}>
+          <DownloadIcon size={16} aria-hidden="true" /> Import a team
+        </MenuItem>
       </MenuPopup>
     </MenuRoot>
   );
@@ -722,17 +750,7 @@ export function AgentsPage({
       onRemoved: removed,
       busy: unsaved.saving,
       newAgent: !toolbarAction && starts,
-      // A published agent's toast opens it where everyone else finds it.
-      onViewListing: (agent: SharedAgent) => {
-        if (connection.status !== "ready") return;
-        sharedTrigger.current = null;
-        changeTab("marketplace");
-        setSharedSelection({
-          agent,
-          session: connection.session,
-          community: connection.origin,
-        });
-      },
+      onViewListing: (agent: SharedAgent) => viewListing({ agent }),
     };
     return connection.status === "ready" ? (
       <DefaultAgentInventory
@@ -795,6 +813,16 @@ export function AgentsPage({
         hidden={hidden}
       />
     ) : undefined;
+  const openConversation = useMemo(
+    () =>
+      conversationOpener(
+        navigator,
+        connection.viewer && connection.origin
+          ? { viewer: connection.viewer, communityOrigin: connection.origin }
+          : undefined,
+      ),
+    [navigator, connection.viewer, connection.origin],
+  );
   const panel = selected ? (
     selected.unfinished || selected.place === "elsewhere" ? (
       <AgentPeek
@@ -873,12 +901,7 @@ export function AgentsPage({
             : undefined
         }
         openSettings={openSettings}
-        openConversation={conversationOpener(
-          navigator,
-          connection.viewer && connection.origin
-            ? { viewer: connection.viewer, communityOrigin: connection.origin }
-            : undefined,
-        )}
+        openConversation={openConversation}
       />
     )
   ) : undefined;
@@ -932,7 +955,7 @@ export function AgentsPage({
             <AgentBrowse
               relay={relay}
               query={marketplaceQuery}
-              selectedId={shared?.agent.id}
+              selectedId={sharedId}
               onSelect={(selection, trigger) => {
                 sharedTrigger.current = trigger;
                 setSharedSelection(selection);
@@ -941,6 +964,9 @@ export function AgentsPage({
           ) : (
             <Teams
               agents={agents}
+              session={
+                connection.status === "ready" ? connection.session : undefined
+              }
               saved={snapshot.agents.filter(
                 (agent) => agent.place !== "elsewhere" && !agent.unfinished,
               )}
@@ -953,6 +979,7 @@ export function AgentsPage({
               // as the visit it would end may have moved on meanwhile.
               onDone={() => leaveTeam(() => leave.current.editTeam(undefined))}
               onRemove={removeTeam}
+              onViewListing={(listing) => viewListing({ listing })}
               onSaved={endTeamVisits}
               onBusy={onTeamBusy}
               historyPresentation={
@@ -1005,30 +1032,53 @@ export function AgentsPage({
             </div>
           </Panel>
         </div>
-        {shared && tab === "marketplace" && (
+        {shared && sharedId && tab === "marketplace" && (
           <aside className={styles.side}>
             {split.handle}
-            <Panel flat aria-label="Shared agent profile">
+            <Panel
+              flat
+              aria-label={
+                "listing" in shared
+                  ? "Shared team profile"
+                  : "Shared agent profile"
+              }
+            >
               <PanelWorkspace
-                value={shared.agent.id}
+                value={sharedId}
                 select={() => {}}
                 items={[
                   {
-                    id: shared.agent.id,
-                    label: shared.agent.name,
+                    id: sharedId,
+                    label:
+                      "listing" in shared
+                        ? shared.listing.team.name
+                        : shared.agent.name,
                     close: closeShared,
-                    content: (
-                      <SharedAgentPanel
-                        key={shared.agent.id}
-                        selection={shared}
-                        agents={agents}
-                        types={runnable}
-                        onImported={leaveListing}
-                        // Stays on the listing if an unsaved draft is kept.
-                        onOpen={(agent) => browse(agent.pubkey, leaveListing)}
-                        openSettings={openSettings}
-                      />
-                    ),
+                    content:
+                      "listing" in shared ? (
+                        <SharedTeamPanel
+                          key={sharedId}
+                          selection={shared}
+                          agents={agents}
+                          types={runnable}
+                          onImported={() => leaveListing("teams")}
+                          onRemoved={() => listingRemoved(shared.session)}
+                          openSettings={openSettings}
+                        />
+                      ) : (
+                        <SharedAgentPanel
+                          key={sharedId}
+                          selection={shared}
+                          agents={agents}
+                          types={runnable}
+                          onImported={() => leaveListing()}
+                          // Stays on the listing if an unsaved draft is kept.
+                          onOpen={(agent) =>
+                            browse(agent.pubkey, () => leaveListing())
+                          }
+                          openSettings={openSettings}
+                        />
+                      ),
                   },
                 ]}
               />
@@ -2370,9 +2420,12 @@ function ImportAgents({
           }}
         />
       )}
-      {only === "agents" && (
-        <FileImport agents={agents} types={types} onImported={onImported} />
-      )}
+      <FileImport
+        agents={agents}
+        types={types}
+        only={only}
+        onImported={onImported}
+      />
     </div>
   );
 }
@@ -2616,26 +2669,33 @@ function ImportRow({
   );
 }
 
-/** An exported `.agent.json` or `.agent.png`, imported as a new agent. */
+/** An exported `.agent.json` or `.agent.png`, imported as a new agent, or a
+ * `.team.json` or `.team.png`, imported as a new team of new agents. */
 function FileImport({
   agents,
   types,
+  only,
   onImported,
 }: {
   agents: Agents;
   types: readonly RegisteredAgentType[];
+  only: "agents" | "teams";
   onImported(): void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [shared, setShared] = useState<SnapshotDefinition>();
+  const [team, setTeam] = useState<SharedTeam>();
   const [error, setError] = useState("");
   const read = async (file: File) => {
     setError("");
     try {
-      setShared(await readSnapshot(file));
+      if (only === "teams") setTeam(await readTeamSnapshot(file));
+      else setShared(await readSnapshot(file));
     } catch (reason) {
-      setError(`Failed to read agent snapshot file. ${message(reason)}`);
+      setError(
+        `Failed to read ${only === "teams" ? "team" : "agent"} snapshot file. ${message(reason)}`,
+      );
     }
   };
   return (
@@ -2645,7 +2705,11 @@ function FileImport({
     >
       <InlineHeader
         title="Import snapshot"
-        subtitle="A new agent will be created with a fresh keypair. The imported agent is independent of the source — identity never travels."
+        subtitle={
+          only === "teams"
+            ? "Each of the team’s agents will be created with a fresh keypair. The imported team is independent of the source — identity never travels."
+            : "A new agent will be created with a fresh keypair. The imported agent is independent of the source — identity never travels."
+        }
       />
       <Button
         ref={trigger}
@@ -2685,6 +2749,19 @@ function FileImport({
           finalFocus={trigger}
         />
       )}
+      {team && (
+        <TeamImportDialog
+          shared={team}
+          agents={agents}
+          types={types}
+          onImported={() => {
+            setTeam(undefined);
+            onImported();
+          }}
+          onClose={() => setTeam(undefined)}
+          finalFocus={trigger}
+        />
+      )}
     </section>
   );
 }
@@ -2693,6 +2770,7 @@ function FileImport({
  * member's prompt with a roster. Agents record nothing about their teams. */
 function Teams({
   agents,
+  session,
   saved,
   teams,
   editing,
@@ -2700,12 +2778,14 @@ function Teams({
   onEdit,
   onDone,
   onRemove,
+  onViewListing,
   onSaved,
   onBusy,
   historyPresentation,
   newTeam,
 }: {
   agents: Agents;
+  session: RelaySession | undefined;
   saved: readonly Agent[];
   teams: readonly Team[];
   /** A team's id while it is edited, or "new" for one being made. */
@@ -2716,11 +2796,48 @@ function Teams({
   /** Closes the editor, asking about its unsaved edits first. */
   onDone(): void;
   onRemove(team: Team): Promise<void>;
+  /** Opens a team just published on its Marketplace listing. */
+  onViewListing(listing: SharedTeamListing): void;
   onSaved(id: string): void;
   onBusy(busy: boolean, dirty: boolean): void;
   historyPresentation?: HistoryPresentation | undefined;
   newTeam: ReactNode;
 }) {
+  const [sharing, setSharing] = useState<string>();
+  const [deleting, setDeleting] = useState<Team>();
+  // The teams as a delete started, shown until it ends: a local team leaves
+  // `teams` meanwhile, and its card must stay for focus to return to.
+  const [held, setHeld] = useState<readonly Team[]>();
+  const pending = !!held;
+  const [error, setError] = useState("");
+  const deleted = useRef(false);
+  const cards = held ?? teams;
+  const listed = useRef(cards);
+  listed.current = cards;
+  const isListed = (id: string) =>
+    listed.current.some((item) => item.id === id);
+  // One deleted elsewhere, or not in the community now open, isn't asked about.
+  if (deleting && !isListed(deleting.id)) setDeleting(undefined);
+  const askDelete = (item?: Team) => {
+    deleted.current = false;
+    setError("");
+    setDeleting(item);
+  };
+  const remove = async (item: Team) => {
+    if (pending) return;
+    setHeld(teams);
+    setError("");
+    try {
+      await onRemove(item);
+      deleted.current = true;
+      setDeleting(undefined);
+      onSaved(item.id);
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setHeld(undefined);
+    }
+  };
   const team =
     teams.find((item) => item.id === editing) ??
     (removing?.id === editing ? removing : undefined);
@@ -2729,6 +2846,7 @@ function Teams({
       <TeamEditor
         key={editing}
         agents={agents}
+        session={session}
         saved={saved}
         {...(team ? { team } : {})}
         onRemove={onRemove}
@@ -2739,39 +2857,158 @@ function Teams({
       />
     );
   const byKey = new Map(saved.map((agent) => [agent.pubkey, agent]));
+  const shared = teams.find((item) => item.id === sharing);
+  // The "..." button and right-click share one set of actions.
+  const actions = (item: Team) => (
+    <>
+      <MenuItem onClick={() => onEdit(item.id)}>Open settings</MenuItem>
+      {session && (
+        <MenuItem onClick={() => setSharing(item.id)}>Share team</MenuItem>
+      )}
+      <MenuItem tone="danger" onClick={() => askDelete(item)}>
+        Delete agent team
+      </MenuItem>
+    </>
+  );
   return (
     <div className="grid gap-4">
       <div className={cardStyles.grid}>
         {newTeam}
-        {teams.length > 0 && (
+        {cards.length > 0 && (
           <ul className="contents" aria-label="Teams">
-            {teams.map((item) => (
+            {cards.map((item) => (
               <li key={item.id} className="contents">
-                <TeamCard
+                <CardContextMenu
                   name={item.name}
-                  aria-label={item.name}
-                  members={item.members.flatMap((pubkey) => {
-                    const member = byKey.get(pubkey);
-                    return member
-                      ? [{ ...member, community: member.relay || undefined }]
-                      : [];
-                  })}
-                  onClick={() => onEdit(item.id)}
-                />
+                  card={
+                    <TeamCard
+                      name={item.name}
+                      members={item.members.flatMap((pubkey) => {
+                        const member = byKey.get(pubkey);
+                        return member
+                          ? [
+                              {
+                                ...member,
+                                community: member.relay || undefined,
+                              },
+                            ]
+                          : [];
+                      })}
+                      onOpen={() => onEdit(item.id)}
+                      menu={
+                        <MenuRoot>
+                          <MenuTrigger
+                            render={
+                              <IconButton
+                                aria-label={`Actions for ${item.name}`}
+                                variant="glass-ghost"
+                                size="sm"
+                                icon={<DotsThreeIcon size={16} />}
+                              />
+                            }
+                          />
+                          <MenuPopup align="end">{actions(item)}</MenuPopup>
+                        </MenuRoot>
+                      }
+                    />
+                  }
+                >
+                  {actions(item)}
+                </CardContextMenu>
               </li>
             ))}
           </ul>
         )}
       </div>
+      {shared && session && (
+        <TeamShareDialog
+          team={shared}
+          agents={agents}
+          session={session}
+          onViewListing={onViewListing}
+          onClose={() => setSharing(undefined)}
+        />
+      )}
+      {deleting && (
+        <TeamDelete
+          team={deleting}
+          pending={pending}
+          error={error}
+          // Once deleted, here or elsewhere, its card goes too, so focus moves
+          // to the tab now shown.
+          finalFocus={() =>
+            deleted.current || !isListed(deleting.id)
+              ? (document.getElementById("agents-teams-tab") ?? false)
+              : true
+          }
+          onDelete={() => void remove(deleting)}
+          onClose={() => askDelete()}
+        />
+      )}
     </div>
+  );
+}
+
+/** Asks before a team is deleted, from its card's menu or its editor. */
+function TeamDelete({
+  team,
+  pending,
+  error,
+  finalFocus,
+  onDelete,
+  onClose,
+}: {
+  team: Team;
+  pending: boolean;
+  error: string;
+  finalFocus: React.ComponentProps<typeof AlertDialog>["finalFocus"];
+  onDelete(): void;
+  onClose(): void;
+}) {
+  return (
+    <AlertDialog
+      title={`Delete ${team.name}?`}
+      description={`${team.revision ? "It's deleted on all your devices. " : ""}Its agents aren't deleted, but they stop getting its instructions. It can't be undone.`}
+      pending={pending}
+      finalFocus={finalFocus}
+      onClose={onClose}
+      actions={
+        <>
+          <Button disabled={pending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="destructive" loading={pending} onClick={onDelete}>
+            Delete team
+          </Button>
+        </>
+      }
+    >
+      {error && (
+        <p role="alert" className="m-0 text-body-sm text-danger">
+          {error}
+        </p>
+      )}
+    </AlertDialog>
   );
 }
 
 const sameMembers = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((pubkey) => b.includes(pubkey));
 
+/** The name on the profile of a member the owner's agents don't list. */
+function UnlistedName({
+  session,
+  pubkey,
+}: {
+  session: RelaySession;
+  pubkey: string;
+}) {
+  return useProfileName(session, pubkey);
+}
+
 function TeamEditor({
   agents,
+  session,
   saved,
   team,
   onRemove,
@@ -2781,6 +3018,7 @@ function TeamEditor({
   onDone,
 }: {
   agents: Agents;
+  session: RelaySession | undefined;
   saved: readonly Agent[];
   team?: Team;
   /** Deletes the team, keeping this editor open until that ends. */
@@ -2894,13 +3132,49 @@ function TeamEditor({
         !listed.some((item) => item.pubkey === agent.pubkey),
     ),
   ];
+  // Members the team has here that aren't choices, as an agent deleted, taken
+  // out of this community or on another device: listed so each can be
+  // unchecked.
+  const unlisted =
+    opened && agents.teamHere(which)
+      ? opened.members.filter(
+          (pubkey) => !choices.some((agent) => agent.pubkey === pubkey),
+        )
+      : [];
+  const labels = publicKeyLabels(unlisted);
+  // Until this community's agent records are read, hosted agents and ones on
+  // other devices aren't listed, so none is said to be missing.
+  const { agents: known, agentsRead } = agents.snapshot();
+  const rows = [
+    ...choices.map((agent) => ({
+      pubkey: agent.pubkey,
+      name: agent.name,
+      agent,
+      note: undefined,
+    })),
+    ...unlisted.map((pubkey) => {
+      const agent = known.find((item) => item.pubkey === pubkey);
+      return {
+        pubkey,
+        agent: undefined,
+        name:
+          agent?.name ??
+          (session ? (
+            <UnlistedName session={session} pubkey={pubkey} />
+          ) : (
+            labels.get(pubkey)
+          )),
+        note: agent || !agentsRead ? undefined : "Not in your agents list",
+      };
+    }),
+  ];
   // Members when the editor opened, or a revert last applied, list first;
   // checking one moves no row.
   const membersAtOpen = new Set(
     useCheckedAtOpen(members, String(opened?.revision ?? "")),
   );
   const ordered = splitChecked(
-    choices,
+    rows,
     membersAtOpen,
     (agent) => agent.pubkey,
   ).flat();
@@ -2915,7 +3189,7 @@ function TeamEditor({
   // Members not in this community, which it doesn't list but keeps.
   const away = members.filter(
     (pubkey) =>
-      !choices.some((agent) => agent.pubkey === pubkey) &&
+      !rows.some((row) => row.pubkey === pubkey) &&
       agents.memberships(pubkey).length > 0,
   ).length;
   // Their provider runs them, so they may not get the team's instructions.
@@ -3018,21 +3292,22 @@ function TeamEditor({
         />
       )}
       <Section title="Members">
-        {choices.length ? (
+        {rows.length ? (
           <div className="grid gap-2">
-            {ordered.map((agent) => (
+            {ordered.map(({ pubkey, name, note, agent }) => (
               <Checkbox
-                key={agent.pubkey}
-                label={agent.name}
-                checked={members.includes(agent.pubkey)}
+                key={pubkey}
+                label={name}
+                description={note}
+                checked={members.includes(pubkey)}
                 disabled={pending}
                 onCheckedChange={(checked) => {
-                  if (agent.place === "hosted")
-                    setPicked((last) => new Map(last).set(agent.pubkey, agent));
+                  if (agent?.place === "hosted")
+                    setPicked((last) => new Map(last).set(pubkey, agent));
                   setMembers((last) =>
                     checked
-                      ? [...last, agent.pubkey]
-                      : last.filter((pubkey) => pubkey !== agent.pubkey),
+                      ? [...last, pubkey]
+                      : last.filter((member) => member !== pubkey),
                   );
                 }}
               />
@@ -3073,10 +3348,10 @@ function TeamEditor({
         )}
       </div>
       {team && deleting && (
-        <AlertDialog
-          title={`Delete ${team.name}?`}
-          description={`${team.revision ? "It's deleted on all your devices. " : ""}Its agents aren't deleted, but they stop getting its instructions. It can't be undone.`}
+        <TeamDelete
+          team={team}
           pending={pending}
+          error={error}
           // While pending, it closes only with the editor, once the delete
           // ends. The editor also goes if the team is deleted elsewhere, and
           // React has by then cleared Delete team's ref. Either way focus
@@ -3086,28 +3361,9 @@ function TeamEditor({
               ? (document.getElementById("agents-teams-tab") ?? false)
               : deleteButton.current
           }
+          onDelete={() => void act(() => onRemove(team))}
           onClose={() => askDelete(false)}
-          actions={
-            <>
-              <Button disabled={pending} onClick={() => askDelete(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                loading={pending}
-                onClick={() => void act(() => onRemove(team))}
-              >
-                Delete team
-              </Button>
-            </>
-          }
-        >
-          {error && (
-            <p role="alert" className="m-0 text-body-sm text-danger">
-              {error}
-            </p>
-          )}
-        </AlertDialog>
+        />
       )}
     </form>
   );

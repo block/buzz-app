@@ -7,6 +7,7 @@ import { type MinimizedMessage, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   ActivityDisclosure,
   ExpandedActivityGroupContext,
@@ -101,11 +102,12 @@ import {
 } from "react";
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
+import { useThreadUnread } from "./use-thread-unread";
 import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
 import {
-  profileKey,
+  explicitProfileIds,
   profileTarget,
   profileActivityViewTarget,
   openProfileTranscript,
@@ -251,7 +253,9 @@ export type MessageRowProps = {
   /** Pins this row in a virtualized list; returns the release. */
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
-  onExpandDetails?: (() => void) | undefined;
+  onExpandDetails?:
+    | ((messageId: string, expanded: boolean) => void)
+    | undefined;
   /** A details message in this row drew itself expanded as the latest. */
   onAutoOpenDetails?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps whether each details message is
@@ -1312,6 +1316,8 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            canOpenLink={canOpenLink}
+            extensions={extensions}
           />
         )}
         <ForwardedMessage
@@ -1351,6 +1357,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            extensions={extensions}
             canOpenLink={canOpenLink}
           />
         </ForwardedMessage>
@@ -1522,11 +1529,10 @@ function MessageRowContent({
         !row.diff &&
         (!row.delivery || ["accepted", "seen"].includes(row.delivery)) &&
         session.outbox?.supports(9)
-          ? () => {
-              session.messages.sendToChannel(row, getThreadRoot?.());
-            }
+          ? () => session.messages.sendToChannel(row, getThreadRoot?.())
           : undefined
       }
+      inChannel={session ? () => session.messages.inChannel(row.id) : undefined}
       link={messageCopyLink(row, scope)}
       copyText={() =>
         messageCopyText(row, directory.profiles, directory.agents)
@@ -2431,7 +2437,6 @@ export const MessageRow = memo(function AudienceMessageRow(
   );
 }, sameRowProps);
 
-const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
 const rowStaticProfileIds = new WeakMap<ChannelMessage, readonly string[]>();
 
 /** Every profile key a message row can render from its own immutable payload:
@@ -2444,11 +2449,7 @@ function staticProfileIds(row: ChannelMessage): readonly string[] {
       unique.add(label.id);
     }
     for (const text of [row.content, row.forward?.snapshot.content]) {
-      if (!text?.includes("nostr:npub1")) continue;
-      for (const match of text.matchAll(explicitProfileLinks)) {
-        const key = profileKey(match[0]);
-        if (key) unique.add(key);
-      }
+      if (text) for (const key of explicitProfileIds(text)) unique.add(key);
     }
     ids = [...unique];
     rowStaticProfileIds.set(row, ids);
@@ -3314,26 +3315,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
   );
 }
 
-// Subscribe only for mounted thread buttons. Evidence and reading remain session-owned;
-// rendering a row must not initiate per-thread reads or acknowledge unseen replies.
-function useThreadUnread(
-  unread: UnreadCapability | undefined,
-  channelId: string,
-  rootId: string,
-) {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      unread?.subscribe({ kind: "thread", channelId, rootId }, listener) ??
-      (() => {}),
-    [unread, channelId, rootId],
-  );
-  const get = useCallback(
-    () => unread?.snapshot({ kind: "thread", channelId, rootId }),
-    [unread, channelId, rootId],
-  );
-  return useSyncExternalStore(subscribe, get, get);
-}
-const noSubscribe = () => () => {};
 const none: readonly never[] = [];
 
 type RowAction = ReturnType<
@@ -3622,7 +3603,6 @@ const actionOrder = (action: MessageAction) =>
 // A group this host does not know, from a newer plugin, joins the default.
 const actionGroup = ({ group }: MessageAction): MessageActionGroup =>
   group === "primary" || group === "share" ? group : "more";
-const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>
   [...list.querySelectorAll<HTMLMediaElement>("audio, video")].some(
@@ -3685,15 +3665,9 @@ function useThreadAgents(
   const [state, joined = ""] = work.split(/:(.*)/s);
   const typers = joined ? joined.split(",") : [];
   const hasWork = typers.length > 0;
-  const getLibrary = (hasWork && session?.agentChoices.snapshot) || noLibrary;
-  const library = useSyncExternalStore(
-    (hasWork && session?.agentChoices.subscribe) || noSubscribe,
-    getLibrary,
-    getLibrary,
-  );
+  const identities = useAgentIdentities(session, hasWork);
   return {
-    agents:
-      library?.identities.filter(({ pubkey }) => typers.includes(pubkey)) ?? [],
+    agents: identities.filter(({ pubkey }) => typers.includes(pubkey)),
     waiting: state === "waiting",
   };
 }

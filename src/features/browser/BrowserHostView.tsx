@@ -1,4 +1,5 @@
 import {
+  Suspense,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -7,6 +8,7 @@ import {
   type FormEvent,
 } from "react";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
+import { ContributionBoundary } from "../conversation/ContributionBoundary";
 import {
   ArrowsClockwiseIcon,
   CaretLeftIcon,
@@ -79,7 +81,8 @@ function hostOverlayOpen(viewport: BrowserBounds): boolean {
     if (
       popup.matches('[role="tooltip"]') ||
       (popup.matches('[role="presentation"]') &&
-        popup.querySelector(':scope > [role="tooltip"]'))
+        popup.querySelector(':scope > [role="tooltip"]')) ||
+      popup.closest('[hidden], [inert], [aria-hidden="true"], [data-closed]')
     )
       continue;
     const box = popup.getBoundingClientRect();
@@ -99,9 +102,11 @@ function hostOverlayOpen(viewport: BrowserBounds): boolean {
 export function BrowserHostView({
   url,
   storage: requestedStorage,
+  park = true,
   builderlab,
   canResumeUrl,
   label,
+  actions,
   openSignIn,
   platform,
   sessions,
@@ -166,6 +171,16 @@ export function BrowserHostView({
     return () => nameTab(tabOwner, undefined);
   }, [nameTab, tabOwner, tabLabel]);
 
+  const attachPark = useRef(park);
+  useLayoutEffect(() => {
+    attachPark.current = park;
+  }, [park]);
+
+  const detachPark = useRef(park);
+  useEffect(() => {
+    detachPark.current = park;
+  }, [park]);
+
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
@@ -178,7 +193,7 @@ export function BrowserHostView({
       | { bounds: BrowserBounds; visible: boolean }
       | undefined;
     let writingBounds = false;
-    const park = storage === undefined ? undefined : `${storage}\n${url}`;
+    const storageKey = storage === undefined ? undefined : `${storage}\n${url}`;
 
     const visible = (bounds: BrowserBounds) =>
       document.visibilityState === "visible" &&
@@ -285,14 +300,16 @@ export function BrowserHostView({
       if (!visible(initialBounds)) return;
       attachStarted = true;
       setStatus((previous) => ({ ...previous, loading: true }));
+      const key = attachPark.current ? storageKey : undefined;
       sessions
         .attach(
           resumeUrl.current,
           initialBounds,
           () => !disposed,
           storage,
-          park,
+          key,
           builderlab,
+          key === undefined ? storageKey : undefined,
         )
         .then((sessionId) => {
           if (!sessionId || disposed) return;
@@ -355,6 +372,7 @@ export function BrowserHostView({
         "open",
         "aria-modal",
         "data-open",
+        "data-closed",
         "role",
         "inert",
         "hidden",
@@ -400,9 +418,15 @@ export function BrowserHostView({
       session.current = undefined;
       delete element.dataset.browserSession;
       // A guest with kept storage waits a while for this page to come back,
-      // say from another channel, so work in progress there survives.
-      // A guest that failed to hide or go quiet is closed; no view is left to report it.
-      if (sessionId) sessions.detach(sessionId, park).catch(() => {});
+      // say from another channel, so work in progress there survives, unless
+      // the caller opted out of parking. A guest that failed to hide or go
+      // quiet is closed; no view is left to report it.
+      if (sessionId)
+        sessions
+          .detach(sessionId, detachPark.current ? storageKey : undefined)
+          .catch((error) => {
+            console.warn("Browser session detach failed", error);
+          });
     };
   }, [
     builderlab,
@@ -501,6 +525,13 @@ export function BrowserHostView({
           <span className={styles.status} title={status.title}>
             {status.title}
           </span>
+        ) : null}
+        {actions != null && typeof actions !== "boolean" && actions !== "" ? (
+          <div className={styles.actions}>
+            <ContributionBoundary fallback={null} resetIdentity={url}>
+              <Suspense fallback={null}>{actions}</Suspense>
+            </ContributionBoundary>
+          </div>
         ) : null}
       </div>
       {error && !page ? (

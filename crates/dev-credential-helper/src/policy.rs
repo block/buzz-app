@@ -4,7 +4,7 @@
 /// Bumped when the request format or the set of served items changes.
 /// `just desktop me` installs one helper per protocol, so checkouts on
 /// different protocols each keep a helper that understands them.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 8;
 
 /// Largest value read or written, in either direction.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -129,6 +129,7 @@ pub fn allowed(operation: Operation, service: &str, account: &str) -> bool {
                 operation != Replace
             } else {
                 plain(account, "credential-pairings.v1.")
+                    || plain(account, "credential-pairings.v2-restricted.")
             }
         }
         "xyz.block.buzz.desktop.agents" | "dev.local.buzz.foundation.agents" => {
@@ -147,8 +148,11 @@ pub fn allowed(operation: Operation, service: &str, account: &str) -> bool {
         "xyz.block.buzz.desktop.claude-api-key.debug" => account == "anthropic",
         // The device-wide environment variables for every local agent.
         "xyz.block.buzz.desktop.agent-env.debug" => account == "default",
-        // Each local agent's own environment variables, by its pubkey.
-        "xyz.block.buzz.desktop.agent-env.agent.debug" => hex64(account),
+        // Each local agent's own environment variables, by its pubkey, and its
+        // owning plugin tag, by `owner:<pubkey>`.
+        "xyz.block.buzz.desktop.agent-env.agent.debug" => {
+            hex64(account) || account.strip_prefix("owner:").is_some_and(hex64)
+        }
         // Each local agent's MCP slot index, by its pubkey, and each slot's
         // values, by `<pubkey>:<slot>`.
         "xyz.block.buzz.desktop.agent-env.mcp.debug" => match account.split_once(':') {
@@ -215,6 +219,7 @@ mod tests {
     fn serves_only_the_listed_items() {
         use Operation::*;
         let hex = "0123456789abcdef".repeat(4);
+        let owner = format!("owner:{hex}");
         let mcp_slot = format!("{hex}:0123456789ABCDEF");
         for (operation, service, account) in [
             (Read, "xyz.block.buzz.desktop.identity", "human"),
@@ -227,6 +232,21 @@ mod tests {
                 Replace,
                 "xyz.block.buzz.desktop.identity.debug",
                 "credential-pairings.v1.main-1",
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.identity.debug",
+                "credential-pairings.v2-restricted.main-1",
+            ),
+            (
+                Replace,
+                "dev.local.buzz.foundation.identity.debug",
+                "credential-pairings.v2-restricted.main",
+            ),
+            (
+                Delete,
+                "xyz.block.buzz.desktop.identity.debug",
+                "credential-pairings.v2-restricted.main-1",
             ),
             (Replace, "xyz.block.buzz.desktop.agents", "agent-bundle-v1"),
             (Read, "dev.local.buzz.foundation.agents", "agent:abc-def"),
@@ -291,6 +311,21 @@ mod tests {
             ),
             (
                 Replace,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
+            ),
+            (
+                Delete,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
+            ),
+            (
+                Replace,
                 "xyz.block.buzz.desktop.agent-env.mcp.debug",
                 hex.as_str(),
             ),
@@ -326,6 +361,16 @@ mod tests {
                 Read,
                 "xyz.block.buzz.desktop.identity",
                 "credential-pairings.v1.main",
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.identity",
+                "credential-pairings.v2-restricted.main",
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.identity.debug",
+                "credential-pairings.v2-restricted.",
             ),
             // The debug key is create-only.
             (Replace, "xyz.block.buzz.desktop.identity.debug", "human"),
@@ -390,6 +435,11 @@ mod tests {
                 Read,
                 "xyz.block.buzz.desktop.agent-env.agent.debug",
                 upper.as_str(),
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                &format!("owner:{upper}"),
             ),
             (
                 Read,

@@ -1437,6 +1437,10 @@ async fn read(
 ) -> Result<Value, String> {
     let bytes = serde_json::to_vec(filters).map_err(|_| "Could not encode agent read")?;
     let (status, body) = signed_read(agent, key, evidence, agent.query_url(), bytes).await?;
+    // The relay or a proxy gave up on the read, which refuses nothing.
+    if matches!(status.as_u16(), 408 | 502 | 503 | 504) {
+        return Err(format!("Agent read failed: status {}", status.as_u16()));
+    }
     if !status.is_success() {
         return Err(format!(
             "The community refused the agent read: {}",
@@ -1989,11 +1993,30 @@ pub(crate) async fn app_agent_remember(
     body: Option<String>,
     after: u64,
 ) -> Result<Value, String> {
-    let (agent, key, evidence) = state.signer(pubkey, relay).await?;
-    let signed = agent.memory(&key, &slug, body.as_deref(), after)?;
+    let (agent, key, evidence) = state.signer(pubkey, relay).await.map_err(not_stored)?;
+    let signed = agent
+        .memory(&key, &slug, body.as_deref(), after)
+        .map_err(not_stored)?;
+    let request =
+        agent_post_request(&agent, &key, evidence.header(), &signed).map_err(not_stored)?;
     evidence
-        .run(true, post(&agent, &key, evidence.header(), signed))
+        .run(true, async {
+            post_receipt(request, signed).await.map_err(memory_error)
+        })
         .await
+}
+
+/// Starts the error of a memory write that certainly was not stored, so the
+/// memory tools can say so (`memory-write.ts`).
+fn not_stored(message: String) -> String {
+    format!("Not stored: {message}")
+}
+
+fn memory_error(error: PostError) -> String {
+    match error {
+        PostError::Refused(message) | PostError::Retryable(message) => not_stored(message),
+        PostError::Uncertain(message) => message,
+    }
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for
@@ -2997,6 +3020,10 @@ mod tests {
             check_post_receipt(limited, "post-id"),
             Err(PostError::Retryable(_))
         ));
+        let said = |body, id| check_post_receipt(body, id).map_err(memory_error);
+        assert!(said(blocked, "post-id").is_err_and(|error| error.starts_with("Not stored: ")));
+        assert!(said(limited, "post-id").is_err_and(|error| error.starts_with("Not stored: ")));
+        assert!(said(blocked, "other-id").is_err_and(|error| !error.starts_with("Not stored: ")));
         assert!(matches!(
             check_post_receipt(blocked, "other-id"),
             Err(PostError::Uncertain(_))
@@ -3646,6 +3673,31 @@ mod tests {
         assert!(error.contains("403"), "{error}");
         assert!(!error.starts_with("Agent read failed"), "{error}");
         served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_given_up_on_is_not_a_refusal() {
+        let key = Secret::generate().unwrap();
+        for status in [
+            "408 Request Timeout",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            "504 Gateway Timeout",
+        ] {
+            let (origin, served) = answer_cut(status, r#"{"error":"query timed out"}"#, 0).await;
+            let failed = read(
+                &agent_at(origin, &key),
+                &key,
+                None,
+                &[serde_json::json!({})],
+            )
+            .await;
+            assert_eq!(
+                failed.unwrap_err(),
+                format!("Agent read failed: status {}", &status[..3])
+            );
+            served.await.unwrap();
+        }
     }
 
     #[tokio::test]

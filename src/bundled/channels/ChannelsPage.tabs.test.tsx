@@ -36,6 +36,7 @@ import {
   metadata,
   roster,
   signed,
+  threadWindowQuery,
 } from "../../features/relay/testing";
 import { writeView } from "../../shared/view-state";
 import type { Navigation } from "../../features/navigation/controller";
@@ -43,6 +44,7 @@ import { useChannelTabState } from "./useChannelTabState";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import { SOLO_LABEL } from "../../features/solo/labels";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
+import { openFromTab } from "../../features/panels/opening-pane";
 import { ChannelsPage } from "./ChannelsPage";
 import { createConversationFocus } from "./conversation-focus";
 import type { FocusPublisher } from "./useConversationFocus";
@@ -134,12 +136,17 @@ async function page(
   linkedPanel?: Partial<RegisteredPanel>,
   menuPanel = false,
   focus?: FocusPublisher,
+  /** The routed root carries an image, and the viewer's reply tagged this agent. */
+  tagged?: ReturnType<typeof keypair>,
 ) {
   const viewer = keypair(),
     authority = keypair();
   const channelId = "alpha";
   const events = [
-    roster(authority, channelId, [viewer.pubkey]),
+    roster(authority, channelId, [
+      viewer.pubkey,
+      ...(tagged ? [tagged.pubkey] : []),
+    ]),
     metadata(
       authority,
       channelId,
@@ -162,9 +169,21 @@ async function page(
     {
       viewer: viewer.pubkey,
       relayAuthor: authority.pubkey,
-      media: () => undefined,
+      media: (url) => (tagged ? url : undefined),
+      ...(tagged && { scope: "https://relay.test" }),
       ...(uploadAttachment && { uploadAttachment }),
-      query: async (filters) => relayQuery(authority, events, filters),
+      query: async (filters) =>
+        (tagged &&
+          threadWindowQuery(
+            {
+              relay: authority,
+              scope: "https://relay.test",
+              viewer: viewer.pubkey,
+            },
+            filters,
+            events,
+          )) ||
+        relayQuery(authority, events, filters),
       writer: {
         sign: async (template) => signed(viewer, template),
         publish: async () => {},
@@ -174,14 +193,43 @@ async function page(
   );
   owners.push(owner);
   const scope = `https://relay.test:${viewer.pubkey}`;
-  const root = routed
-    ? signed(viewer, {
-        kind: 9,
-        tags: [["h", channelId]],
-        content: "Initiating thread",
-      })
-    : undefined;
+  const root =
+    routed || tagged
+      ? signed(viewer, {
+          kind: 9,
+          tags: [
+            ["h", channelId],
+            ...(tagged
+              ? [["imeta", "url https://fixture.test/cut.png", "m image/png"]]
+              : []),
+          ],
+          content: "Initiating thread",
+        })
+      : undefined;
   if (root) events.push(root);
+  if (root && tagged)
+    events.push(
+      signed(viewer, {
+        kind: 9,
+        tags: [
+          ["h", channelId],
+          ["e", root.id, "", "reply"],
+          ["p", tagged.pubkey],
+        ],
+        content: "Please look",
+        created_at: root.created_at + 1,
+      }),
+      signed(viewer, {
+        kind: 30177,
+        tags: [["d", tagged.pubkey]],
+        content: JSON.stringify({ name: "Comment agent" }),
+      }),
+      signed(tagged, {
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({ name: "Comment agent", is_agent: true }),
+      }),
+    );
   writeView(scope, "selected-channel", channelId);
   owner.session.channels.ensureList();
   await vi.waitFor(() =>
@@ -267,32 +315,33 @@ async function page(
       };
     },
   };
-  const navigation: PageNavigation | undefined = root
-    ? {
-        entryId: "thread-visit",
-        openingId: "thread-visit",
-        target: {
-          version: 1,
-          kind: "conversation",
-          scope: {
-            viewer: viewer.pubkey,
-            communityOrigin: "https://relay.test",
+  const navigation: PageNavigation | undefined =
+    routed && root
+      ? {
+          entryId: "thread-visit",
+          openingId: "thread-visit",
+          target: {
+            version: 1,
+            kind: "conversation",
+            scope: {
+              viewer: viewer.pubkey,
+              communityOrigin: "https://relay.test",
+            },
+            channelId,
+            messageId: root.id,
+            threadRootId: root.id,
           },
-          channelId,
-          messageId: root.id,
-          threadRootId: root.id,
-        },
-        signal: new AbortController().signal,
-        position: () => undefined,
-        savePosition() {},
-        forSession() {
-          return this;
-        },
-        resolve: () => true,
-        complete: () => true,
-        passThrough: () => () => {},
-      }
-    : undefined;
+          signal: new AbortController().signal,
+          position: () => undefined,
+          savePosition() {},
+          forSession() {
+            return this;
+          },
+          resolve: () => true,
+          complete: () => true,
+          passThrough: () => () => {},
+        }
+      : undefined;
   const view = (navigation: PageNavigation | undefined) => (
     <ToastProvider>
       <ChannelsPage
@@ -561,6 +610,65 @@ it.each([
   },
 );
 
+it("tags the thread's agent from a picture opened in the channel's inline thread", async () => {
+  setThreadPlacementPreference("inline");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page(
+    "stream",
+    host.navigation,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    keypair(),
+  );
+  await act(() => h.session.agentLibrary.refresh());
+  act(
+    () =>
+      void host.navigation.open({
+        version: 1,
+        kind: "conversation",
+        scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+        channelId: "alpha",
+        inline: h.root as string,
+      }),
+  );
+  const { attempt } = host.navigation.snapshot();
+  h.present({
+    entryId: attempt.entry.id,
+    openingId: attempt.id,
+    target: attempt.entry.target,
+    signal: attempt.signal,
+    position: () => undefined,
+    savePosition() {},
+    forSession() {
+      return this;
+    },
+    passThrough: () => () => {},
+    complete: (result) => host.complete(attempt, result),
+    resolve: (target) => host.resolve(attempt, target),
+  });
+  const threadBox = await screen.findByRole("textbox", {
+    name: "Reply to thread",
+  });
+  await vi.waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
+  const [picture] = screen.getAllByRole("link", {
+    name: "Open image attachment",
+    hidden: true,
+  });
+  await h.user.click(picture as HTMLElement);
+  const viewer = await screen.findByRole("dialog", { name: "Image viewer" });
+  await vi.waitFor(() =>
+    expect(
+      within(viewer).getByRole("textbox", { name: "Reply to thread" }),
+    ).toHaveTextContent("@Comment agent"),
+  );
+  host.dispose();
+});
+
 it("reads a linked thread of another joined channel over the conversation, and goes to a channel not joined", async () => {
   setThreadPlacementPreference("inline");
   const host = createNavigationController(createMemoryHistory());
@@ -760,6 +868,27 @@ it.each([
   },
 );
 
+it("opens a thread link from the side pane beside the conversation, not over it", async () => {
+  const { h, host, alpha, present, shown } = await linkPanels();
+  const root = signed(keypair(), {
+    kind: 9,
+    tags: [["h", "alpha"]],
+    content: "Alpha thread",
+  });
+  h.events.push(root);
+  const thread: OpenTarget = {
+    ...alpha,
+    messageId: root.id,
+    threadRootId: root.id,
+    messageLink: "thread",
+  };
+  act(() => openFromTab(host.navigation, thread, "side"));
+  present();
+  await screen.findByRole("tab", { name: /Alpha thread|Thread/ });
+  expect(shown()).toEqual(thread);
+  host.dispose();
+});
+
 it("a panel moved out of a linked thread retargets the open tab it opens to that thread", async () => {
   // Kept open, so the second target's tab outlives the move.
   const { h, host, root, alpha, present, visit, shown, acts } =
@@ -819,6 +948,75 @@ it("restores a panel moved beside the conversation in the channel and thread it 
   expect(await screen.findByText(acts(first, "beta"))).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
   expect(shown()).toEqual(moved);
+});
+
+// A linked panel's page with an app tab, whose pane the caller chooses.
+async function appTabPanels() {
+  let asked = 0;
+  const page = await linkPanels({
+    ...linkPanel,
+    // Reopening it forever would hang the test rather than fail it.
+    matches: (target) => {
+      if (++asked > 500) throw new Error("The panel kept reopening");
+      return !!linkPanel.matches?.(target);
+    },
+  });
+  const list: RegisteredPanel = {
+    id: "list",
+    key: "fixture:list",
+    pluginId: "fixture",
+    revision: "1",
+    title: "List",
+    keepOpen: true,
+    matches: (target: string) => target === "list:mine",
+    component: () => <p>List content</p>,
+  };
+  (page.h.panels.snapshot() as RegisteredPanel[]).push(list);
+  const tabs = renderHook(() => useChannelTabState(page.h.session, "alpha"));
+  act(() => {
+    expect(
+      page.h.panels.requestOpen({ channelId: "alpha", target: "list:mine" }),
+    ).toBe(true);
+  });
+  const move = (pane: "main" | "side") =>
+    act(() => tabs.result.current.moveEntry("fixture:list:list:mine", pane));
+  return { ...page, tabs, move };
+}
+
+it.each(["its own link", "its source message"])(
+  "opens a panel from %s beside an app tab in the main pane",
+  async (from) => {
+    const { h, alpha, visit, move } = await appTabPanels();
+    move("main");
+    const source = signed(keypair(), {
+      kind: 9,
+      tags: [["h", "alpha"]],
+      content: "Source message",
+    });
+    h.events.push(source);
+    visit({
+      ...alpha,
+      ...(from === "its source message" && {
+        messageId: source.id,
+        context: "channel",
+      }),
+      detail: { target: first },
+    });
+    expect(
+      await screen.findByText(`${first} in alpha/undefined`),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "List" })).toBeVisible();
+  },
+);
+
+it("leaves a hidden linked panel hidden when an app tab changes panes", async () => {
+  const { alpha, visit, tabs, move } = await appTabPanels();
+  visit({ ...alpha, detail: { target: first } });
+  await screen.findByText(`${first} in alpha/undefined`);
+  act(() => tabs.result.current.setPaneOpen(false));
+  move("main");
+  expect(tabs.result.current.mainSelected).toBe("fixture:list:list:mine");
+  expect(tabs.result.current.paneOpen).toBe(false);
 });
 
 it("keeps a panel's tab open when a link selects the tab that already shows its thread", async () => {
@@ -2232,6 +2430,83 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
     agent,
   ]);
 });
+
+it.each(["App", "Alpha", "Thread · Alpha"])(
+  "the side pane's X beside a launcher's side panel keeps %s, picked last in the main pane",
+  async (latest) => {
+    setThreadPlacementPreference("side");
+    const host = createNavigationController(createMemoryHistory());
+    const h = await page("stream", host.navigation, true);
+    const initial = h.navigation;
+    const notes = h.panels.snapshot()[0];
+    if (!initial || !notes) throw new Error("Missing fixture");
+    Object.assign(notes, { channelPlacement: "side" });
+    const present = () => {
+      const { attempt } = host.navigation.snapshot();
+      h.present({
+        ...initial,
+        entryId: attempt.entry.id,
+        target: attempt.entry.target,
+        signal: attempt.signal,
+        ...(attempt.traversal && { traversal: attempt.traversal }),
+        complete: (result) => host.complete(attempt, result),
+        resolve: (target) => host.resolve(attempt, target),
+      });
+    };
+    const {
+      messageId: _message,
+      threadRootId: _root,
+      ...conversation
+    } = initial.target as Extract<
+      PageNavigation["target"],
+      { kind: "conversation" }
+    >;
+    act(() => void host.navigation.open(conversation));
+    present();
+    const state = renderHook(() => useChannelTabState(h.session, "alpha"));
+    act(() => state.result.current.setTabs(() => []));
+    act(() => {
+      h.panels.requestOpen({
+        channelId: "alpha",
+        target: "https://app.example/",
+      });
+    });
+    const app = state.result.current.selected;
+    act(() => state.result.current.moveEntry(app, "main"));
+    const other = "f".repeat(64);
+    act(() =>
+      state.result.current.openThreadTab(
+        "alpha",
+        other,
+        other,
+        undefined,
+        "main",
+      ),
+    );
+    act(() => state.result.current.selectMain(undefined));
+    await h.open();
+    act(() => void host.navigation.open(initial.target));
+    present();
+    await screen.findByRole("tab", { name: "Initiating thread" });
+    fireEvent.click(screen.getByRole("tab", { name: "App" }));
+
+    await h.user.click(
+      screen.getByRole("button", { name: "Close all tabs in side pane" }),
+    );
+    // The person can still pick a tab before the return lands.
+    if (latest !== "App")
+      fireEvent.click(screen.getByRole("tab", { name: latest }));
+    present();
+    expect(
+      screen.queryByRole("tab", { name: "Initiating thread" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: latest })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("textbox", { name: "Notes draft" })).toBeVisible();
+  },
+);
 
 it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {
   const focus = createConversationFocus();

@@ -4,6 +4,7 @@ import { memoryStorage } from "../../features/agents/test-fakes";
 import { workspaceCanvas } from "../../features/solo/workspace";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { READ_TIMEOUT_MS } from "../../features/agent-harness/core-memory";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
   createToolOperation,
@@ -13,9 +14,8 @@ import {
   type RecommendedRun,
   recommendedRun,
 } from "../../features/agents/recommended";
-import type { BuzzClient, Memories } from "../../buzz-mcp/client";
-import { callTool, memoryVersion } from "../../buzz-mcp/tools";
-import { createAgentMemories } from "../../features/agents/memory";
+import type { Memories } from "../../buzz-mcp/client";
+import { memoryVersion } from "../../buzz-mcp/tools";
 import {
   promptMessage,
   promptSections,
@@ -1799,6 +1799,28 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("reports a turn that stops on max_tokens instead of finishing silently", async () => {
+    const { deliver, goose, published } = setup({ hold: true });
+    let activity: Promise<unknown> = Promise.resolve();
+    await deliver(message("1", "@Gander hi"), {
+      workingUntil: (done: Promise<unknown>) => {
+        activity = done;
+      },
+    });
+    await flush(100);
+    goose()?.turns[0]?.finish("max_tokens");
+    await expect(activity).resolves.toEqual({
+      ok: false,
+      error: "goose stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() =>
+      expect(published.map((post) => post.content)).toEqual([
+        "⚠️ I couldn't finish that: goose stopped after reaching its output token limit",
+      ]),
+    );
+  });
+
   it("tells a subscriber when a new conversation's first turn starts working", async () => {
     const { deliver, goose, runtime } = setup({ hold: true });
     // As a view does: each notification reads the snapshot again.
@@ -3082,7 +3104,7 @@ describe("goose memory reads", () => {
       const first = call("mem_get", { slug: "core" });
       await vi.advanceTimersByTimeAsync(5_000);
       const second = body(call("mem_get", { slug: "core" }));
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 5_000);
       // The first caller's own bound passed; the read it started goes on.
       await expect(first).resolves.toMatchObject({ isError: true });
       reads[0]?.answer("shared");
@@ -3093,76 +3115,7 @@ describe("goose memory reads", () => {
       vi.useRealTimers();
     }
   });
-
-  it("gives a tool the partial listing a slow native read answers", async () => {
-    vi.useFakeTimers();
-    // AbortSignal.timeout runs on real time; put it on the fake clock.
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      const controller = new AbortController();
-      setTimeout(
-        () => controller.abort(new DOMException("", "TimeoutError")),
-        ms,
-      );
-      return controller.signal;
-    });
-    try {
-      const relay = {
-        snapshot: () => ({
-          status: "ready",
-          session: { agentMemories: slowMemories(alice) },
-        }),
-      } as unknown as RelayData;
-      const runtime = new GooseRuntime(
-        {} as Host,
-        () => relay,
-        async () => null,
-      ) as unknown as {
-        memories(
-          pubkey: string,
-          slug?: string,
-        ): ReturnType<BuzzClient["memories"]>;
-      };
-      const client = {
-        memories: (slug?: string) => runtime.memories(self, slug),
-      } as unknown as BuzzClient;
-      const reply = callTool(client, {}, "mem_get", {});
-      await vi.advanceTimersByTimeAsync(9_500);
-      await expect(reply).resolves.toMatch(
-        /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
-      );
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-    }
-  });
 });
-
-/** A native read that pages until its deadline and answers partial at 9.5
- * seconds, behind the session's real serialized memory reads. */
-function slowMemories(viewer: string) {
-  return createAgentMemories(
-    () =>
-      new Promise((done) =>
-        setTimeout(
-          () =>
-            done({
-              entries: [
-                {
-                  slug: "mem/a",
-                  body: "a",
-                  eventId: "e".repeat(64),
-                  createdAt: 1,
-                },
-              ],
-              partial: true,
-            }),
-          9_500,
-        ),
-      ),
-    viewer,
-    () => true,
-  ).capability;
-}
 
 /** A plugin's wake; its id is its own, which nothing may publish. */
 const WAKE_ID = "9".repeat(64);

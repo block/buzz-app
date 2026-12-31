@@ -14,6 +14,8 @@ import {
   composerSchema,
   projectComposerDocument,
   readComposerDocument,
+  readComposerSnapshot,
+  splitTeams,
 } from "./composer-document";
 import {
   MAX_DRAFT_GIFS,
@@ -150,6 +152,28 @@ export function StillHeld({
   return <ReplyHoldContext value={value}>{children}</ReplyHoldContext>;
 }
 
+/** The workspace's `composerDefault`, read by the reader whose main composer
+ * takes it. */
+export function useComposerDefault() {
+  return useContext(ClaimedDraft).composerDefault;
+}
+
+/** Starts another composer of that reader's draft from the same default. */
+export function ComposerDefaultScope({
+  value,
+  children,
+}: {
+  value: ReplyHold["composerDefault"];
+  children: ReactNode;
+}) {
+  const hold = useReplyHold();
+  const scoped = useMemo(
+    () => (value === undefined ? hold : { ...hold, composerDefault: value }),
+    [hold, value],
+  );
+  return <ReplyHoldContext value={scoped}>{children}</ReplyHoldContext>;
+}
+
 /** Marks the workspace's main reader. Only the one composer it marks keeps
  * held text; anything else it shows keeps its own draft. */
 export function HeldReplies({ children }: { children: ReactNode }) {
@@ -280,7 +304,7 @@ function withoutSuggestions(
   ]);
   const source = projectComposerDocument(doc);
   const drop = (person: MentionRecipient) =>
-    !!person.automatic && !keep(person.pubkey);
+    (!!person.automatic || !!person.seeded) && !keep(person.pubkey);
   if (!source.draft.recipients.some(drop)) return held;
   const tr = EditorState.create({ doc }).tr;
   for (const person of [...source.draft.recipients].reverse()) {
@@ -308,7 +332,13 @@ function append(saved: MentionDraft, held: MentionDraft): MentionDraft {
       .addToEnd(composerSchema.nodes.paragraph.create())
       .append(second.content),
   );
-  const { pending: _pending, ...draft } = projectComposerDocument(doc).draft;
+  const merged = projectComposerDocument(doc).draft;
+  // Together they can be longer than a saved document may be, which leaves only
+  // the text to open. Older builds find no one in a team's name there, so name
+  // each member instead.
+  const { pending: _pending, ...draft } = readComposerSnapshot(merged.document)
+    ? merged
+    : projectComposerDocument(splitTeams(doc)).draft;
   const chatCards = [
     ...new Set([...(saved.chatCards ?? []), ...(held.chatCards ?? [])]),
   ];

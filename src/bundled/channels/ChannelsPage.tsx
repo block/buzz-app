@@ -1723,6 +1723,7 @@ function ChannelWorkspace({
     ) {
       const {
         messageId: _message,
+        messageLink: _link,
         context: _context,
         ...target
       } = navigation.target;

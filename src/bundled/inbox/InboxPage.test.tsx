@@ -699,8 +699,27 @@ it("previews recent conversations and opens a row directly", async () => {
     messageId: dm.messageId,
     context: "channel",
   });
+  // A mention with an unread reply previews the reply, so it opens the thread
+  // even though the row resumes at the root.
+  const root = h.session.unread
+    .inbox()
+    .items.find((item) => item.preview.startsWith("Please review"));
+  if (!root) throw new Error("Missing standalone mention");
+  const answer = message(h.alice, "room", "Any thoughts?", 40, [
+    ["e", root.messageId, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  h.addEvent(answer);
+  act(() => h.emit([answer]));
+  fireEvent.click(await screen.findByText("Any thoughts?"));
+  expect(h.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      messageId: root.messageId,
+      threadRootId: root.messageId,
+    }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Open Activity" }));
-  expect(close).toHaveBeenCalledTimes(3);
+  expect(close).toHaveBeenCalledTimes(4);
   expect(h.open).toHaveBeenLastCalledWith(inboxTarget);
 });
 

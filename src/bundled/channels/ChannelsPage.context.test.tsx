@@ -9,7 +9,10 @@ import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { createNavigationController } from "../../features/navigation/controller";
 import { createMemoryHistory } from "../../features/navigation/history";
 import type { PageNavigation } from "../../features/navigation/service";
-import type { OpenTarget } from "../../features/navigation/targets";
+import {
+  parseOpenTarget,
+  type OpenTarget,
+} from "../../features/navigation/targets";
 import type { Panels } from "../../features/panels/service";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { matchesEvent } from "../../features/relay/projection";
@@ -457,7 +460,10 @@ it("shows a thread's root in its channel with the thread closed, from the thread
 
 it("opens the channel alone when the root its link named is not in its history", async () => {
   const h = await channelsPage({ root: false });
-  const first = h.visit(h.rootInChannel(), "visit");
+  const first = h.visit(
+    parseOpenTarget({ ...h.rootInChannel(), messageLink: true }),
+    "visit",
+  );
   h.go(first);
   await vi.waitFor(() => expect(h.held).toHaveLength(1));
   await h.release();

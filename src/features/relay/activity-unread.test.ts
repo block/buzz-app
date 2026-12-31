@@ -2300,6 +2300,21 @@ test("unread_mentions drives top-level and muted-thread mentions in Activity, ro
   expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(0);
 });
 
+test("a promoted mention keeps that its thread root is unknown, so it never opens as top-level", async () => {
+  const reply = mentionMsg("unplaced reply @me", 2000, { root: ROOT_A });
+  const { unread } = await mentionHarness({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: hex("9") })],
+    mentions: [reply.id],
+    mentionsAfter: 1000,
+    events: [reply],
+    inbox: [{ ...mentionInbox(reply), rootUnknown: true }],
+    activity: {},
+  });
+  expect(unread.activity(CHANNEL).mentions).toEqual([
+    expect.objectContaining({ messageId: reply.id, rootUnknown: true }),
+  ]);
+});
+
 test("unread_mentions clears mentions read on another device in muted or busy channels while sparing mentions outside after", async () => {
   const readRecent = mentionMsg("recent @me", 2000);
   const oldUnknown = mentionMsg("old @me", 1500);

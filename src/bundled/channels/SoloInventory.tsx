@@ -46,6 +46,7 @@ import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import type { Navigation } from "../../features/navigation/controller";
+import { rootlessOpening } from "../../features/conversation/exact-opening";
 import type { OpenTarget } from "../../features/navigation/targets";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import {
@@ -247,8 +248,11 @@ export function SoloInventory({
         onRename={rename}
         onOpenThread={(thread) => openMessage(thread.channelId, thread.rootId)}
         onOpenMention={(mention) =>
-          // Known to be top-level, so it opens in the timeline.
-          openMessage(mention.channelId, mention.messageId, "channel")
+          openMessage(
+            mention.channelId,
+            mention.messageId,
+            rootlessOpening(mention).context,
+          )
         }
         onOpenWorkingAgent={(id, _agent, messageId) => {
           if (messageId) openMessage(id, messageId);

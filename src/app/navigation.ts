@@ -129,7 +129,8 @@ function requestVisit(
   const link =
     source.kind === "conversation" &&
     source.messageLink &&
-    !source.context &&
+    // A link to a top-level message shown in the timeline is still a link.
+    (!source.context || !source.threadRootId) &&
     !source.panel &&
     !source.detail &&
     !source.forward &&

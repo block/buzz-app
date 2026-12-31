@@ -286,6 +286,8 @@ export type MentionActivityItem = Readonly<{
   authorId: string;
   workflowOwnerId?: string | undefined;
   createdAt: number;
+  /** The mention is a reply whose thread root isn't known here. */
+  rootUnknown?: true | undefined;
   preview: string;
   /** What the preview's chips bind by; absent binds no one. */
   previewMentions?: PreviewMentions | undefined;
@@ -2630,6 +2632,7 @@ export function createUnread({
         mention.authorId === other.authorId &&
         mention.workflowOwnerId === other.workflowOwnerId &&
         mention.createdAt === other.createdAt &&
+        mention.rootUnknown === other.rootUnknown &&
         mention.preview === other.preview &&
         samePreviewMentions(mention.previewMentions, other.previewMentions)
       );

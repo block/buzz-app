@@ -20,6 +20,8 @@
   --row-end-mark-room: 0px;
   /* The gap before live status that the title takes back in a tight row. */
   --row-end-title-gap: 0px;
+  /* The gap after a plugin's trailing text, beside a mark. */
+  --row-end-text-gap: 0px;
 }
 .end,
 .live {
@@ -28,8 +30,7 @@
 }
 .live {
   gap: var(--space-2);
-  margin-inline: calc(-1 * var(--row-end-title-gap))
-    var(--row-end-text-gap, 0px);
+  margin-inline: calc(-1 * var(--row-end-title-gap)) var(--row-end-text-gap);
 }
 .mark {
   display: inline-flex;
@@ -218,7 +219,7 @@
   .end:has(> .mark) > .live {
     margin-inline-end: calc(
       var(--row-action-reserve) +
-      var(--row-end-text-gap, 0px)
+      var(--row-end-text-gap)
     );
   }
 }

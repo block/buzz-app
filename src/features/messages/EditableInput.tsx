@@ -2470,17 +2470,18 @@ export function EditableInput({
         const tr = closeHistory(editor.state.tr);
         const replace = sourceLink || value !== text || from === to;
         if (replace) {
-          const marks = doc
-            .resolve(from)
-            .marks()
-            .filter(
-              (mark) =>
-                ![
-                  link,
-                  composerSchema.marks.code,
-                  composerSchema.marks.recipient,
-                ].includes(mark.type),
-            );
+          // At a node's edge, resolved marks come from the text before it.
+          const marks = (
+            (from < to && doc.nodeAt(from)?.marks) ||
+            doc.resolve(from).marks()
+          ).filter(
+            (mark) =>
+              ![
+                link,
+                composerSchema.marks.code,
+                composerSchema.marks.recipient,
+              ].includes(mark.type),
+          );
           tr.replaceWith(
             from,
             to,

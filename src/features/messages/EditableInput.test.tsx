@@ -5947,16 +5947,20 @@ it.each([
 );
 
 it.each([
-  "<b>hot</b>",
-  "<p><b>hot</b></p>",
-  " <b>hot</b> ",
-  "<ul><li><b>hot</b></li></ul>",
-])("keeps the copied spaces around formatted words: %s", (html) => {
-  const h = mount("leftOLDright");
-  act(() => h.input.setSelectionRange(4, 7));
-  paste(h.input, " hot ", html);
-  expect(h.markdown()).toBe("left **hot** right");
-});
+  [" hot ", "<b>hot</b>"],
+  [" hot ", "<p><b>hot</b></p>"],
+  [" hot ", "<ul><li><b>hot</b></li></ul>"],
+  ["  hot  ", "<p><b> hot </b></p>"],
+  ["hot", " <b>hot</b> "],
+])(
+  "keeps the copied spaces around formatted words: %j from %s",
+  (plain, html) => {
+    const h = mount("leftOLDright");
+    act(() => h.input.setSelectionRange(4, 7));
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(`left${plain.replace("hot", "**hot**")}right`);
+  },
+);
 
 it("pastes a Google Docs heading as a bold line, though its text states a normal weight", () => {
   const h = mount();
@@ -5969,14 +5973,15 @@ it("pastes a Google Docs heading as a bold line, though its text states a normal
 });
 
 it.each([
-  ["over the cell limit", 101, ""],
-  ["over the limit beside text", 101, "<p>Totals</p>"],
-  ["with merged cells", 3, ""],
-])("pastes a table %s as its plain text", (reason, count, intro) => {
-  const row = (r: number) => Array.from({ length: 10 }, (_, c) => `r${r}c${c}`);
-  const rows = Array.from({ length: count }, (_, r) => row(r));
-  const merged =
-    reason === "with merged cells" ? ' rowspan="1" colspan="2"' : "";
+  ["over the cell limit", 101, 10, ""],
+  ["over the limit beside text", 101, 10, "<p>Totals</p>"],
+  ["over the limit once short rows are padded", 101, 9, "<p>Totals</p>"],
+  ["with merged cells", 3, 10, ""],
+])("pastes a table %s as its plain text", (reason, count, width, intro) => {
+  const rows = Array.from({ length: count }, (_, r) =>
+    Array.from({ length: r ? width : 10 }, (_, c) => `r${r}c${c}`),
+  );
+  const merged = reason === "with merged cells" ? ' colspan="2"' : "";
   const html = `${intro}<table>${rows
     .map(
       (cells) =>
@@ -5987,6 +5992,21 @@ it.each([
   const h = mount();
   paste(h.input, plain, html);
   expect(h.markdown()).toBe(plain);
+});
+
+it.each([
+  [
+    "Designer",
+    "<table><tr><td><b>Alice</b></td></tr><tr><td>Designer</td></tr></table>",
+  ],
+  [
+    "Designer\tAustin",
+    '<table role="presentation"><tr><td colspan="2"><b>Alice</b></td></tr><tr><td>Designer</td><td>Austin</td></tr></table>',
+  ],
+])("keeps the formatting in an email's layout table: %j", (rest, html) => {
+  const h = mount();
+  paste(h.input, `Alice\n${rest}`, html);
+  expect(h.markdown()).toBe(`**Alice**\n${rest}`);
 });
 
 it("pastes external text without its formatting when only the formatting is too long", () => {

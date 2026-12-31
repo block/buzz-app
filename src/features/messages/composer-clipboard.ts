@@ -1549,24 +1549,38 @@ function fromCodeEditor(body: Element): boolean {
   return [...styles].at(-1)?.[1]?.trim().toLowerCase() === "pre";
 }
 
-/** A table that pastes as its copied text: one that is all that was copied,
- * which {@link externalTableMarkdown} turned down, or any over its cell limit.
- * A single cell or a nested table is a page's or an email's layout. */
+/** A table that pastes as its copied text: any over the cell limit, or a grid
+ * that is all that was copied, which {@link externalTableMarkdown} turned down.
+ * One row or column, a nested table or a presentation table is a page's or an
+ * email's layout. */
 function pastesAsPlainTable(body: Element): boolean {
-  const tables = [...body.querySelectorAll("table")];
-  const cells = tables.map((table) => table.querySelectorAll("td, th").length);
-  if (cells.some((count) => count > PASTED_TABLE_CELLS)) return true;
+  const sizes = new Map<Element, { rows: number; width: number }>();
+  for (const row of body.querySelectorAll("tr")) {
+    const table = row.closest("table");
+    if (!table) continue;
+    const size = sizes.get(table) ?? { rows: 0, width: 0 };
+    size.rows += 1;
+    size.width = Math.max(size.width, row.cells.length);
+    sizes.set(table, size);
+  }
+  const grids = [...sizes];
+  if (grids.some(([, { rows, width }]) => rows * width > PASTED_TABLE_CELLS))
+    return true;
+  const [grid, ...others] = grids;
+  if (!grid || others.length) return false;
+  const [table, { rows, width }] = grid;
   return (
-    tables.length === 1 &&
-    (cells[0] ?? 0) > 1 &&
-    ink(tables[0]?.textContent) === ink(body.textContent)
+    rows > 1 &&
+    width > 1 &&
+    !/^(presentation|none)$/i.test(table.getAttribute("role") ?? "") &&
+    ink(table.textContent) === ink(body.textContent)
   );
 }
 
-/** Give a one-line copy, which joins the caret's line, the spaces at the plain
- * text's edges, which HTML can leave out, so its words stay apart from the
- * text around it. */
-function keepEdgeSpaces(copy: Element, plain: string) {
+/** Give a one-line copy, which joins the caret's line, exactly the spaces at
+ * the plain text's edges, so its words stay as far from the text around it as
+ * they were copied. HTML can leave those spaces out or add its own. */
+function matchEdgeSpaces(copy: Element, plain: string) {
   const [block, ...others] = copy.children;
   const blocks = [...copy.children].filter((child) =>
     topBlock.test(child.tagName),
@@ -1577,9 +1591,29 @@ function keepEdgeSpaces(copy: Element, plain: string) {
       ? block
       : undefined;
   if (!line) return;
-  const text = line.textContent ?? "";
-  if (!/^\s/.test(text)) line.prepend(/^[^\S\r\n]*/.exec(plain)?.[0] ?? "");
-  if (!/\s$/.test(text)) line.append(/[^\S\r\n]*$/.exec(plain)?.[0] ?? "");
+  const texts: Text[] = [];
+  const walker = line.ownerDocument.createTreeWalker(
+    line,
+    NodeFilter.SHOW_TEXT,
+  );
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  const shown = line.textContent ?? "";
+  const before = /^[^\S\r\n]*/.exec(plain)?.[0] ?? "";
+  if (/^\s*/.exec(shown)?.[0] !== before) {
+    for (const text of texts) {
+      text.data = text.data.trimStart();
+      if (text.data) break;
+    }
+    line.prepend(before);
+  }
+  const after = /[^\S\r\n]*$/.exec(plain)?.[0] ?? "";
+  if (/\s*$/.exec(shown)?.[0] !== after) {
+    for (const text of texts.reverse()) {
+      text.data = text.data.trimEnd();
+      if (text.data) break;
+    }
+    line.append(after);
+  }
 }
 
 const externalFormatting =
@@ -1634,7 +1668,7 @@ export function externalCopyDocument(
   if (plain !== undefined) unwrapLoneLine(copy, plain);
   if (!copy.querySelector(externalFormatting)) return;
   if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
-  if (plain !== undefined) keepEdgeSpaces(copy, plain);
+  if (plain !== undefined) matchEdgeSpaces(copy, plain);
   escapeLinkBangs(copy);
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }

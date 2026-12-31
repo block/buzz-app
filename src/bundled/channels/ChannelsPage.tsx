@@ -140,7 +140,10 @@ import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { placeExactOpening } from "../../features/conversation/exact-opening";
+import {
+  placeExactOpening,
+  readHasReplies,
+} from "../../features/conversation/exact-opening";
 import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { ConversationHost } from "../../features/conversation/ConversationHost";
 import { ThreadLinkOffer } from "../../features/messages/thread-link-offer";
@@ -1154,17 +1157,20 @@ function ChannelWorkspace({
     !requestedThread
       ? requestedMessage
       : undefined;
-  // A message known to be top-level is found in the channel's history first;
-  // its replies then decide between its thread and the timeline.
-  const requestedTopLevel =
-    navigation?.target.kind === "conversation" &&
-    navigation.target.context === "message" &&
-    !requestedThread
-      ? requestedMessage
-      : undefined;
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
+  // A message known to be top-level is found in the channel's history first;
+  // its replies then decide between its thread and the timeline. Beneath
+  // Members nothing seeks, so what is loaded places it, as for any message;
+  // closing Members seeks it again.
+  const requestedTopLevel =
+    navigation?.target.kind === "conversation" &&
+    navigation.target.context === "message" &&
+    !requestedThread &&
+    !membersRequested
+      ? requestedMessage
+      : undefined;
   // This page stays presented beneath Settings and the join dialog. Members
   // stays its visit's state throughout, so nothing behind it wakes; only its
   // dialog steps aside while a covering visit is on screen, and returns with
@@ -1700,14 +1706,27 @@ function ChannelWorkspace({
       navigation,
       request: contextVisit.current.request + 1,
     };
+  const topLevelSeek = useMemo(
+    () =>
+      requestedTopLevel && currentId
+        ? {
+            limitMs: TOP_LEVEL_SEEK_MS,
+            hasReplies: (signal: AbortSignal) =>
+              readHasReplies(queries, currentId, requestedTopLevel, signal),
+          }
+        : undefined,
+    [requestedTopLevel, currentId, queries],
+  );
   const contextInTimeline = useMessageOpening(
     queries.channels,
     currentId ?? "",
     contextRoot,
     contextVisit.current.request,
-    requestedTopLevel ? TOP_LEVEL_SEEK_MS : undefined,
+    topLevelSeek,
   );
   // Found or not, the message is placed once per visit, as any exact opening.
+  // One that opens its thread becomes that thread's visit, so the sidebar and
+  // Back and Forward follow this placement rather than work it out again.
   useLayoutEffect(() => {
     if (
       !navigation ||
@@ -1725,6 +1744,10 @@ function ChannelWorkspace({
     setExactOpening((last) =>
       last?.request === navigation ? last : { request: navigation, ...placed },
     );
+    if (!placed.inTimeline && navigation.target.kind === "conversation") {
+      const { context: _context, ...target } = navigation.target;
+      navigation.resolve({ ...target, threadRootId: requestedTopLevel });
+    }
   }, [
     navigation,
     currentId,

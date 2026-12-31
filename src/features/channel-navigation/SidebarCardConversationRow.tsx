@@ -571,7 +571,9 @@ export function SidebarCardConversationRow({
     current.kind === "conversation" &&
     current.channelId === channel.id &&
     !current.threadRootId &&
-    current.context !== "channel" &&
+    // The page seeks a message known to be top-level, and names its thread
+    // on the visit if it opens there.
+    !current.context &&
     current.messageId === threadRootId;
   const bareMessageOpensThread = useBareMessageOpensThread(
     session,
@@ -588,7 +590,7 @@ export function SidebarCardConversationRow({
     current.kind === "conversation" &&
     current.channelId === channel.id &&
     !current.threadRootId &&
-    current.context !== "channel" &&
+    !current.context &&
     !!deepLinkBareMessageId &&
     current.messageId === deepLinkBareMessageId;
   const deepLinkBareMessageOpensThread = useBareMessageOpensThread(

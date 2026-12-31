@@ -163,7 +163,17 @@ async function channelsPage({
     query: async (filters) => {
       const window = filters.find((filter) => filter.top_level);
       if (!window)
-        return [...channels, ...alpha].filter((event) =>
+        return [
+          ...channels,
+          ...alpha,
+          ...(root
+            ? [
+                summary(authority, "alpha", fixture.root.id, {
+                  reply_count: 1,
+                }),
+              ]
+            : []),
+        ].filter((event) =>
           filters.some((filter) => matchesEvent(event, filter)),
         );
       const channelId = window["#h"]?.[0];
@@ -485,6 +495,30 @@ it("finds a top-level message past the newest page, then opens its thread only i
   expect(latest("alpha")?.navigation).toBeUndefined();
 });
 
+it("opens a top-level message's thread on its replies alone, while older pages are slow", async () => {
+  const h = await channelsPage();
+  const root = h.target("alpha", {
+    messageId: fixture.root.id,
+    context: "message",
+  });
+  const visit = h.visit(root, "root");
+  h.go(visit);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  try {
+    expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
+    expect(latest("alpha")?.holding).toBe(false);
+    // The visit is now the thread's, so the sidebar and history agree.
+    expect(visit.resolve).toHaveBeenLastCalledWith(
+      h.target("alpha", {
+        messageId: fixture.root.id,
+        threadRootId: fixture.root.id,
+      }),
+    );
+  } finally {
+    await h.release();
+  }
+});
+
 it("holds a cold list until a top-level message is placed in it", async () => {
   const h = await channelsPage();
   const [unanswered] = fixture.newer;
@@ -617,6 +651,35 @@ it("seeks nothing and holds nothing under Members", async () => {
   await act(flush);
   expect(renders("alpha").some((body) => body.holding)).toBe(false);
   expect(latest("alpha")?.inlineTarget).toBeUndefined();
+  expect(h.held).toHaveLength(0);
+});
+
+it("keeps a top-level message placed under Members, for its visit to settle", async () => {
+  const h = await channelsPage();
+  const members = (message: RelayEvent, entryId: string) =>
+    h.visit(
+      h.target("alpha", {
+        messageId: message.id,
+        context: "message",
+        panel: "members",
+      }),
+      entryId,
+    );
+  const shown = fixture.newer.at(-1);
+  if (!shown) throw new Error("fixture");
+  const plain = members(shown, "plain");
+  h.go(plain);
+  await vi.waitFor(() =>
+    expect(latest("alpha")).toMatchObject({
+      holding: false,
+      navigation: plain,
+    }),
+  );
+  expect(screen.queryByRole("tab", { hidden: true })).not.toBeInTheDocument();
+  h.go(members(fixture.root, "root"));
+  expect(
+    await screen.findByRole("tab", { name: /Thread/, hidden: true }),
+  ).toBeInTheDocument();
   expect(h.held).toHaveLength(0);
 });
 

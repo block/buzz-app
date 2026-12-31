@@ -718,11 +718,11 @@ out.startup = await Promise.all([agent, second].map((agent) =>
 ));
 const calls = faux.state.callCount;
 faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Answered")));
-const resumed = await pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resumed: true });
+const resumed = await pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resume: "first resume" });
 const others = await Promise.all([
-  pi.rpc("deliver", { ...delivery(later, "continue second"), resumed: true }),
-  pi.rpc("deliver", delivery(newRequest, "new message")),
-  pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resumed: true }),
+  pi.rpc("deliver", { ...delivery(later, "continue second"), resume: "second resume" }),
+  pi.rpc("deliver", delivery(newRequest, "new message", ignored)),
+  pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resume: "other resume" }),
 ]);
 out.settled = await Promise.all([wait(pi, resumed), wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
 out.submissions = [resumed, ...others];
@@ -733,10 +733,28 @@ out.calls = faux.state.callCount - calls;
 // The owner can still choose Resume after a newer turn discarded the old
 // native submission. A repeated delivery finds the replacement by request.
 faux.setResponses([fauxAssistantMessage("Manually resumed")]);
-const manual = { ...delivery(ignored, "continue unapproved mention"), resumed: true };
+const manual = { ...delivery(ignored, "continue unapproved mention"), resume: "manual resume" };
 const firstManual = await pi.rpc("deliver", manual);
 const duplicate = await pi.rpc("deliver", manual);
 out.manual = [firstManual, duplicate, await wait(pi, firstManual)];
+
+// A failed model call can also be offered after a lost Buzz connection.
+// Repeating the RPC after a failed resume must not spend another attempt.
+const failing = delivery("7".repeat(64), "recover from provider failure");
+const badModel = fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 Bad model" });
+faux.setResponses([badModel, badModel]);
+const failed = await pi.rpc("deliver", failing);
+const failedResult = await wait(pi, failed);
+const retry = { ...failing, resume: "retry one" };
+const retried = await pi.rpc("deliver", retry);
+const retriedResult = await wait(pi, retried);
+const repeated = await pi.rpc("deliver", retry);
+faux.setResponses([fauxAssistantMessage("Recovered after failure")]);
+const recovered = await pi.rpc("deliver", { ...failing, resume: "retry two" });
+out.failedResume = {
+  failed, failedResult, retried, retriedResult, repeated, recovered,
+  result: await wait(pi, recovered),
+};
 
 // The same Buzz runtime can lose its Pi host without losing a live turn.
 const live = held(), liveEntered = held();
@@ -985,6 +1003,23 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.manual[2]).toMatchObject({
       status: "done",
       text: "Manually resumed",
+    });
+    expect(out.failedResume.failedResult).toMatchObject({
+      status: "unanswered",
+    });
+    expect(out.failedResume.retriedResult).toMatchObject({
+      status: "unanswered",
+    });
+    expect(out.failedResume.retried.submission).not.toBe(
+      out.failedResume.failed.submission,
+    );
+    expect(out.failedResume.repeated).toEqual(out.failedResume.retried);
+    expect(out.failedResume.recovered.submission).not.toBe(
+      out.failedResume.retried.submission,
+    );
+    expect(out.failedResume.result).toMatchObject({
+      status: "done",
+      text: "Recovered after failure",
     });
     expect(out.reopen).toMatchObject({ recoveryNeeded: false });
     expect(out.live).toMatchObject({

@@ -294,8 +294,6 @@ type Entry = {
   /** Requests waited for here without a receipt: standalone turns handed to
    * Pi and not settled, and plugin wakes a left run continues. */
   standalone: Set<string>;
-  /** Identifies live turns across Pi host restarts during this residency. */
-  appRun: string;
   /** The host has old Buzz work to fence at its first progress request. */
   recoveryNeeded?: boolean;
   /** The request each conversation's activity shows, by its scope. */
@@ -320,6 +318,8 @@ type Delivered = {
 };
 
 export class PiRuntime {
+  /** Identifies the same Buzz runtime across Pi host restarts. */
+  private readonly appRun = crypto.randomUUID();
   private readonly agents = new Map<AgentKey, Entry>();
   private readonly revisions = new Map<AgentKey, number>();
   private readonly community = new CommunityTools((key) => this.reads(key));
@@ -953,6 +953,7 @@ export class PiRuntime {
         : prior && (same ? prior.handed : prior.settled);
     const request = wake?.type === "plugin" ? `${WAKE}${wake.id}` : event.id;
     const resumed = trigger.type === "mention" && trigger.resumed === true;
+    const resume = resumed ? crypto.randomUUID() : undefined;
     const stillCurrent = () =>
       !interrupted && (!(wake || resumed) || !current || current());
     let submitted: Delivered | false | undefined;
@@ -1146,7 +1147,7 @@ export class PiRuntime {
           text,
           steer: steerPrompt(text),
           request,
-          ...(resumed ? { resumed } : {}),
+          ...(resume ? { resume } : {}),
           ...(saveReply ? { reply: where } : {}),
           refresh: true,
           // A mention's request row notes how it ran; a wake has none, so
@@ -1864,7 +1865,7 @@ export class PiRuntime {
       recoveryNeeded?: boolean;
     }>("open", {
       agent,
-      appRun: entry?.appRun,
+      appRun: this.appRun,
       // Pi resumes an unfinished run with it, before any turn brings it.
       ...(tokens && { compactAt: tokens }),
       // Whichever host runs the agent fills in its tools' credential.
@@ -2170,7 +2171,6 @@ export class PiRuntime {
       located: new Map(),
       receipts: new Map(),
       standalone: new Set(),
-      appRun: crypto.randomUUID(),
       active: new Map(),
       closed: false,
     };

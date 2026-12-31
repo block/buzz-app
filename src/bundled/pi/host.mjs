@@ -2955,7 +2955,6 @@ export function serve({
       throw new Error(
         "Pi started scheduling before interrupted work was checked",
       );
-    const discarded = new Set(opened.recovery.discarded);
     const places = resume && (await harness.snapshot(Places, context));
     const conversation = places?.[resume?.key]?.conversation;
     const candidate = submissions.findLast(
@@ -2963,7 +2962,7 @@ export function serve({
         input.conversationId === conversation &&
         input.type === "input" &&
         mentionRequest(input.requestId) === resume?.request &&
-        !discarded.has(input.id),
+        !opened.recovery.discarded?.[conversation]?.includes(input.id),
     );
     const owners = new Map(tasks.map(({ record }) => [record.id, record]));
     const belongs = (record) => {
@@ -2991,43 +2990,70 @@ export function serve({
         tasks.some(({ record }) => belongs(record)))
         ? candidate
         : undefined;
-    const liveDiscarded = [];
+    const discarded = {};
     for (const input of submissions) {
       if (input === kept || input.type === "write") continue;
       await harness.abortSubmission(input.id, context, input.conversationId);
-      if (input.status === "placed") liveDiscarded.push(input.id);
+      if (input.status === "placed") {
+        discarded[input.conversationId] ??= [];
+        discarded[input.conversationId].push(input.id);
+      }
     }
     for (const { record } of tasks)
       if (!kept || !belongs(record))
         await harness.abortTask(record.id, context);
-    const recovery = { appRun, discarded: liveDiscarded };
+    const recovery = { appRun, discarded };
     await harness.commit(async (tx) => {
-      Object.assign(await tx.doc(Recovery), recovery);
+      const doc = await tx.doc(Recovery);
+      Object.assign(doc, recovery);
+      if (kept) {
+        doc.resumes ??= {};
+        doc.resumes[`${conversation}/${resume.request}`] = {
+          delivery: resume.delivery,
+          request: kept.requestId,
+        };
+      }
     }, context);
     opened.recovery = recovery;
   }
 
-  /** An aborted input keeps its request ID. A resumed delivery can submit
-   * again in this conversation, with a stable ID across interrupted RPCs. */
-  async function submissionFor(opened, conversation, request, resumed) {
-    let id = request;
-    while (true) {
-      const held = await opened.storage.submissionByRequest(
-        conversation,
-        id,
-        context,
-      );
-      if (!held || !resumed) return { id, held };
-      if (
-        opened.recovery.discarded?.includes(held.id) &&
-        held.status === "placed"
-      ) {
-        const submission = await opened.harness.submission(held.id, context);
+  /** A placed input remains busy until its abort has finished. A new input
+   * must not steer that run or it can be left queued when the run ends. */
+  async function finishDiscarded(opened, conversation) {
+    for (const id of opened.recovery.discarded?.[conversation] ?? []) {
+      const submission = await opened.harness.submission(id, context);
+      if ((await submission?.status(context))?.status === "placed")
         await submission.wait(context);
-      } else if (held.status !== "unanswered" || held.reason !== "aborted")
-        return { id, held };
-      id = `${request}/resume/${held.id}`;
     }
+  }
+
+  /** An unanswered input keeps its request ID. Each Buzz Resume can create
+   * a replacement, but an RPC retry for the same delivery uses the same ID
+   * even if Pi took it and failed before the host could answer. */
+  async function submissionFor(opened, conversation, request, resume) {
+    if (!resume)
+      return {
+        id: request,
+        held: await opened.storage.submissionByRequest(
+          conversation,
+          request,
+          context,
+        ),
+      };
+    return opened.harness.commit(async (tx) => {
+      const doc = await tx.doc(Recovery);
+      const key = `${conversation}/${request}`;
+      const prior = doc.resumes?.[key];
+      const id = prior?.request ?? request;
+      const held = await tx.submissionByRequest(conversation, id);
+      if (prior?.delivery === resume || held?.status === "done")
+        return { id, held };
+      const next =
+        held?.status === "unanswered" ? `${request}/resume/${held.id}` : id;
+      doc.resumes ??= {};
+      doc.resumes[key] = { delivery: resume, request: next };
+      return next === id ? { id, held } : { id: next };
+    }, context);
   }
 
   const methods = {
@@ -3375,7 +3401,7 @@ export function serve({
       notice,
       refresh,
       gatewayTurn,
-      resumed,
+      resume,
       ...turn
     }) {
       const tools = {
@@ -3401,7 +3427,10 @@ export function serve({
       const delivered = (async () => {
         await prior?.catch(() => undefined);
         if (waiting.interrupted) return false;
-        await recover(opened, resumed ? { key, request } : undefined);
+        await recover(
+          opened,
+          resume ? { key, request, delivery: resume } : undefined,
+        );
         const { harness } = opened;
         const place = (await harness.snapshot(Places, context))?.[key];
         let conversation =
@@ -3425,6 +3454,8 @@ export function serve({
           }, context);
         }
         opened.conversations.add(conversation.id);
+        await finishDiscarded(opened, conversation.id);
+        if (waiting.interrupted) return false;
         // The conversation's tools follow a turn only once Pi takes it, so
         // one dropped before then leaves the running turn's.
         const accept = async () => {
@@ -3476,7 +3507,7 @@ export function serve({
             opened,
             conversation.id,
             request,
-            resumed,
+            resume,
           );
           turn = { ...turn, request: id };
           if (held) {
@@ -3643,7 +3674,7 @@ export function serve({
             // A reset intent's write has a request id too.
             return requestId &&
               type === "input" &&
-              !opened.recovery.discarded?.includes(id)
+              !opened.recovery.discarded?.[conversationId]?.includes(id)
               ? [
                   {
                     submission: id,
@@ -3735,6 +3766,7 @@ export function serve({
       const { harness } = opened;
       const find = async () => {
         const place = (await harness.snapshot(Places, context))?.[key];
+        if (place) await finishDiscarded(opened, place.conversation);
         return (
           place && (await harness.conversation(place.conversation, context))
         );

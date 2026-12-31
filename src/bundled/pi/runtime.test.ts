@@ -18,6 +18,7 @@ import { memoryStorage } from "../../features/agents/test-fakes";
 import { assignConversationFolder } from "../../features/agents/conversation-folders";
 import { messageTokenTags } from "../../features/messages/message-tokens";
 import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import type { MemoryEntry } from "../../features/agents/memory";
 import type {
   Agent,
@@ -3199,23 +3200,62 @@ it("hands over no queued mention of an agent removed while it waited", async () 
   expect(published).toEqual([]);
 });
 
-it("leaves a removed agent's turn in Pi's storage without a report", async () => {
+it("picks up a retired agent's unfinished turn when it returns in the same app", async () => {
   const closing = deferred();
-  const { runtime, host, deliver, settled, published } = setup({
+  const asked = reply("2", "@Pi look");
+  let appRun: unknown;
+  let retired = false;
+  const { runtime, host, agent, deliver, settled, published } = setup({
+    open: ({ appRun: arriving }) => {
+      const recoveryNeeded = appRun !== undefined && appRun !== arriving;
+      appRun = arriving;
+      return { recoveryNeeded };
+    },
+    unfinished: () => ({
+      submissions: retired
+        ? [
+            {
+              submission: 1,
+              request: asked.id,
+              conversation: CONVERSATION,
+              context: { channel, root: root.id },
+            },
+          ]
+        : [],
+    }),
     // Closed, the agent is not open for the wait.
     wait: async () => {
-      await closing.promise;
-      throw new Error("The agent is not open");
+      if (!retired) {
+        await closing.promise;
+        throw new Error("The agent is not open");
+      }
+      return { status: "done" };
     },
-    close: () => closing.resolve(),
+    close: () => {
+      retired = true;
+      closing.resolve();
+    },
   });
-  const turn = deliver({ type: "mention", event: reply("2", "@Pi look") });
-  await turn.run;
-  await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
-  runtime.sync([]);
-  await expect(settled(turn)).resolves.toEqual({ ok: true });
-  expect(host.requests("close")[0]?.params).toEqual({ agent: self });
-  expect(published).toEqual([]);
+  try {
+    const turn = deliver({ type: "mention", event: asked });
+    await turn.run;
+    await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
+    runtime.sync([]);
+    await expect(settled(turn)).resolves.toEqual({ ok: true });
+    expect(published).toEqual([]);
+    runtime.sync([agent as unknown as Agent]);
+    const next = deliver({
+      type: "mention",
+      event: reply("3", "@Pi also look"),
+    });
+    await next.run;
+    await expect(settled(next)).resolves.toEqual({ ok: true });
+    expect(
+      host.requests("wait").map(({ params }) => params.submission),
+    ).toEqual([1, 1, 2]);
+  } finally {
+    runtime.dispose();
+  }
 });
 
 it("runs a standalone turn in a one-off conversation", async () => {
@@ -4636,6 +4676,44 @@ it("persists a community mention's destination separately from the tool context"
     });
     expect(f.host.requests("wait")[0]?.params).toMatchObject({
       request: event.id,
+    });
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("gives Pi the continuation prompt and keeps the replacement submission's reply destination", async () => {
+  const mention = reply("2", "Continue after restart");
+  const replacement = `${mention.id}/resume/1`;
+  let prompt: unknown;
+  const f = setup({
+    open: () => ({ recoveryNeeded: true }),
+    deliver: async (params, process) => {
+      if (!params.resume) throw new Error("Expected an authorized resume");
+      prompt = (
+        await process.tool({ agent: self, request: params.request }, "prompt")
+      ).result;
+      return {
+        submission: 2,
+        conversation: CONVERSATION,
+        request: replacement,
+      };
+    },
+    wait: () => ({ status: "done", answer: 1, text: "done" }),
+  });
+  try {
+    const turn = f.deliver(
+      { type: "mention", event: mention, resumed: true },
+      { config: { ...DEFAULT_CONFIG, scope: "community" } },
+    );
+    await turn.run;
+    await expect(f.settled(turn)).resolves.toEqual({ ok: true });
+    expect(prompt).toMatchObject({
+      text: expect.stringContaining(RESUMED_PROMPT),
+    });
+    expect(f.host.requests("wait")[0]?.params).toMatchObject({
+      submission: 2,
+      request: replacement,
     });
   } finally {
     f.runtime.dispose();

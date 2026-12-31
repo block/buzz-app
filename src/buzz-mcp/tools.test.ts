@@ -7522,7 +7522,7 @@ it("gives a scoped Git command without putting credentials in the repo tool resp
   }));
   const answer = await callTool(client, { channel: "chan" }, "repo", {});
   expect(answer).toBe(
-    `hive: ${url}\n'/Buzz Foundation/bin/buzz' git clone '${url}'\nUse '/Buzz Foundation/bin/buzz' git fetch or '/Buzz Foundation/bin/buzz' git push for later operations.`,
+    `hive: ${url}\n'/Buzz Foundation/bin/buzz' git --agent-only clone '${url}'\nUse '/Buzz Foundation/bin/buzz' git --agent-only fetch or '/Buzz Foundation/bin/buzz' git --agent-only push for later operations.`,
   );
 });
 

@@ -4550,8 +4550,8 @@ async function access(
     const cli = "'" + auth.launcher.replaceAll("'", `'"'"'`) + "'";
     return [
       label,
-      `${cli} git clone '${auth.url}'`,
-      `Use ${cli} git fetch or ${cli} git push for later operations.`,
+      `${cli} git --agent-only clone '${auth.url}'`,
+      `Use ${cli} git --agent-only fetch or ${cli} git --agent-only push for later operations.`,
     ].join("\n");
   }
   const { url, header } = auth;

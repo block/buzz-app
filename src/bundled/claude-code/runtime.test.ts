@@ -626,7 +626,7 @@ it("hands a mention to its thread's session", async () => {
     content: [
       {
         text: expect.stringContaining(
-          `'/Buzz Foundation/bin/buzz' git clone 'https://relay/git/${alice}/hive.git'`,
+          `'/Buzz Foundation/bin/buzz' git --agent-only clone 'https://relay/git/${alice}/hive.git'`,
         ),
       },
     ],

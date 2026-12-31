@@ -224,7 +224,9 @@ async function expectStatusClear(status) {
           )
             return "clipped";
         }
-        const outer = element.closest("[data-solo-menu-id]");
+        const outer = element.closest(
+          "[data-solo-menu-id], [data-channel-sidebar-row]",
+        );
         for (const other of outer.querySelectorAll(
           "[data-solo-shared], [data-solo-row-action]",
         )) {

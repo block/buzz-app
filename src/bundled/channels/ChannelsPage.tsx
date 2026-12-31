@@ -2598,7 +2598,8 @@ function ChannelWorkspace({
       !activity.signal.aborted &&
       exact?.request === navigation
     ) {
-      threadTrigger.current = activity.trigger;
+      // Only a thread returns focus to its row when it closes.
+      if (!exact.inTimeline) threadTrigger.current = activity.trigger;
       handoff.activityThread.current = undefined;
     }
     const activityAgent = handoff?.activityAgent.current;

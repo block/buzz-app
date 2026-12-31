@@ -229,6 +229,9 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
   }
   // A link shown in the timeline is offered too; declined, its message stays
   // there with its thread closed.
+  await page.evaluate(() => {
+    window.fixtureMessageLinks.mode = "decline";
+  });
   await page.evaluate((target) => window.fixtureNavigation.open(target), {
     version: 1,
     kind: "conversation",

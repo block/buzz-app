@@ -575,10 +575,17 @@ if that desktop app is up and running.
   few communities at a time, so only those alert. Clicking one switches to its
   community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
-  and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list, or the start of
-  a filter's name (`fr`, `bef`) and press Tab to add it. `ask:`
-  sends the query to your default agent as a new chat. Search also finds
+  and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
+  messages in direct messages and group chats with them; `from:@person to:me`
+  finds theirs to you), `in:#channel`,
+  `in:@person`, `is:dm` (direct messages and group chats), `after:`, `before:`,
+  `"exact phrase"` and `-word`; type `?` for the full list, or the start of a
+  filter's name (`fr`, `bef`) and press Tab to add it. A space is fine after
+  `from:`, `to:` and `in:` before an `@name`, and after `in:` before a
+  `#channel` (`from: @name`); write `from:people` and `from:agents` without
+  one. A date that isn't one, such as `after:soon`, or an unknown `is:`, such
+  as `is:saved`, is searched as text, and a note above the results says so.
+  `ask:` sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. While you search for words, **Sort messages** (the arrows in
@@ -647,9 +654,30 @@ if that desktop app is up and running.
   model control beside **Send**. It applies to the next message, or in a Solo
   chat until you reset it. Providers marked **(gateway)** use your community's
   model gateway while the agent is connected to it.
-- **Marketplace**: **Agents → Marketplace** lists agents others shared, with
-  who shared each. Its search finds them by name, who shared them, or what
-  they do.
+- **Marketplace**: **Agents → Marketplace** lists agents and teams others
+  shared, with who shared each. Its search finds them by name, who shared
+  them, or what they do. A team's search also covers its agents.
+- **Sharing teams**: a team card's three dot menu, or a right-click, has
+  **Open settings**, **Share team** and **Delete agent team**. **Share team**
+  sends people or channels a copy of the team and its agents, or exports it as
+  a `.team.png` card or `.team.json` file. Every agent's instructions go with
+  it; memories and chats don't. Agents that can't be shared, or aren't set up in
+  this community, are left out, and the dialog says so. To add a team, choose
+  **Add team** on its card in a message, or **New team → Import a team** and
+  pick the file. If an import stops partway, trying again finishes the same
+  team. Later changes don't sync. Deleting a team keeps its agents.
+- **Publishing a team**: turn on **Publish to Marketplace** in **Share team**
+  and choose **Done**. Anyone in your community can then read the team's and every
+  agent's instructions and add a copy. Memories and chats stay with you. After
+  you change the team, choose **Update Marketplace** to publish the new
+  version. To remove the listing, turn the switch off and choose **Done**,
+  delete the team, or select the listing in **Agents → Marketplace** and choose
+  **Remove from Marketplace**. If you published it from another computer or
+  account, or have left that community, check the Marketplace after deleting the
+  team and remove it there. Copies people already added stay with them. To add a
+  published team, select it there and choose **Add team**. A team too big to
+  list can still be sent or exported, and the dialog says why it can't be
+  published.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from your direct message with the agent or
@@ -754,10 +782,10 @@ if that desktop app is up and running.
   in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
-  it. If the provider can't (for example, it's signed in elsewhere) or an
-  unfinished setup's provider isn't installed, Delete shows the provider's
-  error and offers **Remove from Buzz anyway**. That takes the agent out of
-  Buzz only, so its provider may still hold it.
+  it. If the provider can't (for example, you're signed out of it or it's
+  signed in elsewhere) or an unfinished setup's provider isn't installed,
+  Delete shows the provider's error and offers **Remove from Buzz anyway**.
+  That takes the agent out of Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts

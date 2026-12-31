@@ -4537,6 +4537,17 @@ export function createUnread({
       throw new Error("A thread reply cannot advance the channel frontier");
     return event;
   }
+  function heldDeletedThreadFirst(channelId: string, rootId: string) {
+    const first = events.get(rootId);
+    if (
+      first &&
+      deleted(first) &&
+      contentKind(first) &&
+      channelOf(first) === channelId &&
+      root(first) === rootId
+    )
+      return first;
+  }
   /** Coordination between agents has no unread state, so no unread intent
    * may be saved for it. */
   /** The message marks an explicit read of `target` through `cut` reads:
@@ -5439,17 +5450,20 @@ export function createUnread({
     },
     prepareThreadRead(channelId, rootId) {
       const target = { kind: "thread" as const, channelId, rootId };
-      const selected = requireMessage(target, rootId);
+      const selected =
+        heldDeletedThreadFirst(channelId, rootId) ??
+        requireMessage(target, rootId);
+      const channelValid = channelIntentValid(channelId);
+      if (!channelValid())
+        throw new Error("Verified readable message evidence unavailable");
       indexEvidence();
       const rows = (byChannel.get(channelId) ?? [])
         .filter((row) => row.rootId === rootId && !ownMessage(row.event))
         .map((row) => row.event);
       const keys = [targetKey(target), ...rows.map((row) => `msg:${row.id}`)];
-      const channelValid = channelIntentValid(channelId);
       const valid = () =>
         channelValid() &&
         events.get(rootId) === selected &&
-        !deleted(selected) &&
         root(selected) === rootId &&
         rows.every(
           (row) =>
@@ -5606,7 +5620,12 @@ export function createUnread({
       const valid = () => {
         if (!channelValid()) return false;
         // A message's own mark can go before the message has loaded.
-        if (target.kind === "thread") requireMessage(target, target.rootId);
+        if (
+          target.kind === "thread" &&
+          // A deleted first message still held leaves its replies to be read.
+          !heldDeletedThreadFirst(target.channelId, target.rootId)
+        )
+          requireMessage(target, target.rootId);
         return true;
       };
       if (!valid()) throw new Error("Unread target unavailable");

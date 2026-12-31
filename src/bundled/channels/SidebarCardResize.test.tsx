@@ -878,6 +878,13 @@ it("sizes an icon-tile card to one extra line when pinning a tile that is not la
   // 3 tiles/line, size 6 (2 lines) + pinned tile #7 (line 3) = 3 lines (not 4).
   expect(list.style.maxHeight).toBe(`${3 * ROW}px`);
   expect(list).toHaveAttribute("data-card-has-pinned");
+  // Measuring again leaves the list's mark alone: flipping it would restyle
+  // every clipped row.
+  const marks = new MutationObserver(() => {});
+  marks.observe(list, { attributeFilter: ["data-card-has-pinned"] });
+  resized();
+  expect(marks.takeRecords()).toEqual([]);
+  expect(list).toHaveAttribute("data-card-has-pinned");
 });
 
 it("preserves exact stop ends when row tops are non-monotonic during a reorder", () => {

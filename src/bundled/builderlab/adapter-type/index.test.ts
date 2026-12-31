@@ -1,8 +1,9 @@
-import { createTestSession } from "../test-helpers";
+import { createTestSession, deferred } from "../test-helpers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { federatedFixture } from "../../../features/federated-identity/testing";
 import type { Host, HostResponse } from "../../../features/host/service";
 import { createAgentClient, type OwnerIdentity } from "../agents/client";
-import type { BuilderlabSession } from "../session";
+import { createNativeSession, type BuilderlabSession } from "../session";
 import type { RelayData } from "../../../features/relay/service";
 import { builderlabType } from "./index";
 
@@ -186,7 +187,6 @@ it.each(["account", "server"])(
     await expect(
       other.remote.activate({ ...provision, pubkey, auth: proof }),
     ).rejects.toThrow(refusal);
-    other.session.signOut();
     await expect(other.remote.remove(removal)).rejects.toThrow(refusal);
     expect(other.request).not.toHaveBeenCalled();
   },
@@ -360,30 +360,44 @@ it("does not stop a turn for an agent outside the signed-in account", async () =
   expect(h.request).toHaveBeenCalledOnce();
 });
 
-it("rejects a stop at once when signed out, without signing in or reaching Builderlab", async () => {
-  const acquire = vi.fn(async () => ({
-    revision: "credential",
-    account: {
-      subject: "account-a",
-      email: "a@example.com",
-      canUseRemoteAgents: true,
-      canUseBuilderlabDecisions: false,
-      canUseHostedTranscription: false,
-    },
-  }));
-  const session = createTestSession(acquire, undefined, {
-    request: (input) => request(input),
-  });
-  const request = vi.fn<Host["request"]>();
-  const client = createAgentClient(session);
-  const remote = builderlabType(client, session, relay).remote;
+it("rejects a stop or a deletion at once when signed out, and deletes once a saved sign-in loads, without signing in", async () => {
+  const h = federatedFixture();
+  const session = createNativeSession(h.service);
+  const remote = builderlabType(
+    createAgentClient(session),
+    session,
+    relay,
+  ).remote;
   if (!remote?.interrupt) throw new Error("Missing hosted adapter");
   await expect(remote.interrupt(interruption)).rejects.toThrow(
     "Sign in to Builderlab first.",
   );
-  expect(acquire).not.toHaveBeenCalled();
-  expect(session.snapshot().status).toBe("signed-out");
-  expect(request).not.toHaveBeenCalled();
+  await expect(remote.remove(removal)).rejects.toThrow(
+    "Sign in to Builderlab first.",
+  );
+  expect(h.request).not.toHaveBeenCalled();
+
+  const account = deferred<HostResponse>();
+  h.request.mockImplementation(async ({ path }) => {
+    if (path.endsWith("/auth/me")) return account.promise;
+    return path.endsWith("/delete-agent") ? response({ status: 3 }) : listing;
+  });
+  const deletions = () =>
+    h.request.mock.calls.filter(([{ path }]) => path.endsWith("/delete-agent"));
+  h.publish({ status: "signed-in", revision: "user:1" });
+  const removed = remote.remove(removal);
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(deletions()).toHaveLength(0);
+  account.resolve(
+    response({
+      subject: "account-a",
+      capabilities: { can_use_remote_agents: true },
+    }),
+  );
+  await removed;
+  expect(deletions()).toHaveLength(1);
+  expect(h.service.signIn).not.toHaveBeenCalled();
+  session.dispose();
 });
 
 it.each([config, undefined])(

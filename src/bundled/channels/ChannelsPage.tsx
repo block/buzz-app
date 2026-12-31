@@ -1793,9 +1793,11 @@ function ChannelWorkspace({
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members
   // closes, seeks with the list in place and reveals the root there.
+  // A top-level message is held until it is placed, a render after it is found.
   const contextHolding =
     !!contextRoot &&
-    contextInTimeline === undefined &&
+    (contextInTimeline === undefined ||
+      (!!requestedTopLevel && !exact && !navigation?.signal.aborted)) &&
     listedChannel.current !== current?.id;
   const conversationIcon = (item: (typeof channels)[number]) => {
     const person = item.participants?.[0];

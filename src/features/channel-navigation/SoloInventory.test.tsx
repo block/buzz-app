@@ -629,7 +629,7 @@ it("offers unread thread navigation and mark-read through the shared activity po
     }),
   );
 });
-it("opens an unread mention from the shared activity popover in the timeline, with no thread root", async () => {
+it("opens an unread mention from the shared activity popover as a top-level message, with no thread root", async () => {
   const f = fixture();
   const user = userEvent.setup();
   const message = "e".repeat(64);

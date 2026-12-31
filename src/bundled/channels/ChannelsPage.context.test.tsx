@@ -485,6 +485,26 @@ it("finds a top-level message past the newest page, then opens its thread only i
   expect(latest("alpha")?.navigation).toBeUndefined();
 });
 
+it("holds a cold list until a top-level message is placed in it", async () => {
+  const h = await channelsPage();
+  const [unanswered] = fixture.newer;
+  if (!unanswered) throw new Error("fixture");
+  const plain = h.visit(
+    h.target("alpha", { messageId: unanswered.id, context: "message" }),
+    "plain",
+  );
+  h.go(plain);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  await h.release();
+  await vi.waitFor(() => expect(latest("alpha")?.holding).toBe(false));
+  // The list never mounted as an ordinary opening, at its old place.
+  expect(
+    renders("alpha")
+      .filter((body) => !body.holding)
+      .every((body) => body.navigation === plain),
+  ).toBe(true);
+});
+
 it("opens the channel alone when the root its link named is not in its history", async () => {
   const h = await channelsPage({ root: false });
   const first = h.visit(h.rootInChannel(), "visit");

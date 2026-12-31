@@ -683,7 +683,7 @@ it("previews recent conversations and opens a row directly", async () => {
       ? { threadRootId: newest.rootId, messageLink: "thread" }
       : { context: "message" }),
   });
-  // A top-level DM opens in the conversation's timeline, never as a thread.
+  // A top-level DM is left for its conversation to place by its replies.
   const dm = h.session.unread
     .inbox()
     .items.find((item) => item.channelId === "dm-room");

@@ -576,7 +576,7 @@ export function createPluginUpdates(
         const discovered = {
           ...update,
           token:
-            (recovery ? activeReview?.token : undefined) ??
+            (recovery ? activeReview?.update.token : undefined) ??
             (crypto.randomUUID() as PluginUpdateToken),
           candidate: result.candidate,
         };
@@ -889,22 +889,22 @@ export function createPluginUpdates(
     const update = updates.find((item) => item.token === token);
     return update?.candidate && current(update) ? update : undefined;
   };
+  const checkedRecently = (update: PluginUpdate) => {
+    const checkedAt = pluginUpdateCheck(
+      observedChecks?.snapshot() ?? {},
+      installed(update.id),
+      update.source,
+    )?.checkedAt;
+    return checkedAt !== undefined && Date.now() - checkedAt < 3_600_000;
+  };
   const isCurrentToken = (token: PluginUpdateToken) => {
     const update = resolveCandidate(token);
-    const checkedAt =
-      update &&
-      pluginUpdateCheck(
-        observedChecks?.snapshot() ?? {},
-        installed(update.id),
-        update.source,
-      )?.checkedAt;
     return (
       !closed &&
       !!plugins.imports &&
       !checking &&
-      checkedAt !== undefined &&
-      Date.now() - checkedAt < 3_600_000 &&
-      !!update
+      !!update &&
+      checkedRecently(update)
     );
   };
   const snapshotQueue = (queue: UpdateQueueRecord) => {
@@ -1086,7 +1086,7 @@ export function createPluginUpdates(
     const item = reviewItem(queueId, token);
     if (!queue || queue.cancelRequested || !item || item.status !== "reviewing")
       return undefined;
-    if (!isCurrentToken(token)) {
+    if (!item.update.token || !isCurrentToken(item.update.token)) {
       item.status = "failed";
       item.error = "This update candidate is stale. Refresh and try again.";
       activeReview = undefined;
@@ -1103,6 +1103,36 @@ export function createPluginUpdates(
       item.installing = false;
       updateQueue(queue);
     };
+  };
+  /**
+   * Points the review under way at `release`, when a recent check found it.
+   * The queue keeps the token its caller submitted. "moved" means the installed
+   * plugin or its update settings changed, so there's nothing left to adopt.
+   */
+  const adoptRelease = (
+    queueId: string,
+    token: PluginUpdateToken,
+    release: { revision: string; publisher?: string | null },
+  ) => {
+    const queue = queues.get(queueId);
+    const item = reviewItem(queueId, token);
+    if (closed || !queue || !item || !activeReview || item.installing)
+      return false;
+    if (!current(item.update)) return "moved";
+    const update = updates.find((candidate) => candidate.id === item.id);
+    if (
+      !update?.candidate ||
+      !current(update) ||
+      !samePluginRelease(update.candidate, release) ||
+      !checkedRecently(update)
+    )
+      return false;
+    if (item.update !== update) {
+      item.update = update;
+      activeReview = { ...activeReview, update };
+      updateQueue(queue);
+    }
+    return true;
   };
   const finishReview = (
     queueId: string,
@@ -1150,7 +1180,8 @@ export function createPluginUpdates(
     }
     activeReview = undefined;
     releaseReview();
-    if (error) updates = updates.filter((update) => update.token !== token);
+    if (error)
+      updates = updates.filter((update) => update.token !== item.update.token);
     updateQueue(queue);
     if (error) void check(true);
     return true;
@@ -1302,6 +1333,7 @@ export function createPluginUpdates(
     revision: () => revision,
     startNextReview,
     beginOperation,
+    adoptRelease,
     finishReview,
     endReview,
     subscribe(listener: () => void) {

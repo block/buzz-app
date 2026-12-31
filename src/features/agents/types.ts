@@ -1075,6 +1075,12 @@ export type Model = Readonly<{
   efforts: readonly Effort[];
   /** The effort a run on it uses without a pick, when known. */
   effort?: string;
+  /** Group choices by provider when the harness can switch between them.
+   * A provider-qualified turn ID uses resolvedModel for the agent setting. */
+  provider?: Readonly<{ id: string; name: string }>;
+  /** Other IDs an earlier pick may name this model by, as when its provider
+   * has since become the agent's own. */
+  aliases?: readonly string[];
   /** The concrete provider model ID when `id` is an alias (e.g. `opus`). */
   resolvedModel?: string;
 }>;
@@ -1085,6 +1091,9 @@ export type Models = Readonly<{
   /** Send displayed defaults as per-turn picks even when untouched. Opt in only
    * when explicit defaults preserve this provider's running-turn semantics. */
   sendDefaults?: boolean;
+  /** Some models are still being looked up. A pick that isn't listed may yet
+   * be, so it waits rather than reading as unavailable. */
+  incomplete?: boolean;
 }>;
 export type AgentProviderSnapshot = Readonly<{
   readiness: "checking" | "ready" | "attention";
@@ -1286,8 +1295,10 @@ export type AgentType<Config = unknown> = {
   sessions?: AgentSessions;
   /** Models and effort levels the owner can pick for the next run while
    * mentioning the agent. Discovery may be async but must not start a turn.
-   * The picks reach that run as `Delivery.model` and `Delivery.effort`. */
-  models?(agent: Agent<Config>): Models | Promise<Models>;
+   * The picks reach that run as `Delivery.model` and `Delivery.effort`.
+   * `picked` is the ID a message being delivered asks for: wait for it, even
+   * where the list would otherwise be `incomplete`. */
+  models?(agent: Agent<Config>, picked?: string): Models | Promise<Models>;
   /** Offers immediate controls for the agent's session scope: under `channel`
    * a channel's top-level message joins the channel's one session, and under
    * `thread` it starts a thread of its own, with no session to act on. A DM or

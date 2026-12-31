@@ -161,6 +161,23 @@ describe("serializeNode", () => {
     );
   });
 
+  it("copies a quiet name's plain text with every at-sign dotted", () => {
+    const paragraph = query(
+      "p",
+      mount(
+        row(
+          `<p>${mention("Sam @Bob").replace("<button", "<button data-mention-reference")}</p>`,
+        ),
+      ),
+    );
+    // A paste strips only a label's leading dot, so links keep just that one.
+    expect(each(paragraph)).toEqual({
+      text: "@.Sam @.Bob",
+      markdown: `[@.Sam @Bob](${target})`,
+      html: `<p><a data-buzz-quiet href="${target}">@.Sam @Bob</a></p>`,
+    });
+  });
+
   it("restores the channel sigil with its locator", () => {
     const link = query(
       "a",

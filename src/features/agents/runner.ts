@@ -36,7 +36,7 @@ import {
   type RunnerHandleHost,
 } from "./runner-handle";
 export type { Revision };
-import type { RoutedPick, TurnPick } from "./model-routes";
+import { pickedModel, type RoutedPick, type TurnPick } from "./model-routes";
 import type {
   LocalAgentActivity,
   StepOrigin,
@@ -367,8 +367,8 @@ async function pickFor(
   const effort = asked(EFFORT_TAG);
   if (!model && !effort) return {};
   try {
-    const offered = await type.models?.(agent);
-    const picked = offered?.models.find((item) => item.id === model);
+    const offered = await type.models?.(agent, model);
+    const picked = offered && pickedModel(offered.models, model);
     const runs =
       picked ?? offered?.models.find((item) => item.id === offered.current);
     return {

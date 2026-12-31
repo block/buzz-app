@@ -25,6 +25,14 @@ export const ROUTE_PREFIX = "route:";
 /** The longest a turn waits for a router before it runs the fallback. */
 export const ROUTE_TIMEOUT_MS = 30_000;
 
+/** The listed model a pick names, by its ID or an earlier one. */
+export const pickedModel = (
+  models: readonly Model[],
+  id: string | undefined,
+): Model | undefined =>
+  models.find((item) => item.id === id) ??
+  (id ? models.find((item) => item.aliases?.includes(id)) : undefined);
+
 /** The model value an agent saves for route `id`. */
 export const routeModel = (id: string) => `${ROUTE_PREFIX}${id}`;
 /** The route id a saved model names, if it names one. */
@@ -168,12 +176,15 @@ let cache = new Map<
   Readonly<{ routes: HarnessRoutes; owners: ReadonlyMap<string, ModelRouter> }>
 >();
 const listeners = new Set<() => void>();
-// Counts the times the routes may have changed, for lists that hold them.
 let generation = 0;
-const changed = () => {
-  cache = new Map();
+/** Refresh open model lists after a route or a harness connection changes. */
+export function refreshModelLists() {
   generation++;
   for (const listener of listeners) listener();
+}
+const changed = () => {
+  cache = new Map();
+  refreshModelLists();
 };
 
 /** Replaces the active routers (AgentsService, as plugins start and stop). */
@@ -257,8 +268,7 @@ export function subscribeRoutes(listener: () => void) {
     listeners.delete(listener);
   };
 }
-/** A number that changes whenever any harness's routes may have: lists
- * that hold routes in their models, as the composer's do, list again. */
+/** A number that changes whenever a composer's model list may have changed. */
 export const routesGeneration = () => generation;
 /** The routes for `harness`, rendering again when they change. */
 export function useModelRoutes(harness: string) {

@@ -399,18 +399,21 @@ export function useToolbarFold(
   kept = false,
   installedButtons?: ReadonlyMap<string, readonly InstalledButton[]>,
 ): Readonly<{ hidden: ReadonlySet<string>; wraps: boolean }> {
-  const [fold, setFold] = useState(unfolded);
+  const [presented, setPresented] = useState(() => ({
+    hidden: unfolded.hidden,
+    wraps: !!unfolded.wraps,
+  }));
   const key = slots.map((slot) => `${slot.kind}:${slot.id}`).join("\n");
   const state = useRef({
-    fold,
+    fold: unfolded,
     hold,
     slots,
     menu,
     kept,
     held: false,
     hadFocus: false,
+    measuredBox: undefined as { width: number; height: number } | undefined,
   });
-  state.current.fold = fold;
   state.current.menu = menu;
   state.current.kept = kept;
   state.current.hold = hold;
@@ -431,10 +434,25 @@ export function useToolbarFold(
     if (current.held) return;
     const available = element.clientWidth;
     if (!available) return;
+    const height = element.clientHeight;
     const before = current.fold;
     const hidden = new Set(before.hidden);
     element.setAttribute("data-measuring", "");
     const natural = element.scrollWidth;
+    // When nothing is folded and the unfolded row already fits, no slot needs
+    // to be measured or hidden.
+    if (
+      before.hidden.length === 0 &&
+      !before.wraps &&
+      !before.expect &&
+      !before.trail &&
+      !before.stuck &&
+      natural <= available + 1
+    ) {
+      element.removeAttribute("data-measuring");
+      current.measuredBox = { width: available, height };
+      return;
+    }
     const scale = rowScale(element);
     const found = new Map<string, number>();
     // Installed tools with no button to press from the menu: not foldable.
@@ -455,6 +473,7 @@ export function useToolbarFold(
         )
       : 0;
     element.removeAttribute("data-measuring");
+    current.measuredBox = { width: available, height };
     // A control on the row that isn't drawn frees nothing.
     const live: Record<string, number> = {};
     for (const slot of current.slots)
@@ -484,7 +503,7 @@ export function useToolbarFold(
     for (const [id, actions] of installedButtons ?? [])
       if (hidden.has(id) && actions.length)
         shows[id] = JSON.stringify(actions.map((action) => action.name));
-    const next = solveFold(before, current.slots, {
+    const read = {
       natural,
       available,
       live,
@@ -493,10 +512,23 @@ export function useToolbarFold(
       shows,
       kept: current.kept,
       scale: Number.parseFloat(getComputedStyle(element).fontSize) || 1,
-    });
+    };
+    let next = solveFold(before, current.slots, read);
     if (next === before) return;
+    // A text-scale change resets to unfolded before folding at the new scale.
+    // When the row was already unfolded, the DOM is identical so fold in place
+    // rather than skipping a re-render.
+    if (
+      next.scale !== before.scale &&
+      same(next.hidden, before.hidden) &&
+      !!next.wraps === !!before.wraps
+    )
+      next = solveFold(next, current.slots, read);
     current.fold = next;
-    if (!same(next.hidden, before.hidden)) {
+    const hiddenChanged = !same(next.hidden, before.hidden);
+    const wrapsChanged = !!next.wraps !== !!before.wraps;
+    if (!hiddenChanged && !wrapsChanged) return;
+    if (hiddenChanged) {
       const active = document.activeElement;
       // A popup that held the fold may still own focus in its portal,
       // or WebKit may already have blurred its input. If its trigger
@@ -506,22 +538,23 @@ export function useToolbarFold(
         !!current.menu?.contains(active) ||
         (released && !active?.closest('[aria-modal="true"]'));
     }
-    if (observed) flushSync(() => setFold(next));
-    else setFold(next);
+    const nextPresented = { hidden: next.hidden, wraps: !!next.wraps };
+    if (observed) flushSync(() => setPresented(nextPresented));
+    else setPresented(nextPresented);
   };
   const refocusLatest = useRef(refocus);
   refocusLatest.current = refocus;
   // The same array while what's hidden stays the same.
-  const hidden = useMemo(() => new Set(fold.hidden), [fold.hidden]);
+  const hidden = useMemo(() => new Set(presented.hidden), [presented.hidden]);
   // Each change reads again once it has rendered, still before paint, as do
   // a released hold and a change in what can fold. The installed tools
   // already watch their buttons' visibility. Read when that list changes
   // instead of measuring every style change in an animation.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these re-read.
-  useLayoutEffect(
-    () => measure.current(false),
-    [fold, hold, key, installedButtons],
-  );
+  useLayoutEffect(() => {
+    state.current.measuredBox = undefined;
+    measure.current(false);
+  }, [presented, hold, key, installedButtons]);
   useLayoutEffect(() => {
     const current = state.current;
     if (!current.hadFocus) return;
@@ -546,13 +579,27 @@ export function useToolbarFold(
   useLayoutEffect(() => {
     const element = row.current;
     if (!element) return;
-    const check = () => measure.current(true);
+    const check = () => {
+      state.current.measuredBox = undefined;
+      measure.current(true);
+    };
     // Where ResizeObserver is missing, as in jsdom, the fold still reads on
-    // renders and mutations.
+    // renders and mutations. Skip the initial observation when the mount layout
+    // effect already measured this exact box (width and height, so text-scale
+    // changes still re-measure).
     const resize =
       typeof ResizeObserver === "undefined"
         ? undefined
-        : new ResizeObserver(check);
+        : new ResizeObserver(() => {
+            const box = state.current.measuredBox;
+            if (
+              box &&
+              element.clientWidth === box.width &&
+              element.clientHeight === box.height
+            )
+              return;
+            measure.current(true);
+          });
     resize?.observe(element);
     // A plugin control can change size without the composer re-rendering,
     // and a popup closing releases a hold.
@@ -574,15 +621,19 @@ export function useToolbarFold(
   // or draw nothing already when the menu mounts after the row has read.
   useLayoutEffect(() => {
     if (!menu) return;
-    const rows = new MutationObserver(() => measure.current(true));
+    const rows = new MutationObserver(() => {
+      state.current.measuredBox = undefined;
+      measure.current(true);
+    });
     rows.observe(menu, {
       subtree: true,
       childList: true,
       attributes: true,
       attributeFilter: ["data-fold-shows"],
     });
+    state.current.measuredBox = undefined;
     measure.current(false);
     return () => rows.disconnect();
   }, [menu]);
-  return { hidden, wraps: !!fold.wraps };
+  return { hidden, wraps: presented.wraps };
 }

@@ -3020,6 +3020,18 @@ export function ChannelInventory({
       setRenamingChat(undefined);
     },
   };
+  const orderFns = useRef({ shownOrder, indexOf, sectionMove });
+  orderFns.current = { shownOrder, indexOf, sectionMove };
+  const sidebarOrderKey = `${orderWritable}:${shownOrder.join("\0")}:${topLevelGroupIds.join("\0")}:${[...cardIndex.entries()].map(([key, value]) => `${key}=${value}`).join("\0")}:${[...hiddenSectionKeys].sort().join("\0")}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keep SidebarCardOrder stable across channel switches that do not change card order.
+  const sidebarCardOrder = useMemo(
+    () => ({
+      position: (key: string) => orderFns.current.shownOrder.indexOf(key),
+      index: (key: string) => orderFns.current.indexOf(key),
+      move: (key: string) => orderFns.current.sectionMove(key),
+    }),
+    [sidebarOrderKey],
+  );
   // Each card gets only what it shows: the state of its own rows, so a commit
   // that changes one card leaves the others to skip it.
   const steadySections = useSteadySections(shownSections);
@@ -3277,11 +3289,7 @@ export function ChannelInventory({
         }}
       >
         <TeamSidebarSections
-          order={{
-            position: (key) => shownOrder.indexOf(key),
-            index: indexOf,
-            move: sectionMove,
-          }}
+          order={sidebarCardOrder}
           value={[
             ...steadySections.map((section) => ({
               id: section.key,

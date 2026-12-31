@@ -2,6 +2,7 @@
 import { readBoundedText } from "../relay/read-bounded-text.ts";
 import { retryRead } from "../relay/read-retry.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { abortable } from "../../shared/abortable.ts";
 /** Budgets of the development broker's single memory query. */
 export const MEMORY_EVENT_LIMIT = 256;
 export const MEMORY_WIRE_BYTES = 2 * 1024 * 1024;
@@ -209,6 +210,57 @@ export function mergePage(cached: MemoryListing | undefined) {
  * shows that listing at once while it reads again. Never stored anywhere. */
 export const MEMORY_CACHE_MS = 30_000;
 
+/** How long a runtime read may wait for its turn, and how long it may then
+ * take. A caller's own limit must cover both, or waiting uses up its read. */
+export const MEMORY_WAIT_MS = 20_000;
+export const MEMORY_READ_MS = 10_000;
+/** The most runtime reads of each kind a session runs at once. A listing is
+ * one relay request a page of a whole memory, so fewer of them run together. */
+const ENTRY_READS = 4;
+const LISTING_READS = 2;
+
+/** Runs at most `width` reads at once; the rest start in the order they came.
+ * One whose `signal` aborts, or that waits `MEMORY_WAIT_MS`, never starts. */
+function lane(width: number) {
+  const waiting = new Set<() => void>();
+  let running = 0;
+  /** Hands a finished read's place to the next one. */
+  const release = () => {
+    const [next] = waiting;
+    if (!next) running--;
+    else {
+      waiting.delete(next);
+      next();
+    }
+  };
+  return async <T>(signal: AbortSignal, read: () => Promise<T>) => {
+    signal.throwIfAborted();
+    if (running < width) running++;
+    else {
+      let start = () => {};
+      const turn = new Promise<void>((resolve) => {
+        start = resolve;
+        waiting.add(start);
+      });
+      try {
+        await abortable(
+          turn,
+          AbortSignal.any([signal, AbortSignal.timeout(MEMORY_WAIT_MS)]),
+        );
+      } catch (error) {
+        // A place handed over just as it stopped waiting goes to the next.
+        if (!waiting.delete(start)) release();
+        throw error;
+      }
+    }
+    try {
+      return await read();
+    } finally {
+      release();
+    }
+  };
+}
+
 /** Each mounted consumer owns a view; session retirement revokes every view
  * and drops the listings kept for reopening. */
 export function createAgentMemories(
@@ -221,7 +273,8 @@ export function createAgentMemories(
   const reads = new Set<AbortController>();
   let closed = false;
   let generation = 0;
-  let queued = Promise.resolve();
+  const entryReads = lane(ENTRY_READS);
+  const listingReads = lane(LISTING_READS);
   /** Each agent's last complete read; released `MEMORY_CACHE_MS` after its
    * view closes, unless one opens again first. */
   const kept = new Map<
@@ -357,17 +410,19 @@ export function createAgentMemories(
     views.add(view);
     return view;
   }
-  /** Runtime reads do not consume mounted-view capacity. They are serialized so
-   * bursts across agents still impose one bounded owner-view read per session. */
-  function read(
+  /** Runtime reads do not consume mounted-view capacity. A session runs only a
+   * few at once, so bursts across agents stay bounded. Full listings page a
+   * whole memory and can take seconds, so one-entry reads don't wait behind
+   * them. */
+  async function read(
     agent: string,
     signal: AbortSignal,
     slug?: string,
     strong?: boolean,
   ) {
     const admitted = generation;
-    const task = queued.then(async () => {
-      signal.throwIfAborted();
+    /** The host's reader, while this read can still be served. */
+    const serving = () => {
       if (
         admitted !== generation ||
         closed ||
@@ -377,38 +432,38 @@ export function createAgentMemories(
         !available()
       )
         throw new Error("Memory read unavailable");
-      const controller = new AbortController();
-      reads.add(controller);
-      try {
-        const combined = AbortSignal.any([
-          signal,
-          controller.signal,
-          AbortSignal.timeout(10000),
-        ]);
-        const listing = memoryListing(
-          await source(agent, combined, slug, undefined, strong),
-        );
-        combined.throwIfAborted();
-        if (admitted !== generation || !available())
-          throw new Error("Memory read unavailable");
-        // A source may answer a one-entry read with more.
-        return slug === undefined
-          ? listing
-          : Object.freeze({
-              ...listing,
-              entries: freezeArray(
-                listing.entries.filter((entry) => entry.slug === slug),
-              ),
-            });
-      } finally {
-        reads.delete(controller);
-      }
-    });
-    queued = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+      return source;
+    };
+    // Refused at once, and again when its turn comes.
+    serving();
+    // Held from the start, so retirement also ends a read still waiting.
+    const controller = new AbortController();
+    reads.add(controller);
+    const lifetime = AbortSignal.any([signal, controller.signal]);
+    const lane = slug === undefined ? listingReads : entryReads;
+    return lane(lifetime, async () => {
+      lifetime.throwIfAborted();
+      const host = serving();
+      const combined = AbortSignal.any([
+        lifetime,
+        AbortSignal.timeout(MEMORY_READ_MS),
+      ]);
+      const listing = memoryListing(
+        await host(agent, combined, slug, undefined, strong),
+      );
+      combined.throwIfAborted();
+      if (admitted !== generation || !available())
+        throw new Error("Memory read unavailable");
+      // A source may answer a one-entry read with more.
+      return slug === undefined
+        ? listing
+        : Object.freeze({
+            ...listing,
+            entries: freezeArray(
+              listing.entries.filter((entry) => entry.slug === slug),
+            ),
+          });
+    }).finally(() => reads.delete(controller));
   }
   return {
     capability: Object.freeze({ open, read }),

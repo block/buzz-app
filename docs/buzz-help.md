@@ -575,10 +575,17 @@ if that desktop app is up and running.
   few communities at a time, so only those alert. Clicking one switches to its
   community.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
-  and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
-  `"exact phrase"` and `-word`; type `?` for the full list, or the start of
-  a filter's name (`fr`, `bef`) and press Tab to add it. `ask:`
-  sends the query to your default agent as a new chat. Search also finds
+  and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
+  messages in direct messages and group chats with them; `from:@person to:me`
+  finds theirs to you), `in:#channel`,
+  `in:@person`, `is:dm` (direct messages and group chats), `after:`, `before:`,
+  `"exact phrase"` and `-word`; type `?` for the full list, or the start of a
+  filter's name (`fr`, `bef`) and press Tab to add it. A space is fine after
+  `from:`, `to:` and `in:` before an `@name`, and after `in:` before a
+  `#channel` (`from: @name`); write `from:people` and `from:agents` without
+  one. A date that isn't one, such as `after:soon`, or an unknown `is:`, such
+  as `is:saved`, is searched as text, and a note above the results says so.
+  `ask:` sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. While you search for words, **Sort messages** (the arrows in
@@ -633,13 +640,20 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
-- **A Pi agent's provider** is set in **Provider and model**. A provider that
-  signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
-  there: Buzz asks its questions and opens your browser. Keys and sign-ins are
-  saved in Pi's own settings, shared with the `pi` command. After Databricks
-  sign-in, Pi lists supported Claude and GPT endpoints you can query in that
-  workspace. If the workspace list is unavailable, Pi shows its built-in
-  choices. Use **Test connection** to check a model.
+- **Pi providers.** Open a Pi agent's **Provider and model** picker and choose
+  **Manage providers**, or open **Settings → Agent setup → Harness defaults →
+  Pi**. Add a key or sign in once for each provider you want. Changing or
+  removing a saved credential affects all Pi agents and the `pi` command on
+  this computer. Credentials from your environment still apply.
+- **Pi models and thinking.** Pick the agent's provider, model and **Thinking**
+  level when you create it or edit its settings. The choices depend on the
+  model. After Databricks sign-in, Pi lists supported Claude and GPT endpoints
+  you can query in that workspace, or built-in choices if the list is
+  unavailable. Use **Test connection** to check a model. To try a different
+  connected provider, model or effort without changing the agent, use the
+  model control beside **Send**. It applies to the next message, or in a Solo
+  chat until you reset it. Providers marked **(gateway)** use your community's
+  model gateway while the agent is connected to it.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
@@ -747,10 +761,10 @@ if that desktop app is up and running.
   in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
-  it. If the provider can't (for example, it's signed in elsewhere) or an
-  unfinished setup's provider isn't installed, Delete shows the provider's
-  error and offers **Remove from Buzz anyway**. That takes the agent out of
-  Buzz only, so its provider may still hold it.
+  it. If the provider can't (for example, you're signed out of it or it's
+  signed in elsewhere) or an unfinished setup's provider isn't installed,
+  Delete shows the provider's error and offers **Remove from Buzz anyway**.
+  That takes the agent out of Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts

@@ -2356,9 +2356,9 @@ export class AgentsService extends Service implements Agents {
     const pluginId = this.ctx.pluginOwner?.id;
     const own =
       models &&
-      (async (agent: Agent<Config>) => {
+      (async (agent: Agent<Config>, picked?: string) => {
         await this.checkExecution(agent.key, agent.type);
-        return models(agent);
+        return models(agent, picked);
       });
     if (own && pluginId) {
       const key = `${pluginId}/${type.id}`;
@@ -2378,8 +2378,8 @@ export class AgentsService extends Service implements Agents {
       ...(agentEnv && { agentEnv: true as const }),
       ...(skillFolders && { skillFolders }),
       ...(own && {
-        models: async (agent: Agent<Config>) => {
-          const listed = await own(agent);
+        models: async (agent: Agent<Config>, picked?: string) => {
+          const listed = await own(agent, picked);
           // Only where a turn can run on one: see `modelRoute`.
           return routable(agent) ? withRoutes(type.id, listed) : listed;
         },
@@ -2489,7 +2489,12 @@ export class AgentsService extends Service implements Agents {
         );
       },
       remember: async (slug, body, after) => {
-        await native.remember({ pubkey, relay }, slug, body, after);
+        try {
+          await native.remember({ pubkey, relay }, slug, body, after);
+        } catch (error) {
+          this.coreMemory.wrote(key, slug, undefined);
+          throw error;
+        }
         // Runs started from now see the owner's `core`, as after the
         // agent's own write.
         this.coreMemory.wrote(key, slug, body);

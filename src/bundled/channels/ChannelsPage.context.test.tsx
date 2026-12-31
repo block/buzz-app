@@ -507,13 +507,15 @@ it("opens a top-level message's thread on its replies alone, while older pages a
   try {
     expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
     expect(latest("alpha")?.holding).toBe(false);
-    // The visit is now the thread's, so the sidebar and history agree.
-    expect(visit.resolve).toHaveBeenLastCalledWith(
-      h.target("alpha", {
-        messageId: fixture.root.id,
-        threadRootId: fixture.root.id,
-      }),
-    );
+    // The visit becomes the message's own, for the sidebar and history. It
+    // names no thread, which would open at the newest reply instead.
+    const placed = h.target("alpha", { messageId: fixture.root.id });
+    expect(visit.resolve).toHaveBeenLastCalledWith(placed);
+    // Presenting that visit keeps the thread open without seeking again.
+    h.go(h.visit(placed, "root"));
+    expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
+    expect(latest("alpha")?.navigation).toBeUndefined();
+    expect(h.held).toHaveLength(1);
   } finally {
     await h.release();
   }

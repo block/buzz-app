@@ -1725,8 +1725,9 @@ function ChannelWorkspace({
     topLevelSeek,
   );
   // Found or not, the message is placed once per visit, as any exact opening.
-  // One that opens its thread becomes that thread's visit, so the sidebar and
-  // Back and Forward follow this placement rather than work it out again.
+  // One that opens its thread becomes a plain visit to the message, which the
+  // sidebar and Back and Forward place the same way without seeking again. It
+  // names no thread, so the reader still reveals the message that was chosen.
   useLayoutEffect(() => {
     if (
       !navigation ||
@@ -1746,7 +1747,7 @@ function ChannelWorkspace({
     );
     if (!placed.inTimeline && navigation.target.kind === "conversation") {
       const { context: _context, ...target } = navigation.target;
-      navigation.resolve({ ...target, threadRootId: requestedTopLevel });
+      navigation.resolve(target);
     }
   }, [
     navigation,

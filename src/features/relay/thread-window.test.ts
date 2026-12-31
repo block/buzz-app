@@ -277,6 +277,55 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
 });
+it("does not republish intermediate reply lists during a multi-page frontier load, while keeping partial results on failure and live updates", async () => {
+  const rows = Array.from({ length: 303 }, (_, n) => reply(n));
+  const h = await setup(serving(rows));
+  const other = h.session.thread(channel, root.id);
+  await h.view.refresh();
+  const seen: Array<{ status: string; count: number }> = [];
+  const unsub = h.view.subscribe(() => {
+    const { status, replies } = h.view.snapshot();
+    seen.push({ status, count: replies.length });
+  });
+  await h.view.loadMore(() => 50);
+  unsub();
+  expect(seen).toEqual([
+    { status: "loading", count: 10 },
+    { status: "ready", count: 210 },
+  ]);
+  // Other readers in the same session still receive each admitted page.
+  expect(other.snapshot().replies).toHaveLength(210);
+  other.dispose();
+
+  // Partial results from already-loaded pages are published if a later page fails.
+  let pagesServed = 0;
+  const hFail = await setup((f) => {
+    if (f.ids) return [root];
+    if (f.until !== undefined && ++pagesServed === 2)
+      throw new Error("relay failure");
+    return serving(rows)(f);
+  });
+  await hFail.view.refresh();
+  await hFail.view.loadMore(() => 50);
+  expect(hFail.view.snapshot().status).toBe("error");
+  expect(hFail.view.snapshot().replies).toHaveLength(60);
+
+  // Live updates arriving between pages are still delivered and published.
+  const liveReply = reply(400);
+  let deliveredLive = false;
+  const hLive = await setup((f) => {
+    if (f.until !== undefined && !deliveredLive) {
+      deliveredLive = true;
+      hLive.traffic.receive([liveReply]);
+    }
+    return serving(rows)(f);
+  });
+  await hLive.view.refresh();
+  await hLive.view.loadMore(() => 50);
+  expect(hLive.view.snapshot().replies.some((r) => r.id === liveReply.id)).toBe(
+    true,
+  );
+});
 it("reads larger pages only while the frontier is before the root, and refreshes the same range", async () => {
   const relay = serving(Array.from({ length: 303 }, (_, n) => reply(n)));
   let frontier = 0;

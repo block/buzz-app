@@ -840,8 +840,9 @@ export function createThreadView({
     }
     return true;
   }
+  let admitting = false;
   function receive(events: readonly RelayEvent[]) {
-    if (disposed || !canAccess() || (!rootId && !exact)) return;
+    if (disposed || admitting || !canAccess() || (!rootId && !exact)) return;
     const fresh = events.filter((event) => !remoteIds.has(event.id));
     if (!fresh.length) return;
     const incoming = related(fresh);
@@ -1318,9 +1319,14 @@ export function createThreadView({
     /** Admits a confirmed deleted root's page. Its replies must be held before
      * their root can be verified. */
     const admitDeleted = (id: string, page: readonly RelayEvent[]) => {
-      const accepted = acceptTarget(page);
-      deletedRoots?.confirmDeletedRoot(channelId, id);
-      return accepted;
+      admitting = true;
+      try {
+        const accepted = acceptTarget(page);
+        deletedRoots?.confirmDeletedRoot(channelId, id);
+        return accepted;
+      } finally {
+        admitting = false;
+      }
     };
     /** The window of a root the ID lookup lacked, if that root was deleted and
      * replies to it remain. The relay signs bounds only for a root this channel
@@ -1513,9 +1519,10 @@ export function createThreadView({
         }
         if (proofEpoch === rootProofEpoch) verifiedRootId = threadRoot;
       };
-      // A deleted root's pages stay unadmitted until joined to their deletions.
-      const windowRead = () =>
-        readWindow(threadRoot, false, rootDeleted ? targetReader : reader);
+      // Read windows through targetReader and admit each page explicitly below
+      // so deleted-root pages join their deletions first and this reader does
+      // not republish intermediate snapshots while paging.
+      const windowRead = () => readWindow(threadRoot, false, targetReader);
       // Window requests cannot batch an ID lookup with a window. Admit the
       // verified root first so channel-less root aux has visibility evidence:
       // the first window's rows are read only after it.
@@ -1595,12 +1602,18 @@ export function createThreadView({
         const next = threadBounds(bound);
         const rows = served.filter((event) => event.kind !== 39007);
         // `readDeleted` already admitted its window.
-        const events =
-          served === deletedWindow
-            ? rows
-            : rootDeleted
-              ? admitDeleted(threadRoot, withDeletions(rows))
-              : admit([...root, ...rows]);
+        let events: readonly RelayEvent[];
+        admitting = true;
+        try {
+          events =
+            served === deletedWindow
+              ? rows
+              : rootDeleted
+                ? admitDeleted(threadRoot, withDeletions(rows))
+                : (unadmitted ? admit : admitDiscovery)([...root, ...rows]);
+        } finally {
+          admitting = false;
+        }
         if (!active()) return;
         requireRoot(events);
         // Count traversal rows before presentation filtering.
@@ -1701,12 +1714,14 @@ export function createThreadView({
           // to the frontier asked for last.
           if (!replace && !sought && typeof older !== "function")
             older = through ?? true;
-          publishStatus({});
+          if (!replace && fetched.length) publish();
+          else publishStatus({});
         } else if (sought && !rootUnavailable) {
           // Nobody asked for this read: its failure shows only as the parent
           // not being found. A root it found gone is the thread's failure.
           seek = null;
-          publishStatus({});
+          if (!replace && fetched.length) publish();
+          else publishStatus({});
         } else {
           denied = readErrorKind(error) === "denied" || isSignInRefusal(error);
           // A failed repair stays visible with Retry; the page queued behind
@@ -1718,13 +1733,15 @@ export function createThreadView({
             shown = undefined;
             publish();
           }
-          publishStatus({
+          const errorPatch: Partial<ThreadSnapshot> = {
             status: "error",
             error: error instanceof Error ? error.message : String(error),
             // A background read published no kind when it began, and a
             // page asked for behind it published its own.
             readKind: replace ? "refresh" : "older",
-          });
+          };
+          if (!replace && fetched.length) publish(errorPatch);
+          else publishStatus(errorPatch);
         }
       }
     } finally {

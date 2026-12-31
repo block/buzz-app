@@ -869,8 +869,9 @@ if that desktop app is up and running.
   messages that came after. It starts a new session instead when its last
   request didn't finish cleanly (Stop, an error, a limit or a crash), after
   **New session**, when goose gave its saved session to another conversation,
-  or when its folder, goose's default provider or its MCP servers changed, or
-  its thinking level went back to the default. A new model applies to the
+  or when its folder, goose's default provider, its MCP servers or its
+  protection policy changed, or its thinking level went back to the default.
+  Opening voice on it also starts a new session. A new model applies to the
   reopened session.
 - When Buzz closes or reloads while agents are working, the next start asks
   whether to resume them. **Settings → Agent setup → Agent behavior → Resume

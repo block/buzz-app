@@ -2328,6 +2328,7 @@ export class GooseRuntime {
               strictMcp(entry),
               startList(entry.config).enabledInherited,
               this.subagents(entry),
+              entry.handle?.protection?.stateKey,
             ),
           ) &&
           // goose gives a deleted session's id to its next: only this
@@ -2357,6 +2358,7 @@ export class GooseRuntime {
             strictMcp(entry),
             startList(entry.config).enabledInherited,
             launched?.subagents ?? false,
+            entry.handle?.protection?.stateKey,
           ).then(
             (print) => savePrint(this.storage, session, print),
             () => undefined,

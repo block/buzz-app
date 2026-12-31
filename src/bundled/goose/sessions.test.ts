@@ -2395,6 +2395,67 @@ describe("AgentSessions reopening a clean session", () => {
     expect(store.get("a")?.clean).toBeUndefined();
   });
 
+  it.each([
+    ["marks a turn Buzz cancels after its final send", false, "session-1"],
+    [
+      "marks nothing when Stop ends a turn after its final send",
+      true,
+      undefined,
+    ],
+  ])("%s", async (_name, stop, clean) => {
+    const storage = storageOf();
+    const store = localSessions(storage as unknown as Storage, "agent");
+    const { fake, sessions } = setup({}, true, {
+      store,
+      reopens: { setup: () => "s", loads: async () => true },
+    });
+    const one = sessions.deliver("a", "one", 1);
+    await vi.waitFor(() => expect(fake.geese[0]?.turns).toHaveLength(1));
+    const [goose] = fake.geese;
+    await goose?.mcp("session-1", "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await expect(one).resolves.toEqual({ ok: true, answered: true });
+    if (stop) await sessions.interrupt("a");
+    goose?.update("session-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await vi.waitFor(() => expect(goose?.cancelled).toEqual(["session-1"]));
+    await flush();
+    expect(store.get("a")?.clean?.id).toBe(clean);
+  });
+
+  it("opens voice on a quiet conversation anew, so an unanswered check stops no other turn", async () => {
+    vi.useFakeTimers();
+    const { fake, sessions } = reopening(
+      storageOf(),
+      (_id, process) =>
+        process
+          .request("session/list", {}, REQUEST_TIMEOUT_MS)
+          .then(() => true),
+      ["session/list"],
+    );
+    await sessions.deliver("a", "one", 1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    const [goose] = fake.geese;
+    if (goose) goose.hold = true;
+    const working = sessions.deliver("b", "busy", 2);
+    await vi.waitFor(() => expect(goose?.turns).toHaveLength(2));
+    const seat = sessions.retain("a", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    goose?.turns[1]?.finish();
+    await expect(working).resolves.toEqual({ ok: true });
+    expect(goose?.killed).toBe(false);
+    const held = await seat;
+    expect(goose?.loaded).toEqual([]);
+    held.release();
+  });
+
   it("opens a new session on another setup, a request that was cut off, or New session", async () => {
     vi.useFakeTimers();
     const { fake, sessions, store, setSetup } = reopening();
@@ -2498,6 +2559,10 @@ describe("AgentSessions reopening a clean session", () => {
     storage.lagging = true;
     await expect(sessions.deliver("a", "two", 2)).resolves.toMatchObject({
       ok: false,
+      error: expect.stringContaining(
+        "could not save this conversation's session",
+      ),
+      undelivered: true,
     });
     const [goose] = fake.geese;
     expect(goose?.turns.map((turn) => turn.text)).toEqual(["one"]);

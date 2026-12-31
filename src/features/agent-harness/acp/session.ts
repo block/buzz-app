@@ -542,10 +542,10 @@ export class AcpSession {
   }
 
   /** Ends the session's work with `error`; nothing more is sent to it. */
-  fail(error: string) {
+  fail(error: string, undelivered = false) {
     this.closed = true;
     this.queue.length = 0;
-    this.settle({ ok: false, error });
+    this.settle({ ok: false, error, ...(undelivered && { undelivered }) });
   }
 
   private async steer(
@@ -1103,7 +1103,11 @@ export class AcpSession {
       resolve(
         resolve === owner
           ? settled
-          : { ok: settled.ok, ...(settled.stopped ? { stopped: true } : {}) },
+          : {
+              ok: settled.ok,
+              ...(settled.stopped ? { stopped: true } : {}),
+              ...(settled.undelivered ? { undelivered: true } : {}),
+            },
       );
     this.wake();
   }

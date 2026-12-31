@@ -1780,7 +1780,9 @@ export class AgentSessions<S = unknown> {
       await room;
       if (pinned)
         session = await this.resume(key, pinned, start, discard, process);
-      else if (setup !== undefined && wanted?.reopen !== false) {
+      // Voice opens untimed, so it never waits on the timed checks a reopen
+      // makes: one goose didn't answer would stop every turn running in it.
+      else if (setup !== undefined && !untimed && wanted?.reopen !== false) {
         reopened = await this.reopenable(key, setup, process, wanted?.effort);
         if (reopened)
           try {
@@ -1869,11 +1871,12 @@ export class AgentSessions<S = unknown> {
       const before = session.beforeTurn;
       session.beforeTurn = async (untimed) => {
         if (!this.unmark(key, session.id)) {
+          const error = `${this.options.label} could not save this conversation's session`;
+          // Failed first, so nothing queued runs in it before it closes.
+          session.fail(error, true);
           // Retired with what waits for it: the store may yet say clean.
           this.drop(key, live);
-          throw new Error(
-            `${this.options.label} could not save this conversation's session`,
-          );
+          throw new Error(error);
         }
         await before?.(untimed);
       };

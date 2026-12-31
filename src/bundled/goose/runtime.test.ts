@@ -197,6 +197,7 @@ function setup(
           updatedAt: "2026-10-29T00:00:00Z",
           conversation: [],
         },
+        ...(options.history ?? []),
       ],
     }),
     ...(options.thinking ? { thinking: options.thinking } : {}),
@@ -2897,6 +2898,58 @@ describe("GooseRuntime", () => {
       );
       expect(after.fake.geese[0]?.loaded).toEqual(
         change === "model" ? ["session-1"] : [],
+      );
+    } finally {
+      after.runtime.dispose();
+    }
+  });
+
+  it.each([
+    ["reopens a protected agent's session on the same policy", "same"],
+    ["opens a new session once the protection policy changed", "revised"],
+    ["opens a new session once a paused agent became protected", "protected"],
+  ])("after a restart, %s", async (_name, change) => {
+    const policy = (
+      stateKey: string,
+      f: () => ReturnType<typeof setup>,
+    ): AgentProtection => ({ ...protection("policy-1", f), stateKey });
+    const before: ReturnType<typeof setup> = setup(
+      change === "protected"
+        ? { mcpPaused: "paused" }
+        : { protection: policy("revision-1", () => before) },
+    );
+    const first = message("1", "@Gander first");
+    await before.deliver(first);
+    await vi.waitFor(() =>
+      expect(
+        localSessions(before.storage, self).list()[0]?.[1].clean,
+      ).toBeDefined(),
+    );
+    before.runtime.dispose();
+    const after: ReturnType<typeof setup> = setup({
+      storage: before.storage,
+      history: before.fake.created,
+      ...(change === "protected" && { mcpPaused: "paused" }),
+      protection: policy(
+        change === "same" ? "revision-1" : "revision-2",
+        () => after,
+      ),
+    });
+    try {
+      await after.deliver(
+        message("2", "@Gander next", {
+          tags: [
+            ["h", channel],
+            ["e", first.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(after.fake.geese[0]?.turns).toHaveLength(1),
+      );
+      expect(after.fake.geese[0]?.loaded).toEqual(
+        change === "same" ? ["session-1"] : [],
       );
     } finally {
       after.runtime.dispose();
@@ -6828,6 +6881,42 @@ describe("goose turns through the agent gateway", () => {
       );
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
       const forwarded = f.fake.geese[1];
+      expect(forwarded?.loaded).toEqual([]);
+      expect(forwarded?.opened).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("forwards a conversation in a new session once the protection its direct session ran under is removed", async () => {
+    const g = gateway();
+    const f: ReturnType<typeof setup> = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      mcpPaused: "paused",
+      protection: protection("policy-1", () => f),
+    });
+    try {
+      const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+      const place = { channelId: channel, root: root.id };
+      await f.deliver(root);
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const store = localSessions(f.storage, self);
+      await vi.waitFor(() => expect(store.get(key)?.clean).toBeDefined());
+      delete (f.agent as { protection?: AgentProtection }).protection;
+      await f.deliver(
+        message("2", "Again", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+          ],
+        }),
+        dispatched(),
+      );
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      const forwarded = f.fake.geese.at(-1);
       expect(forwarded?.loaded).toEqual([]);
       expect(forwarded?.opened).toHaveLength(1);
     } finally {

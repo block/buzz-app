@@ -13,8 +13,9 @@ use std::{
 };
 use webkit2gtk::{WebView, WebViewExt};
 
-/// How long the page gets to fill the window after a load or a resize. Until
-/// then GTK paints the background, which shows wherever the page doesn't.
+/// How long the page gets to fill the window after it loads, is shown or is
+/// resized. Until then GTK paints the background, which shows wherever the
+/// page doesn't.
 const SETTLE: Duration = Duration::from_secs(1);
 
 pub(crate) fn skip(page: &WebView) {
@@ -24,16 +25,20 @@ pub(crate) fn skip(page: &WebView) {
     else {
         return;
     };
-    let page = page.clone();
-    let size = Rc::new(Cell::new((0, 0, 0)));
     let changed = Rc::new(Cell::new(Instant::now()));
+    page.connect_map({
+        let changed = changed.clone();
+        move |_| changed.set(Instant::now())
+    });
+    let page = page.clone();
+    let size = Cell::new((0, 0, 0));
     window.connect_draw(move |window, context| {
         let now = (
             page.allocated_width(),
             page.allocated_height(),
             page.scale_factor(),
         );
-        if size.replace(now) != now || page.is_loading() || !page.is_mapped() {
+        if size.replace(now) != now || page.is_loading() {
             changed.set(Instant::now());
         }
         if changed.get().elapsed() < SETTLE {

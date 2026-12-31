@@ -798,6 +798,15 @@ test.describe("touch sidebar activity", () => {
     );
     await expect(menu).toHaveCSS("opacity", "1");
     await expectStatusClear(badge);
+    // The menu stays inside the selected row's highlight.
+    const overhang = await menu.evaluate((element) => {
+      const outer = element.closest("[data-solo-menu-id]");
+      const highlight =
+        outer.getBoundingClientRect().right -
+        parseFloat(getComputedStyle(outer, "::before").right);
+      return element.getBoundingClientRect().right - highlight;
+    });
+    expect(overhang).toBeLessThan(0);
     const shared = await showSharedMark(page, app, row);
     await expectStatusClear(badge);
     await expect(shared).toBeVisible();

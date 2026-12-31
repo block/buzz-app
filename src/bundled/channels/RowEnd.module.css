@@ -212,6 +212,8 @@
       var(--sidebar-row-action-end) +
       var(--row-end-mark-room)
     );
+    /* The inset already holds the row's own spacing. */
+    margin-inline-end: 0;
   }
   .end:has(> .mark) > .live {
     margin-inline-end: calc(

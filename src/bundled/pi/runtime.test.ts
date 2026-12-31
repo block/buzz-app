@@ -1230,9 +1230,9 @@ it("ignores a mention from someone who is not the owner", async () => {
   expect(host.processes).toEqual([]);
 });
 
-it("shows a conversation's activity on the request Pi took last", async () => {
+it("shows a resumed Pi request as working until a newer request takes the activity", async () => {
   let entries = 0;
-  const { host, deliver } = setup({
+  const { runtime, host, deliver } = setup({
     // Pi says it took each request before it answers.
     deliver: (params, process) => {
       process.send({
@@ -1248,12 +1248,37 @@ it("shows a conversation's activity on the request Pi took last", async () => {
       return { submission: 1, conversation: CONVERSATION };
     },
   });
-  const first = deliver({ type: "mention", event: reply("2", "@Pi look") });
+  const resumed = reply("2", "@Pi look");
+  const first = deliver({ type: "mention", event: resumed, resumed: true });
   await first.run;
   await vi.waitFor(() => expect(first.acknowledged).toHaveBeenCalled());
+  expect(runtime.working(self)).toEqual([CONVERSATION]);
+  host.processes[0]?.send({
+    method: "event",
+    params: {
+      agent: self,
+      conversation: CONVERSATION,
+      type: "step",
+      tool: "Reading",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(first.step).toHaveBeenCalledWith("Reading", undefined, undefined),
+  );
   const second = deliver({ type: "mention", event: reply("3", "@Pi also") });
   await vi.waitFor(() => expect(second.acknowledged).toHaveBeenCalled());
   expect(first.superseded).toHaveBeenCalled();
+  // A host can replay the placement when a resume delivery is retried.
+  host.processes[0]?.send({
+    method: "event",
+    params: {
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request: resumed.id,
+      entry: 1,
+    },
+  });
   host.processes[0]?.send({
     method: "event",
     params: {
@@ -1267,7 +1292,8 @@ it("shows a conversation's activity on the request Pi took last", async () => {
   await vi.waitFor(() =>
     expect(second.step).toHaveBeenCalledWith("bash", "npm test", undefined),
   );
-  expect(first.step).not.toHaveBeenCalled();
+  expect(first.acknowledged).toHaveBeenCalledOnce();
+  expect(first.step).toHaveBeenCalledOnce();
 });
 
 it("says which conversations a request works in, and lists the agent's places", async () => {

@@ -2137,6 +2137,8 @@ export function serve({
         queues: new Map(),
         /** Why each request withdrawn with a failed run is unanswered. */
         failed: new Map(),
+        /** Aborted tasks that may still block new input in their conversation. */
+        aborting: new Map(),
         recorded,
         closing: false,
       };
@@ -2152,6 +2154,8 @@ export function serve({
       opened.recovery = (await harness.snapshot(Recovery, context)) ?? {};
       for (const submission of live.submissions)
         conversations.add(submission.conversationId);
+      for (const { record } of live.tasks)
+        if (record.abortRequested) trackAbort(opened, record);
       await prune(harness, live);
       const gateway = (await harness.snapshot(GatewayRuns, context)) ?? {};
       for (const [request, record] of Object.entries(gateway.requests ?? {})) {
@@ -2414,6 +2418,9 @@ export function serve({
       observation: undefined,
       sent: () => queue,
       events: 0,
+      attach(record) {
+        reportPlacement(record.id, placementOf(record));
+      },
     };
     // Events go out in order, each after the reads it needs. The observer
     // must not wait or call the Session, so a read is queued as a function
@@ -2428,7 +2435,12 @@ export function serve({
         .catch((error) => console.error("Pi could not send a step", error));
     };
     /** Sent already: the run's inputs and tool calls, and reply parts. */
-    const inputs = new Set();
+    const inputs = new Map();
+    const reportPlacement = (id, event) => {
+      if (inputs.get(id)) return;
+      inputs.set(id, true);
+      send(event);
+    };
     const calls = new Set();
     let attempt;
     let parts = 0;
@@ -2456,8 +2468,8 @@ export function serve({
       }
       for (const id of live.run?.inputs ?? []) {
         if (inputs.has(id)) continue;
-        inputs.add(id);
-        if (!initial) send(() => placed(opened, id));
+        if (initial) inputs.set(id, false);
+        else reportPlacement(id, () => placed(opened, id));
       }
       for (const slot of [...(live.tools ?? []), ...(live.nestedTools ?? [])]) {
         // A step is a start: Pi shows each run of a call running, in a commit
@@ -2522,7 +2534,10 @@ export function serve({
   /** A request that joined its run, as Buzz is told of it. */
   async function placed(opened, id) {
     const submission = await opened.harness.submission(id, context);
-    const record = await submission?.status(context);
+    return placementOf(await submission?.status(context));
+  }
+
+  function placementOf(record) {
     return record?.requestId && record.entry
       ? {
           type: "placed",
@@ -2980,15 +2995,14 @@ export function serve({
       return false;
     };
     const kept =
-      candidate &&
+      candidate?.status === "placed" &&
       !submissions.some(
         (input) =>
           input !== candidate &&
           input.status === "placed" &&
           input.conversationId === conversation,
       ) &&
-      (candidate.status !== "placed" ||
-        tasks.some(({ record }) => belongs(record)))
+      tasks.some(({ record }) => belongs(record))
         ? candidate
         : undefined;
     const discarded = {};
@@ -3000,10 +3014,11 @@ export function serve({
         discarded[input.conversationId].push(input.id);
       }
     }
-    const keepsRun = kept?.status === "placed";
-    for (const { record } of tasks)
-      if (!keepsRun || !belongs(record))
-        await harness.abortTask(record.id, context);
+    for (const { record } of tasks) {
+      if (kept && belongs(record)) continue;
+      if ((await harness.abortTask(record.id, context)) === "marked")
+        trackAbort(opened, record);
+    }
     const recovery = { appRun, discarded };
     await harness.commit(async (tx) => {
       const doc = await tx.doc(Recovery);
@@ -3016,17 +3031,34 @@ export function serve({
         };
       }
     }, context);
+    if (kept) {
+      // Another conversation can start the scheduler as soon as this
+      // recovery completes. Restore the request before its first step.
+      const state = await watch(opened, conversation);
+      state.attach(kept);
+      await state.sent();
+    }
     opened.recovery = recovery;
   }
 
-  /** A placed input remains busy until its abort has finished. A new input
-   * must not steer that run or it can be left queued when the run ends. */
+  function trackAbort(opened, { id, conversationId }) {
+    const tasks = opened.aborting.get(conversationId) ?? new Set();
+    tasks.add(id);
+    opened.aborting.set(conversationId, tasks);
+  }
+
+  /** A run can hold its conversation until its abort finishes, even after
+   * its input has an answer and only an afterRun hook is left. */
   async function finishDiscarded(opened, conversation) {
     for (const id of discardedIn(opened, conversation)) {
       const submission = await opened.harness.submission(id, context);
       if ((await submission?.status(context))?.status === "placed")
         await submission.wait(context);
     }
+    const tasks = opened.aborting.get(conversation);
+    if (!tasks) return;
+    for (const id of tasks) await opened.harness.waitForTask(id, context);
+    opened.aborting.delete(conversation);
   }
 
   /** An unanswered input keeps its request ID. Each Buzz Resume can create
@@ -3515,6 +3547,10 @@ export function serve({
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
+            if (resume && held.status === "placed") {
+              state.attach(held);
+              await state.sent();
+            }
             return placed({
               submission: held.id,
               conversation: conversation.id,

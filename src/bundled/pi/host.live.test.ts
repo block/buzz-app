@@ -717,14 +717,20 @@ out.startup = await Promise.all([agent, second].map((agent) =>
   pi.rpc("open", { agent, tools, appRun: "after" }),
 ));
 const calls = faux.state.callCount;
-faux.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("Answered")));
+faux.setResponses([
+  fauxAssistantMessage(fauxToolCall("nest", {}), { stopReason: "toolUse" }),
+  fauxAssistantMessage("Answered"),
+]);
 const resumed = await pi.rpc("deliver", { ...delivery(first, "duplicate first prompt"), resume: "first resume" });
+const firstResult = await wait(pi, resumed);
+out.resumedEvents = pi.events.filter((event) => event.conversation === resumed.conversation);
+faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage("Answered")));
 const others = await Promise.all([
   pi.rpc("deliver", { ...delivery(later, "continue second"), resume: "second resume" }),
   pi.rpc("deliver", delivery(newRequest, "new message", ignored)),
   pi.rpc("deliver", { ...delivery(elsewhere, "duplicate other prompt", elsewhere, second), resume: "other resume" }),
 ]);
-out.settled = await Promise.all([wait(pi, resumed), wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
+out.settled = await Promise.all([firstResult, wait(pi, others[0]), wait(pi, others[1]), wait(pi, others[2], second)]);
 out.submissions = [resumed, ...others];
 out.original = before;
 out.discarded = await Promise.all(before.slice(1, 6).map((item) => wait(pi, item)));
@@ -772,6 +778,47 @@ faux.setResponses([fauxAssistantMessage("Recovered live turn")]);
 out.live = await wait(pi, unfinished);
 await pi.stop();
 console.log(JSON.stringify(out));
+`;
+
+const AFTER_RUN_DRIVER =
+  HOST_FIXTURE +
+  `
+const delivered = [];
+for (const queued of [false, true]) {
+  const entered = held(), blocked = held();
+  let pause = true;
+  const extension = defineExtension({
+    name: "after-run",
+    hooks: [hook(GenerationTask, {
+      async afterRun(_run, _api, context) {
+        if (!pause) return;
+        entered.release();
+        await abortable(blocked.gate, context.abortSignal);
+      },
+    })],
+  });
+  const key = queued ? "queued" : "new";
+  const next = { ...turn("2".repeat(64), "Second message"), key };
+  let pi = start(undefined, [extension]);
+  await pi.rpc("open", { agent, tools, appRun: "before-" + key });
+  faux.setResponses([fauxAssistantMessage("First answer")]);
+  const first = await pi.rpc("deliver", { ...turn("1".repeat(64), "First message"), key });
+  await entered.gate;
+  const answered = await pi.rpc("wait", { agent, submission: first.submission });
+  const pending = queued ? await pi.rpc("deliver", next) : undefined;
+  await pi.stop();
+  pause = false;
+
+  pi = start(undefined, [extension]);
+  await pi.rpc("open", { agent, tools, appRun: "after-" + key });
+  faux.setResponses([fauxAssistantMessage("Second answer")]);
+  const followUp = await pi.rpc("deliver", queued ? { ...next, resume: "resume" } : next);
+  const result = await pi.rpc("wait", { agent, submission: followUp.submission });
+  const discarded = pending && await pi.rpc("wait", { agent, submission: pending.submission });
+  delivered.push({ answered, discarded, result });
+  await pi.stop();
+}
+console.log(JSON.stringify(delivered));
 `;
 
 /** Loads the Pi packages in a Pi folder's settings, then runs a turn on the
@@ -986,6 +1033,16 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       { recoveryNeeded: true },
     ]);
     expect(out.original[0]).toMatchObject(out.submissions[0]);
+    expect(
+      out.resumedEvents.filter(
+        (event: { type: string }) =>
+          event.type === "placed" || event.type === "step",
+      ),
+    ).toMatchObject([
+      { type: "placed", request: "1".repeat(64) },
+      { type: "step", tool: "nest" },
+      { type: "step", tool: "bash" },
+    ]);
     expect(out.submissions[1]).toMatchObject({
       conversation: out.original[1].conversation,
     });
@@ -997,7 +1054,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.discarded).toEqual(
       Array(5).fill({ status: "unanswered", reason: "aborted" }),
     );
-    expect(out.calls).toBe(4);
+    expect(out.calls).toBe(5);
     expect(out.manual[0]).toEqual(out.manual[1]);
     expect(out.manual[0].conversation).toBe(out.original[2].conversation);
     expect(out.manual[2]).toMatchObject({
@@ -1027,6 +1084,32 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       text: "Recovered live turn",
     });
   }, 25_000);
+
+  it("takes both new and resumed input after an interrupted afterRun hook", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "buzz-pi-after-run-"));
+    folders.push(folder);
+    await symlink(
+      join(DEPS ?? "", "node_modules"),
+      join(folder, "node_modules"),
+    );
+    await writeFile(join(folder, "host.mjs"), host);
+    await writeFile(join(folder, "driver.mjs"), AFTER_RUN_DRIVER);
+    const { stdout } = await run(
+      process.execPath,
+      [join(folder, "driver.mjs"), folder],
+      { cwd: folder, timeout: 5_000 },
+    );
+    const answered = { status: "done", text: "First answer" };
+    const result = { status: "done", text: "Second answer" };
+    expect(JSON.parse(stdout.trim())).toMatchObject([
+      { answered, result },
+      {
+        answered,
+        result,
+        discarded: { status: "unanswered", reason: "aborted" },
+      },
+    ]);
+  });
 
   it("runs, steers, ends and resumes turns", async () => {
     const folder = await mkdtemp(join(tmpdir(), "buzz-pi-live-"));

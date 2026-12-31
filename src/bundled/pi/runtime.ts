@@ -241,6 +241,8 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   solo?: boolean;
   /** A recovered turn holds its posting policy until its run settles. */
   settled?: Promise<void>;
+  /** A replayed placement must not acknowledge or take Activity again. */
+  placed?: true;
   /** Records a successful final post before the native tail drains. */
   published?: () => void;
   /** Its destination got a final reply in a run spanning destinations. */
@@ -1546,7 +1548,8 @@ export class PiRuntime {
     let active = entry.active.get(event.conversation);
     if (event.type === "placed") {
       const receipt = entry.receipts.get(event.request);
-      if (!receipt) return;
+      if (!receipt || receipt.placed) return;
+      receipt.placed = true;
       active ??= new Map();
       entry.active.set(event.conversation, active);
       const before = active.get(receipt.scope);

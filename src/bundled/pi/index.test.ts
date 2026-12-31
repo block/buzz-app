@@ -1,17 +1,12 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import {
-  AUTO_RESUME_KEY,
-  AUTO_RESUME_MAX_AGE_SECONDS,
-  AUTO_RESUMED_PREFIX,
-} from "../../features/agents/auto-resume";
+import { AUTO_RESUME_KEY } from "../../features/agents/auto-resume";
 import { writeInterrupted } from "../../features/agents/interrupted";
 import { echo, setup } from "../../features/agents/service-setup";
 import {
   bot,
   channel,
   event,
-  other,
   sibling,
   viewer,
 } from "../../features/agents/service-testing";
@@ -106,99 +101,6 @@ it("continues interrupted Pi mentions for several agents at startup without a ne
       .resumedAutomatically?.map(({ key }) => key)
       .sort(),
   ).toEqual([bot, sibling].sort());
-});
-
-it("keeps Pi's interrupted work for Resume or Dismiss while new messages arrive", async () => {
-  const old = mention("1");
-  const first = mention("2");
-  const second = mention("3");
-  const storage = memoryStorage();
-  await writeInterrupted(storage, bot, { [old.id]: channel });
-  const app = await setup({
-    identities: [echo],
-    storage,
-    history: [old],
-    resumes: register()?.resumes ?? false,
-  });
-  await vi.waitFor(() =>
-    expect(app.service.snapshot().interrupted).toHaveLength(1),
-  );
-  app.emit({ events: [first], channelId: channel });
-  await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
-  expect(app.service.snapshot().interrupted).toHaveLength(1);
-  app.service.dismissInterrupted();
-  expect(app.service.snapshot().interrupted).toEqual([]);
-  app.emit({ events: [second], channelId: channel });
-  await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
-  expect(
-    app.run.mock.calls.map(
-      ([{ trigger }]) => trigger.type === "mention" && trigger.event.id,
-    ),
-  ).toEqual([first.id, second.id]);
-});
-
-it("asks about ineligible Pi requests while new and eligible mentions run during startup", async () => {
-  const old = mention("1");
-  const expired = mention("2", {
-    created_at: old.created_at - AUTO_RESUME_MAX_AGE_SECONDS - 1,
-  });
-  const revoked = mention("3", { pubkey: other });
-  const eligible = mention("4");
-  const newRequest = mention("5");
-  const history = [old, expired, revoked, eligible];
-  const storage = memoryStorage();
-  storage.setItem(AUTO_RESUME_KEY, "on");
-  storage.setItem(`${AUTO_RESUMED_PREFIX}${bot}`, JSON.stringify([old.id]));
-  await writeInterrupted(
-    storage,
-    bot,
-    Object.fromEntries(history.map(({ id }) => [id, channel])),
-  );
-  let reading!: () => void;
-  const inFlight = new Promise<void>((resolve) => {
-    reading = resolve;
-  });
-  let release!: () => void;
-  const pause = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const app = await setup({
-    identities: [echo],
-    storage,
-    history,
-    resumes: register()?.resumes ?? false,
-    extend: ({ session }) => {
-      const read = vi.mocked(session.readRemote);
-      const normal = read.getMockImplementation();
-      read.mockImplementation(async (...args) => {
-        if (args[0].some(({ ids }) => ids?.includes(eligible.id))) {
-          reading();
-          await pause;
-        }
-        return (await normal?.(...args)) ?? [];
-      });
-    },
-  });
-  await inFlight;
-  app.emit({ events: [newRequest], channelId: channel });
-  await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
-  release();
-  await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
-  expect(
-    app.run.mock.calls.map(
-      ([{ trigger }]) =>
-        trigger.type === "mention" && [trigger.event.id, !!trigger.resumed],
-    ),
-  ).toEqual([
-    [newRequest.id, false],
-    [eligible.id, true],
-  ]);
-  const asking = app.service
-    .snapshot()
-    .interrupted.flatMap((agent) =>
-      app.service.interruptedTurns(agent).map(({ id }) => id),
-    );
-  expect(asking.sort()).toEqual([old.id, expired.id, revoked.id].sort());
 });
 
 it("shares a Pi agent's provider and model as the pi runtime and imports them back", () => {

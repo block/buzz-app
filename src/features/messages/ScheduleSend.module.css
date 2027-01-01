@@ -129,3 +129,7 @@
   border-block-start: 1px solid var(--border-standard);
   padding-block-start: var(--space-2);
 }
+
+.zoneList strong {
+  font-weight: var(--type-weight-medium);
+}

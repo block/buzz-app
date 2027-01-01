@@ -1016,7 +1016,9 @@ it.each([false, true])(
       await screen.findByRole("menuitem", { name: /Pick date/ }),
     );
     const picker = await screen.findByRole("dialog", { name: "Schedule send" });
-    expect(within(picker).queryByRole("combobox")).toBeNull();
+    expect(within(picker).getByRole("combobox")).toHaveTextContent(
+      "Asia/Tokyo",
+    );
     if (!agent) {
       within(picker)
         .getByRole("button", { name: /June 12/ })
@@ -1025,9 +1027,10 @@ it.each([false, true])(
     }
     const field = within(picker).getByRole("textbox", { name: /time/i });
     field.focus();
+    if (!agent) await user.keyboard("1620");
     act(() => publish("idle"));
     expect(field).toHaveFocus();
-    await user.keyboard("1620");
+    if (agent) await user.keyboard("1620");
     expect(field).toHaveValue("1620");
     if (agent) {
       expect(within(picker).queryByRole("combobox")).toBeNull();
@@ -1124,7 +1127,13 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
     "0220",
   ]) {
     fireEvent.change(input, { target: { value } });
+    expect(submit).toBeDisabled();
+    if (value !== "0220") {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("status", { name: "Send times" })).toBeVisible();
+    }
     fireEvent.blur(input);
+    expect(screen.getByRole("alert")).toBeVisible();
     expect(submit).toBeDisabled();
     const form = submit.closest("form");
     if (!form) throw new Error("Missing schedule form");
@@ -1241,9 +1250,9 @@ it.each([2, 18, 19, 20, 21, undefined])(
           name: id,
           tz:
             i === 0
-              ? "America/New_York"
+              ? "Europe/Kyiv"
               : i === 1
-                ? "US/Eastern"
+                ? "Europe/Kiev"
                 : i === 3
                   ? "Europe/Paris"
                   : "Asia/Tokyo",
@@ -1251,7 +1260,11 @@ it.each([2, 18, 19, 20, 21, undefined])(
       ]),
     );
     const reads: string[] = [];
-    let inventory = { identities: [{ pubkey: "member3" }], pending: true };
+    let inventory = {
+      status: count === 18 ? "idle" : "loading",
+      identities: [{ pubkey: "member3" }],
+      pending: true,
+    };
     let settled = true;
     const rosterChanges = new Set<() => void>();
     const changes = new Set<() => void>();
@@ -1290,7 +1303,9 @@ it.each([2, 18, 19, 20, 21, undefined])(
     );
     const picker = await screen.findByRole("dialog", { name: "Schedule send" });
     if (count === 18 || count === 19) {
-      expect(picker).toHaveTextContent(/may include agents/i);
+      if (count === 18)
+        expect(picker).not.toHaveTextContent(/may include agents/i);
+      else expect(picker).toHaveTextContent(/may include agents/i);
       const focused =
         count === 18
           ? within(picker).getByRole("combobox")
@@ -1324,14 +1339,14 @@ it.each([2, 18, 19, 20, 21, undefined])(
       expect(within(picker).getByRole("combobox")).toHaveTextContent(
         Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " "),
       );
-      expect(picker).toHaveTextContent("America/New York");
+      expect(picker).toHaveTextContent("Europe/Kyiv");
       expect(
         within(picker).queryByRole("region", { name: "Local times" }),
       ).toBeNull();
       return;
     }
     const panel = within(picker).getByRole("region", { name: "Local times" });
-    for (const zone of ["America/New_York", "Asia/Tokyo"]) {
+    for (const zone of ["Europe/Kyiv", "Asia/Tokyo"]) {
       const stamp = new Date(2026, 5, 12, 16, 20);
       expect(
         within(panel).getByText(zone.replaceAll("_", " ")).nextElementSibling,
@@ -1350,6 +1365,7 @@ it.each([2, 18, 19, 20, 21, undefined])(
     panel.focus();
     act(() => {
       inventory = {
+        status: "ready",
         identities: peers.slice(2).map((pubkey) => ({ pubkey })),
         pending: false,
       };
@@ -1363,7 +1379,7 @@ it.each([2, 18, 19, 20, 21, undefined])(
     expect(
       within(picker).queryByRole("region", { name: "Local times" }),
     ).toBeNull();
-    expect(picker).toHaveTextContent("America/New York");
+    expect(picker).toHaveTextContent("Europe/Kyiv");
     expect(reads).toHaveLength(count);
   },
 );

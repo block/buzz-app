@@ -73,6 +73,8 @@ const repeatedTime =
 export type TimeDraft = {
   text: string;
   error?: string;
+  /** Block submission immediately, but announce unfinished input on blur. */
+  deferError?: boolean;
   day: number;
   zone: string | undefined;
 };
@@ -521,6 +523,7 @@ function TimeButton({
     if (minute === undefined)
       return entry?.edit({
         ...next,
+        deferError: !normalize,
         error: "Enter a time like 1620, 16:20 or 4:20 PM.",
       });
     const matches = slotsOf(value, step, timeZone, minute).filter(
@@ -546,6 +549,7 @@ function TimeButton({
       });
     entry?.edit(normalize ? undefined : next);
   }
+  const showError = !!draft?.error && !draft.deferError;
   return (
     <InputGroup trailing={menu}>
       <Input
@@ -555,13 +559,14 @@ function TimeButton({
         autoComplete="off"
         spellCheck={false}
         disabled={disabled}
-        aria-invalid={!!entry.draft?.error}
+        aria-invalid={showError}
         value={displayedTime}
         onFocus={(event) => event.currentTarget.select()}
-        aria-describedby={entry.draft?.error ? entry.errorId : undefined}
+        aria-describedby={showError ? entry.errorId : undefined}
         onValueChange={(text) => typeTime(text)}
         onBlur={() => {
-          if (!entry.draft?.error) entry.edit(undefined);
+          if (draft?.deferError) entry.edit({ ...draft, deferError: false });
+          else if (!draft?.error) entry.edit(undefined);
         }}
       />
     </InputGroup>

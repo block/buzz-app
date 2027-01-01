@@ -374,7 +374,7 @@ function ScheduleTimeForm({
           }}
         />
       </div>
-      {draft?.error ? (
+      {draft?.error && !draft.deferError ? (
         <p id={errorId} role="alert" className="text-body-sm text-danger">
           {draft.error}
         </p>

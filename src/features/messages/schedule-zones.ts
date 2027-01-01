@@ -136,7 +136,7 @@ export function useScheduleZones(conversation?: Conversation) {
     return {
       note: "Time zone lookup limit reached. Reopen the picker to refresh.",
     };
-  const zones: string[] = [];
+  const names = new Map<string, string>();
   let missing = false;
   for (const id of roster.keys) {
     const profile = snapshot?.get(id);
@@ -149,14 +149,14 @@ export function useScheduleZones(conversation?: Conversation) {
     const zone = profileTimeZone(profile?.tz);
     if (!zone) missing = true;
     else {
-      const name = roster.direct ? zone : canonicalTimeZone(zone);
-      if (!zones.includes(name)) zones.push(name);
+      const canonical = canonicalTimeZone(zone);
+      if (!names.has(canonical)) names.set(canonical, zone);
     }
   }
+  const zones = [...names.values()].sort();
   if (roster.direct && !missing && !zones.length) return {};
-  if (roster.direct && (inventory?.pending || (!done && !zones.length)))
+  if (roster.direct && !done && !zones.length)
     return { loading: true, note: "Checking the recipient’s time zone…" };
-  zones.sort();
   const notes: string[] = [];
   if (missing) {
     if (!done) notes.push("Checking shared time zones…");
@@ -167,6 +167,7 @@ export function useScheduleZones(conversation?: Conversation) {
           : "Some members’ time zones are unavailable.",
       );
   }
-  if (inventory?.pending) notes.push("Shared zones may include agents.");
+  if (inventory?.status === "loading")
+    notes.push("Shared zones may include agents.");
   return { zones, direct: roster.direct, note: notes.join(" ") || undefined };
 }

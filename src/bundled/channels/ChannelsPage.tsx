@@ -4180,6 +4180,7 @@ function ChannelWorkspace({
         <MessagesLeftTour
           // Each conversation has its own composer to open above.
           key={`messages-left:${current.id}`}
+          channelId={current.id}
           conversation={conversation}
           ready={
             composing &&

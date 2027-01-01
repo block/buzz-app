@@ -4,6 +4,14 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Context } from "@deepseek-ai/cordis";
+import {
+  ComposerScopeProvider,
+  useComposerDockRef,
+} from "../../features/messages/composer-overlay";
+import {
+  LayerAddressContext,
+  type OpenLayer,
+} from "../../features/messages/view-layer";
 import { ToursService } from "../../features/tours/service";
 import type { SeenStore } from "../../shared/design-system/ui/EducationHint";
 import { MessagesLeftTour } from "./MessagesLeftTour";
@@ -18,6 +26,10 @@ let tours: ToursService;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  // jsdom lays nothing out; a composer counts as on screen once it has a box.
+  vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([
+    new DOMRect(),
+  ] as unknown as DOMRectList);
   marks = new Set();
   listeners = new Set();
   seen = {
@@ -38,26 +50,48 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   delete document.documentElement.dataset.messageDensity;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
+function Composer() {
+  return (
+    <div ref={useComposerDockRef()}>
+      <form data-message-composer="" />
+    </div>
+  );
+}
 function view(ready = true) {
-  const pane = document.createElement("article");
-  const composer = document.createElement("form");
-  composer.dataset.messageComposer = "";
-  pane.append(composer);
-  document.body.append(pane);
-  const conversation = { current: pane };
-  const ui = (ready: boolean) => (
+  const conversation = { current: document.createElement("article") };
+  const ui = (ready: boolean, open?: OpenLayer) => (
     <SeenContext.Provider value={seen}>
       <ToursContext.Provider value={tours}>
-        <MessagesLeftTour conversation={conversation} ready={ready} />
+        <LayerAddressContext
+          value={{
+            open,
+            show() {},
+            dismiss() {},
+            renderPanel: () => undefined,
+          }}
+        >
+          <ComposerScopeProvider>
+            <Composer />
+            <MessagesLeftTour
+              channelId="alpha"
+              conversation={conversation}
+              ready={ready}
+            />
+          </ComposerScopeProvider>
+        </LayerAddressContext>
       </ToursContext.Provider>
     </SeenContext.Provider>
   );
   const mounted = render(ui(ready));
-  return { ready: (next: boolean) => mounted.rerender(ui(next)) };
+  return {
+    ready: (next: boolean) => mounted.rerender(ui(next)),
+    open: (layer?: OpenLayer) => mounted.rerender(ui(true, layer)),
+  };
 }
 /** Long enough for the tours service to choose. */
 const settle = () => act(() => vi.advanceTimersByTimeAsync(2000));
@@ -81,6 +115,21 @@ test("waits for the composer to be in view, then shows once", async () => {
   view();
   await settle();
   expect(screen.queryByText(title)).toBeNull();
+});
+
+test.each<[string, OpenLayer]>([
+  ["a details message", { channelId: "alpha", messageId: "brief" }],
+  ["a panel", { channelId: "alpha", target: "pins" }],
+])("steps aside while %s is open over the composer", async (_, layer) => {
+  const page = view();
+  await settle();
+  expect(screen.getByText(title)).toBeInTheDocument();
+  page.open(layer);
+  await settle();
+  expect(screen.queryByText(title)).toBeNull();
+  page.open();
+  await settle();
+  expect(screen.getByText(title)).toBeInTheDocument();
 });
 
 test("stays away in Compact, where messages never moved, without using the day's turn", async () => {

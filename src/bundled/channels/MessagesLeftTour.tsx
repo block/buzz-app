@@ -1,4 +1,12 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { type RefObject, useContext } from "react";
+import {
+  useComposerHost,
+  useComposerScope,
+} from "../../features/messages/composer-overlay";
+import {
+  LayerAddressContext,
+  layerInView,
+} from "../../features/messages/view-layer";
 import { useTourTurn } from "../../features/tours/react";
 import { useUnseen } from "../../shared/design-system/ui/EducationHint";
 import {
@@ -34,33 +42,33 @@ const pages: readonly TourPage[] = [
  * messages moved to the left. Compact never mirrored them, so it stays quiet
  * there. */
 export function MessagesLeftTour({
+  channelId,
   conversation,
   ready,
 }: {
+  channelId: string;
   conversation: RefObject<HTMLElement | null>;
-  /** The conversation's composer is in view, with nothing drawn over it. */
+  /** The conversation is in view, with no thread drawn over its composer. */
   ready: boolean;
 }) {
+  const view = useComposerScope();
+  const composer = useComposerHost(view?.handle)?.composer;
+  const layer = useContext(LayerAddressContext)?.open;
+  // A details or panel sheet is drawn over the composer.
+  const covered = !!view && layerInView(layer, channelId, view);
   const tours = useTours();
   const unseen = useUnseen(useSeen(), messagesLeftTourKey);
   const moved = useMessageDensity() !== "compact";
-  const due = ready && moved && unseen;
+  const due = ready && !!composer && !covered && moved && unseen;
   const shown = useOnScreen(conversation, due);
   const turn = useTourTurn(tours, messagesLeftTourKey, due && shown);
-  const [anchor, setAnchor] = useState<Element | null>(null);
-  useLayoutEffect(() => {
-    if (turn)
-      setAnchor(
-        conversation.current?.querySelector("[data-message-composer]") ?? null,
-      );
-  }, [conversation, turn]);
-  if (!turn || !anchor) return null;
+  if (!turn || !composer) return null;
   return (
     <Tour
       open
       label="What’s new in conversations"
       pages={pages}
-      anchor={anchor}
+      anchor={composer}
       backdrop={{
         src: "/tour-card-bg.mp4",
         poster: "/tour-card-bg-poster.jpg",

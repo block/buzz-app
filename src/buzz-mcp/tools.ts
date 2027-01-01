@@ -431,7 +431,6 @@ export const TOOLS: readonly Tool[] = [
         type: "array",
         items: { type: "string", enum: CHANNEL_TYPES },
         minItems: 1,
-        uniqueItems: true,
       },
     },
   ),

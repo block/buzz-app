@@ -1455,6 +1455,7 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
   markRect.mockRestore();
   fireEvent.scroll(scroller);
   item.focus();
+  expect(item).toHaveFocus();
 
   // Hiding the document unmounts the focused card directly. The mark must
   // receive focus before closing the native popover can reset it.

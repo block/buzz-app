@@ -1010,6 +1010,8 @@ publisherTest(
     );
     await expect(product).toBeVisible();
     await button(product, "Close").click();
+    // As below: let Close's step back through history land first.
+    await expect(page).not.toHaveURL(/slug/);
     await search.fill("Counter playground");
     await expect(publisherListing).toBeHidden();
     await expect(communityListing).toHaveCount(0);

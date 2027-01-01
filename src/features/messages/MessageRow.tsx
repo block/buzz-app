@@ -220,7 +220,7 @@ export type MessageRowProps = {
   actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   /** Read-only presentations can retain their own prose highlighting. */
   bodyContent?: ReactNode;
-  /** Narrow previews use the available width without opposite-avatar clearance. */
+  /** Narrow previews use the whole width, with no clearance at the end edge. */
   fullWidth?: boolean;
   recordedActivity?: ActivityRowPresentation | undefined;
   representedAgents?: readonly string[] | undefined;

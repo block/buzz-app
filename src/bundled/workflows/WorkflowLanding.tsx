@@ -562,7 +562,7 @@ function WorkflowDiscoveryIndicator({
 
 function WorkflowIcon({ kind }: { kind: WorkflowCardIcon }) {
   const Icon = ICONS[kind];
-  return <Icon size={20} aria-hidden="true" />;
+  return <Icon size={16} aria-hidden="true" />;
 }
 
 /** A custom reaction trigger draws the community emoji, else the reaction icon.

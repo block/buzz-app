@@ -114,7 +114,7 @@
 }
 
 .sidebarContents {
-  --project-icon-size: 0.9375rem;
+  --project-icon-size: var(--icon-size-16);
   /* Rows and project headers share one height and one trailing slot. */
   /* The compact sidebar row height (SidebarFrame’s .sidebar rows), as in Berd. */
   --session-action-size: calc(var(--space-6) + var(--space-1));

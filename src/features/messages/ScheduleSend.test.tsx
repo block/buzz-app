@@ -1166,6 +1166,9 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
   );
   fireEvent.change(input, { target: { value: "1620" } });
   expect(submit).toBeEnabled();
+  const previous = screen.getByRole("status", {
+    name: "Send times",
+  }).textContent;
   for (const value of [
     "",
     "162",
@@ -1181,8 +1184,10 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
     expect(submit).toBeDisabled();
     if (value !== "0220") {
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByRole("status", { name: "Send times" })).toBeVisible();
-    }
+      const summary = screen.getByRole("status", { name: "Send times" });
+      expect(summary).toBeVisible();
+      expect(summary.textContent).not.toEqual(previous);
+    } else expect(input).toHaveAccessibleDescription(/skipped/);
     if (value === "162") {
       expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(
         true,
@@ -1204,7 +1209,9 @@ it("requires an explicit offset for a repeated typed minute", async () => {
     "2027-11-03T12:00Z",
     /November 7/,
   );
+  input.focus();
   fireEvent.change(input, { target: { value: "0120" } });
+  expect(input).toHaveAccessibleDescription(/offset/);
   expect(submit).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Choose time" }));
   const options = await screen.findAllByRole("menuitemradio", { name: /1:20/ });

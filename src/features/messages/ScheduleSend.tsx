@@ -156,7 +156,7 @@ function SendTimes({
   direct,
 }: {
   hourCycle: HourCycle;
-  value: Date;
+  value: Date | undefined;
   zone: string;
   zones: string[];
   onInteract(): void;
@@ -172,7 +172,7 @@ function SendTimes({
   }, [zones.length]);
   const recipient = zones.length === 1 ? zones[0] : undefined;
   const display = (timeZone?: string) =>
-    value.toLocaleString([], {
+    value?.toLocaleString([], {
       ...(timeZone ? { timeZone } : {}),
       weekday: "short",
       month: "short",
@@ -181,7 +181,7 @@ function SendTimes({
       minute: "2-digit",
       timeZoneName: "shortOffset",
       hourCycle,
-    });
+    }) ?? "—";
   return (
     <>
       <div
@@ -381,13 +381,13 @@ function ScheduleTimeForm({
       ) : (showZone || loading) && time.valid ? (
         <SendTimes
           hourCycle={hourCycle}
-          value={time.value}
+          value={draft?.error ? undefined : time.value}
           zone={zone}
           zones={zones ?? []}
           onInteract={pinZone}
           direct={!!direct}
         />
-      ) : (
+      ) : draft?.error ? null : (
         <FutureTimeSummary
           time={time}
           verb="Sends"

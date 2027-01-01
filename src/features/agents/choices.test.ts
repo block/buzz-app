@@ -442,6 +442,7 @@ it("uses legacy roster choices only on hosts without local agents", async () => 
     });
     expect(templateAgentChoices(choices.snapshot(), channels)).toEqual([]);
     native.set({ status: "ready", agents: [agent] });
+    expect(choices.snapshot().reading).toBeFalsy();
     expect(
       templateAgentChoices(choices.snapshot(), channels).map((a) => a.pubkey),
     ).toEqual([agent.pubkey]);

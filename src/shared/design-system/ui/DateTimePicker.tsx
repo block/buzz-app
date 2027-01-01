@@ -537,21 +537,19 @@ function TimeButton({
     if (!first)
       return entry?.edit({
         ...next,
-        deferError,
         error: skippedTime,
       });
     const allowed = matches.filter((slot) => !outOfRange(slot));
     if (!allowed[0])
       return entry?.edit({
         ...next,
-        deferError,
+        deferError: deferError && parseMinute(text + " pm") !== undefined,
         error: outsideWindow,
       });
     onChange(allowed[0], true);
     if (allowed.length > 1)
       return entry?.edit({
         ...next,
-        deferError,
         error: repeatedTime,
       });
     entry?.edit(normalize ? undefined : next);

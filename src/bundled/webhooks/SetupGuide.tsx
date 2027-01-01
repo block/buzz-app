@@ -12,7 +12,7 @@ export function SetupProgress({ step }: { step: number }) {
           data-done={step > index || undefined}
         >
           <span aria-hidden="true">
-            {step > index ? <CheckIcon size={14} /> : index + 1}
+            {step > index ? <CheckIcon size={16} /> : index + 1}
           </span>
           {title}
           {step > index && <span className="sr-only"> complete</span>}
@@ -77,7 +77,7 @@ export function ChannelGuide({ name }: { name: string }) {
   return (
     <section className={styles.callout} aria-label="Channel Setup">
       <h4 className={styles.deliveryTitle}>
-        <HashIcon size={17} aria-hidden="true" />
+        <HashIcon size={16} aria-hidden="true" />
         Channel Setup
       </h4>
       <p className={styles.help}>

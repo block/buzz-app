@@ -309,7 +309,7 @@ function ToastCard({
               shape="round"
               variant="outline-subtle"
               aria-label={closeLabel}
-              icon={<XIcon size={12} strokeWidth={1.5} aria-hidden="true" />}
+              icon={<XIcon size={12} aria-hidden="true" />}
               onClick={onClose}
             />
           </div>

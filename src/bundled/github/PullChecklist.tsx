@@ -163,9 +163,9 @@ function ChecksRow({
         >
           {[`${failing.length} failed`, ...parts].join(" · ")}
           {expanded ? (
-            <CaretDownIcon size={14} />
+            <CaretDownIcon size={12} />
           ) : (
-            <CaretRightIcon size={14} />
+            <CaretRightIcon size={12} />
           )}
         </Button>
       ) : !running && passed ? (

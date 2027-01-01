@@ -35,7 +35,7 @@ export function ChannelSidebarMenuItem({
   return (
     <MenuItem aria-current={selected ? "page" : undefined} onClick={onSelect}>
       <MenuIcon>
-        <Icon size={14} />
+        <Icon size={16} />
       </MenuIcon>
       <span
         className={styles.channelMenuLabel}
@@ -56,7 +56,7 @@ export function ChannelSidebarMenuItem({
               <UnreadBadge session={session} channelId={channel.id} dm={dm} />
             </span>
           </span>
-          {selected && <CheckIcon size={14} />}
+          {selected && <CheckIcon size={16} />}
         </span>
       </MenuTrailing>
     </MenuItem>

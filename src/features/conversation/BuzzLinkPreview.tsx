@@ -257,7 +257,7 @@ function PreviewContent({
             </time>
           </span>
           <span className={styles.channel}>
-            {channel && <ChannelIcon aria-hidden="true" size={13} />}
+            {channel && <ChannelIcon aria-hidden="true" size={12} />}
             <span>{channelName}</span>
           </span>
         </span>

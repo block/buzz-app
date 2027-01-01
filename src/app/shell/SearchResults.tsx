@@ -2840,7 +2840,7 @@ export function SearchResults({
         }}
       >
         <SparklesIcon
-          size={14}
+          size={16}
           aria-hidden="true"
           className="search-peek-filter-icon"
           data-operator="ask"
@@ -2888,7 +2888,7 @@ export function SearchResults({
   const asText = (operands: readonly string[], what: string, use: ReactNode) =>
     operands.length > 0 && (
       <p className="search-peek-note text-body-sm text-subtle">
-        <InfoIcon size={14} aria-hidden="true" />
+        <InfoIcon size={16} aria-hidden="true" />
         <span>
           {operands.map((operand, index) => (
             <Fragment key={operand}>
@@ -2908,7 +2908,7 @@ export function SearchResults({
       <>
         {outOfScope.length > 0 && (
           <p className="search-peek-note text-body-sm text-subtle">
-            <InfoIcon size={14} aria-hidden="true" />
+            <InfoIcon size={16} aria-hidden="true" />
             <span>
               {outOfScope.map((operand, index) => (
                 <Fragment key={operand}>
@@ -3412,7 +3412,7 @@ export function SearchResults({
                   : `Type a question for ${askAgent?.name ?? "your agent"}.`,
                 notice: (
                   <p className="search-peek-note text-body-sm text-subtle">
-                    <InfoIcon size={14} aria-hidden="true" />
+                    <InfoIcon size={16} aria-hidden="true" />
                     <span>
                       Remove <code>ask:</code> to search messages yourself.
                     </span>

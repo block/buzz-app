@@ -143,7 +143,7 @@ export function WorkflowForm({
       data-terminal={after === state.steps.length - 1 || undefined}
     >
       {after < state.steps.length - 1 && (
-        <ArrowDownIcon size={18} aria-hidden="true" />
+        <ArrowDownIcon size={20} aria-hidden="true" />
       )}
       <MenuRoot>
         <MenuTrigger
@@ -162,19 +162,19 @@ export function WorkflowForm({
         <MenuPopup size="compact">
           <MenuItem onClick={() => addStep(after, "send_message")}>
             <MenuIcon>
-              <ChatCircleIcon size={14} />
+              <ChatCircleIcon size={16} />
             </MenuIcon>
             Add Send Message
           </MenuItem>
           <MenuItem onClick={() => addStep(after, "delay")}>
             <MenuIcon>
-              <TimerIcon size={14} />
+              <TimerIcon size={16} />
             </MenuIcon>
             Add Delay
           </MenuItem>
           <MenuItem onClick={() => addStep(after, "call_webhook")}>
             <MenuIcon>
-              <WebhooksLogoIcon size={14} />
+              <WebhooksLogoIcon size={16} />
             </MenuIcon>
             Add Call Webhook
           </MenuItem>

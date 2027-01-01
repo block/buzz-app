@@ -93,7 +93,7 @@ export function ReplySummary({
       {draft && (
         <span className={styles.threadDraft} data-thread-draft="">
           {replied && <span aria-hidden="true">·</span>}
-          <PencilSimpleIcon size={14} aria-hidden="true" />
+          <PencilSimpleIcon size={12} aria-hidden="true" />
           {replied ? "Draft" : "Draft reply"}
         </span>
       )}

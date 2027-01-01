@@ -54,7 +54,7 @@ export function NewAgentTile({
       <Button {...props} type="button" variant="prominent" size="sm">
         {label}
         <CaretDownIcon
-          size={14}
+          size={16}
           className="buzz-dropdown-chevron"
           aria-hidden="true"
         />

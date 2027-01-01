@@ -89,7 +89,7 @@ export function SessionPullLauncher({
       aria-label={label}
       title={label}
       disabled={inBuzz && !canOpen(pull.url)}
-      icon={<Icon size="1rem" aria-hidden="true" />}
+      icon={<Icon size={16} aria-hidden="true" />}
       {...(inBuzz
         ? { onClick: () => open(pull.url) }
         : {

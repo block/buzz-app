@@ -391,7 +391,7 @@ export function ImageReviewStage({
                 aria-label="Previous image"
                 disabled={selectedIndex === 0}
                 onClick={() => choose(selectedIndex - 1)}
-                icon={<CaretLeftIcon size={18} aria-hidden="true" />}
+                icon={<CaretLeftIcon size={16} aria-hidden="true" />}
               />
               <span aria-live="polite" aria-atomic="true">
                 {selectedIndex + 1} / {attachments.length}
@@ -403,7 +403,7 @@ export function ImageReviewStage({
                 aria-label="Next image"
                 disabled={selectedIndex === attachments.length - 1}
                 onClick={() => choose(selectedIndex + 1)}
-                icon={<CaretRightIcon size={18} aria-hidden="true" />}
+                icon={<CaretRightIcon size={16} aria-hidden="true" />}
               />
             </div>
           )}
@@ -444,7 +444,7 @@ export function ImageReviewStage({
               disabled={!canCopyImage}
               loading={copying}
               onClick={() => void copyImage()}
-              icon={<CopyIcon size={17} aria-hidden="true" />}
+              icon={<CopyIcon size={16} aria-hidden="true" />}
             />
           )}
           {copyNotice && (
@@ -471,7 +471,7 @@ export function ImageReviewStage({
               size="sm"
               aria-label="Download image"
               title="Download image"
-              icon={<DownloadIcon size={17} />}
+              icon={<DownloadIcon size={16} />}
             />
           )}
           {source && externalSource && (
@@ -493,7 +493,7 @@ export function ImageReviewStage({
               size="sm"
               aria-label="Open image in browser"
               title="Open image in browser"
-              icon={<ArrowSquareOutIcon size={17} />}
+              icon={<ArrowSquareOutIcon size={16} />}
             />
           )}
         </div>

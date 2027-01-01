@@ -562,7 +562,7 @@ function WorkflowDiscoveryIndicator({
 
 function WorkflowIcon({ kind }: { kind: WorkflowCardIcon }) {
   const Icon = ICONS[kind];
-  return <Icon size={20} strokeWidth={2.5} aria-hidden="true" />;
+  return <Icon size={16} aria-hidden="true" />;
 }
 
 /** A custom reaction trigger draws the community emoji, else the reaction icon.
@@ -816,7 +816,7 @@ function useWorkflowItem({
       disabled={runDisabled}
       // A natively disabled button gets no hover, so its reason would never show.
       focusableWhenDisabled={channel.archived}
-      icon={<PlayIcon size="1rem" aria-hidden="true" />}
+      icon={<PlayIcon size={16} aria-hidden="true" />}
       onClick={runNow}
     />
   );
@@ -860,7 +860,7 @@ function useWorkflowItem({
             aria-label={`Actions for ${name}`}
             size="sm"
             variant="ghost"
-            icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+            icon={<DotsThreeIcon size={16} aria-hidden="true" />}
           />
         }
       />
@@ -870,7 +870,7 @@ function useWorkflowItem({
           onClick={() => onOpen(definition, channel)}
         >
           <MenuIcon>
-            {readonly ? <EyeIcon size={14} /> : <PencilSimpleIcon size={14} />}
+            {readonly ? <EyeIcon size={16} /> : <PencilSimpleIcon size={16} />}
           </MenuIcon>
           {readonly ? "View workflow" : "Edit workflow"}
         </MenuItem>
@@ -886,7 +886,7 @@ function useWorkflowItem({
           onClick={() => setConfirmDelete(true)}
         >
           <MenuIcon>
-            <TrashIcon size={14} />
+            <TrashIcon size={16} />
           </MenuIcon>
           Delete workflow
         </MenuItem>
@@ -962,7 +962,7 @@ function useWorkflowItem({
           <span className="workflow-detail-icon">{triggerArt}</span>
           {presentation.actionIcons.map((action) => (
             <span className="workflow-detail-step" key={action.key}>
-              <ArrowRightIcon size="0.875rem" />
+              <ArrowRightIcon size={16} />
               <span className="workflow-detail-icon">
                 <WorkflowIcon kind={action.icon} />
               </span>
@@ -989,7 +989,7 @@ function useWorkflowItem({
             focusableWhenDisabled={channel.archived}
             onClick={runNow}
           >
-            <PlayIcon size="1rem" aria-hidden="true" />
+            <PlayIcon size={16} aria-hidden="true" />
             Run now
           </Button>
           <Button
@@ -998,9 +998,9 @@ function useWorkflowItem({
             onClick={() => onOpen(definition, channel)}
           >
             {readonly ? (
-              <EyeIcon size="1rem" aria-hidden="true" />
+              <EyeIcon size={16} aria-hidden="true" />
             ) : (
-              <PencilSimpleIcon size="1rem" aria-hidden="true" />
+              <PencilSimpleIcon size={16} aria-hidden="true" />
             )}
             {readonly ? "View workflow" : "Edit workflow"}
           </Button>
@@ -1011,7 +1011,7 @@ function useWorkflowItem({
                   aria-label={`Actions for ${name}`}
                   size="md"
                   variant="outline"
-                  icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+                  icon={<DotsThreeIcon size={16} aria-hidden="true" />}
                 />
               }
             />
@@ -1030,7 +1030,7 @@ function useWorkflowItem({
                 onClick={() => setConfirmDelete(true)}
               >
                 <MenuIcon>
-                  <TrashIcon size={14} />
+                  <TrashIcon size={16} />
                 </MenuIcon>
                 Delete workflow
               </MenuItem>
@@ -1184,10 +1184,7 @@ function WorkflowCard({
                 <span className="workflow-card-icon">{triggerArt}</span>
                 {presentation.actionIcons.length > 0 && (
                   <>
-                    <ArrowRightIcon
-                      className="workflow-card-arrow"
-                      size="0.875rem"
-                    />
+                    <ArrowRightIcon className="workflow-card-arrow" size={16} />
                     {presentation.actionIcons.slice(0, 1).map((action) => (
                       <span className="workflow-card-icon" key={action.key}>
                         <WorkflowIcon kind={action.icon} />
@@ -2097,7 +2094,7 @@ export function WorkflowLanding({
                 icon: (
                   <Icon
                     className="workflow-filter-channel-icon"
-                    size={14}
+                    size={16}
                     aria-hidden="true"
                   />
                 ),
@@ -2119,7 +2116,7 @@ export function WorkflowLanding({
               icon: (
                 <HashIcon
                   className="workflow-filter-channel-icon"
-                  size={14}
+                  size={16}
                   aria-hidden="true"
                 />
               ),
@@ -2198,7 +2195,7 @@ export function WorkflowLanding({
       />
       {settledEmpty ? (
         <EmptyState
-          icon={<LightningIcon size="1.5rem" aria-hidden="true" />}
+          icon={<LightningIcon size={24} aria-hidden="true" />}
           title={
             emptyFromOwnership
               ? "You don’t have any workflows yet"
@@ -2228,7 +2225,7 @@ export function WorkflowLanding({
             ) : (
               onCreate && (
                 <Button onClick={onCreate}>
-                  <PlusIcon size="1rem" aria-hidden="true" />
+                  <PlusIcon size={16} aria-hidden="true" />
                   New workflow
                 </Button>
               )

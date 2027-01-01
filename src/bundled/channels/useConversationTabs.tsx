@@ -1158,11 +1158,11 @@ export function useConversationTabs({
           : (target?.name ?? "Unavailable conversation"),
       icon:
         tab.kind === "thread" ? (
-          <ThreadIcon size="1rem" />
+          <ThreadIcon size={16} />
         ) : target ? (
           conversationIcon(target)
         ) : (
-          <BrowserIcon size="1rem" />
+          <BrowserIcon size={16} />
         ),
       close: () => closeConversationTab(tab.id),
       ...(tab.kind === "conversation" &&
@@ -1175,7 +1175,7 @@ export function useConversationTabs({
             size="toolbar"
             aria-label="Move inline"
             title="Move inline"
-            icon={<SidebarBottomIcon size="1rem" aria-hidden="true" />}
+            icon={<SidebarBottomIcon size={16} aria-hidden="true" />}
             onClick={moveInline}
           />
         ),
@@ -1249,7 +1249,7 @@ export function useConversationTabs({
         icon: entry.panel.tabIcon ? (
           <entry.panel.tabIcon />
         ) : (
-          <InfoIcon size="1rem" />
+          <InfoIcon size={16} />
         ),
       }),
       close: () => closeTab(entry),
@@ -1269,7 +1269,7 @@ export function useConversationTabs({
               size="toolbar"
               aria-label="Move to side panel"
               title="Move to side panel"
-              icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
+              icon={<SidebarRightIcon size={16} aria-hidden="true" />}
               onClick={() => {
                 if (currentVisit()) placeEntry(id, "side");
               }}

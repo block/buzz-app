@@ -8,7 +8,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.accountActions.register({
     id: "send",
     title: "Send feedback",
-    icon: <ChatCircleIcon size={17} />,
+    icon: <ChatCircleIcon size={16} />,
     component: (props) => <FeedbackDialog {...props} relay={relay} />,
   });
 };

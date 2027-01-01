@@ -121,7 +121,7 @@ function DocSizeNotice({
                     />
                   </span>
                 )}
-                <Icon size={14} aria-hidden="true" />
+                <Icon size={12} aria-hidden="true" />
                 {sizePaused && label}
               </span>
             </Badge>

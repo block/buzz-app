@@ -1279,7 +1279,6 @@ export function AgentAvatarPicker({
                       icon={
                         <CircleIcon
                           size={24}
-                          strokeWidth={3}
                           aria-hidden="true"
                           className={
                             color === swatch ? "opacity-100" : "opacity-0"

@@ -253,7 +253,7 @@ export function WorkflowCommunity({
                     title="New workflow"
                     aria-haspopup="dialog"
                     disabled={!beginCreate}
-                    icon={<PlusIcon size="1rem" aria-hidden="true" />}
+                    icon={<PlusIcon size={16} aria-hidden="true" />}
                     onClick={beginCreate}
                   />
                   <IconButton
@@ -262,9 +262,7 @@ export function WorkflowCommunity({
                     variant="ghost"
                     aria-label="Refresh workflows"
                     title="Refresh workflows"
-                    icon={
-                      <ArrowsClockwiseIcon size="1rem" aria-hidden="true" />
-                    }
+                    icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
                     onClick={() => setRefreshRequest((request) => request + 1)}
                   />
                 </>
@@ -336,7 +334,7 @@ export function WorkflowCommunity({
                   {
                     id: detail.key,
                     label: detail.name,
-                    icon: <LightningIcon size="1rem" />,
+                    icon: <LightningIcon size={16} />,
                     content: (
                       <section
                         className="workflow-detail-host"
@@ -415,7 +413,7 @@ function WorkflowPageHeader({ actions }: { actions?: ReactNode }) {
       title={
         <PanelHeaderLabel
           title="Workflows"
-          icon={<LightningIcon size="1rem" />}
+          icon={<LightningIcon size={16} />}
         />
       }
       actions={actions}

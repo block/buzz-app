@@ -15,7 +15,6 @@ export async function expectTabler(locator, name) {
   await expect(locator).toHaveAttribute("viewBox", "0 0 24 24");
   await expect(locator).toHaveAttribute("fill", "none");
   await expect(locator).toHaveAttribute("stroke", "currentColor");
-  await expect(locator).toHaveAttribute("stroke-width", "2");
   const { actual, expected } = await locator.evaluate((element, upstream) => {
     const artwork = (root) =>
       [

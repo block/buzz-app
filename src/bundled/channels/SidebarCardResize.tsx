@@ -501,7 +501,7 @@ export function SidebarCardResize({
                 key="see-all"
                 label="See all"
                 aria-label={`See all in ${label}, ${count} conversations`}
-                trailing={<CaretRightIcon size="1rem" aria-hidden="true" />}
+                trailing={<CaretRightIcon size={16} aria-hidden="true" />}
                 {...focusRow}
                 onClick={(event) => {
                   setHeldHeight(list.current?.offsetHeight ?? 0);

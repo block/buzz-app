@@ -181,7 +181,7 @@ function ProviderDefaults({
             >
               {checking && (
                 <CircleNotchIcon
-                  size={17}
+                  size={16}
                   aria-hidden="true"
                   className="motion-safe:animate-spin"
                 />

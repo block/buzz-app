@@ -414,7 +414,7 @@ export function SearchPreview({
               data-tone={message ? "channel" : tone}
               aria-hidden="true"
             >
-              {Icon && <Icon size={18} />}
+              {Icon && <Icon size={20} />}
             </span>
           )}
           <div className="min-w-0 flex-1">

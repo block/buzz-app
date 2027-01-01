@@ -25,6 +25,25 @@ type StackAvatar = {
   shape: "circle" | "squircle";
 };
 
+/** The smallest faces scale their initial or icon down to fit. */
+function faceFallback(
+  { fallbackContent, name }: StackAvatar,
+  size: ComponentProps<typeof AvatarStack>["size"],
+) {
+  if (fallbackContent !== undefined && fallbackContent !== null)
+    return size === "badge" ? (
+      <span className={styles.miniFallback}>{fallbackContent}</span>
+    ) : (
+      fallbackContent
+    );
+  if (size !== "mini" && size !== "badge") return undefined;
+  return (
+    <span className={`${styles.miniFallback} text-caption`}>
+      {Array.from(name.trim())[0]?.toUpperCase() || "?"}
+    </span>
+  );
+}
+
 /** Compact identity artwork. The enclosing control supplies its accessible name. */
 export function AvatarStack({
   items,
@@ -123,14 +142,7 @@ export function AvatarStack({
         src={item.src}
         alt=""
         fallback={item.name}
-        fallbackContent={
-          item.fallbackContent ??
-          (size === "mini" || size === "badge" ? (
-            <span className={`${styles.miniInitial} text-caption`}>
-              {Array.from(item.name.trim())[0]?.toUpperCase() || "?"}
-            </span>
-          ) : undefined)
-        }
+        fallbackContent={faceFallback(item, size)}
         shape={item.shape}
         size="fill"
       />

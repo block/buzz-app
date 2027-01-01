@@ -65,7 +65,7 @@ export function ChannelTemplateSettings({
           </SettingsGroup>
           <div className={styles.actions}>
             <Button onClick={newTemplate}>
-              <PlusIcon size={14} aria-hidden="true" /> New template
+              <PlusIcon size={16} aria-hidden="true" /> New template
             </Button>
           </div>
         </div>

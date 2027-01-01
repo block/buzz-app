@@ -196,10 +196,7 @@ function Header({ actions }: { actions?: React.ReactNode }) {
   return (
     <PanelHeader
       title={
-        <PanelHeaderLabel
-          title="Drafts & sent"
-          icon={<SendIcon size="1rem" />}
-        />
+        <PanelHeaderLabel title="Drafts & sent" icon={<SendIcon size={16} />} />
       }
       actions={actions}
     />

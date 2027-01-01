@@ -1022,7 +1022,7 @@ export function AgentsPage({
                       {
                         value: "agents",
                         label: "Agents",
-                        icon: <RobotIcon size="1rem" />,
+                        icon: <RobotIcon size={16} />,
                       },
                     ]}
                   />

@@ -6,7 +6,7 @@ export const GripHorizontalIcon = defineIcon(
   "tabler",
   TablerGripHorizontalIcon,
 );
-export type { DefinedIcon } from "./createDecorativeIcon";
+export type { DefinedIcon, IconSize } from "./createDecorativeIcon";
 import { BestieMarkArtwork } from "./BestieMark";
 import { CircleCheckBigArtwork } from "./CircleCheckBig";
 import { GitHubIssueArtwork } from "./GitHubIssue";
@@ -577,6 +577,13 @@ export const MicrophoneIcon = defineIcon("tabler", TablerMicrophoneIcon);
 
 import TablerCircleIcon from "@tabler/icons-react/dist/esm/icons/IconCircle.mjs";
 export const CircleIcon = defineIcon("tabler", TablerCircleIcon);
+import TablerCircleFilledIcon from "@tabler/icons-react/dist/esm/icons/IconCircleFilled.mjs";
+export const CircleFilledIcon = defineIcon("tabler", TablerCircleFilledIcon);
+import TablerVerifiedFilledIcon from "@tabler/icons-react/dist/esm/icons/IconRosetteDiscountCheckFilled.mjs";
+export const VerifiedFilledIcon = defineIcon(
+  "tabler",
+  TablerVerifiedFilledIcon,
+);
 
 import TablerGaugeIcon from "@tabler/icons-react/dist/esm/icons/IconGauge.mjs";
 export const GaugeIcon = defineIcon("tabler", TablerGaugeIcon);

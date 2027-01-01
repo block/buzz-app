@@ -10,7 +10,7 @@ export function ForwardDisclosure({
 }) {
   return (
     <p id={id} className={`text-body-sm ${styles.privacy}`}>
-      <LockIcon size={14} aria-hidden="true" />
+      <LockIcon size={16} aria-hidden="true" />
       <span>
         {audience} will be able to read this message, even if they can’t see
         where it came from.

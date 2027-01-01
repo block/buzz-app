@@ -105,7 +105,7 @@ export function WorkflowViewMenu({
             aria-label="Change view"
             aria-description={`Showing ${current}`}
             title={`Change view: ${current}`}
-            icon={<SquaresFourIcon size="1rem" aria-hidden="true" />}
+            icon={<SquaresFourIcon size={16} aria-hidden="true" />}
           />
         }
       />

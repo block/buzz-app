@@ -30,7 +30,7 @@ import {
 function FastMark() {
   return (
     <span className={styles.fast} title="Fast">
-      <LightningIcon size={14} aria-hidden="true" />
+      <LightningIcon size={12} aria-hidden="true" />
       <span className="sr-only">Fast</span>
     </span>
   );
@@ -275,7 +275,7 @@ export function ModelFamilyMenu({
             <MenuGroup>
               <MenuGroupLabel emphasis="quiet">
                 <span className={styles.name}>
-                  <LightningIcon size={14} aria-hidden="true" />
+                  <LightningIcon size={12} aria-hidden="true" />
                   Fast
                 </span>
               </MenuGroupLabel>

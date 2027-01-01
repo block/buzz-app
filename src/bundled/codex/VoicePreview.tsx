@@ -283,7 +283,7 @@ export function VoicePreview({
                 ? `${name(defaultVoice)} · Default`
                 : label(voice)}
             </span>
-            <CaretDownIcon size={14} aria-hidden="true" />
+            <CaretDownIcon size={16} aria-hidden="true" />
           </Button>
         )}
       />

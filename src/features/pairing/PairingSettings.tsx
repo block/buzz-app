@@ -327,7 +327,7 @@ export function PairingSettings({
                     >
                       <Check
                         aria-hidden="true"
-                        size={40}
+                        size={32}
                         className="text-success"
                       />
                       <h3 className="m-0 text-label">Phone paired</h3>

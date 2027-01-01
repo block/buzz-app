@@ -367,7 +367,7 @@ export function PageTabs({
     navigation: host.navigation,
     conversationIcon: (item) => {
       const Icon = channelIcon(item);
-      return <Icon size="1rem" />;
+      return <Icon size={16} />;
     },
   });
   const viewer = session.viewer;
@@ -1015,10 +1015,7 @@ export function PageTabs({
                             aria-expanded={false}
                             onClick={() => tabState.setPaneOpen(true)}
                             icon={
-                              <SidebarRightIcon
-                                size="1rem"
-                                aria-hidden="true"
-                              />
+                              <SidebarRightIcon size={16} aria-hidden="true" />
                             }
                           />
                         </span>
@@ -1047,7 +1044,7 @@ export function PageTabs({
                                       title="Conversation actions"
                                       icon={
                                         <DotsThreeIcon
-                                          size="1rem"
+                                          size={16}
                                           aria-hidden="true"
                                         />
                                       }
@@ -1239,7 +1236,7 @@ export function PageTabs({
                           aria-label="Close all tabs in side pane"
                           title="Close all tabs in side pane"
                           onClick={secondary.closeSidePane}
-                          icon={<XIcon size="1rem" aria-hidden="true" />}
+                          icon={<XIcon size={16} aria-hidden="true" />}
                         />
                       }
                       tabMenu={tabMenu}

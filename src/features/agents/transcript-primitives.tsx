@@ -36,7 +36,7 @@ export function duration(ms: number) {
 
 export function Caret() {
   return (
-    <CaretRightIcon size={14} className={styles.caret} aria-hidden="true" />
+    <CaretRightIcon size={16} className={styles.caret} aria-hidden="true" />
   );
 }
 

@@ -169,7 +169,7 @@ export function SoloToolbar({
                 size="toolbar"
                 aria-label="Chat actions"
                 title="Chat actions"
-                icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+                icon={<DotsThreeIcon size={16} aria-hidden="true" />}
               />
             }
           />
@@ -178,7 +178,7 @@ export function SoloToolbar({
               <>
                 <MenuItem onClick={onOpen}>
                   <MenuIcon>
-                    <ArrowSquareOutIcon size={14} />
+                    <ArrowSquareOutIcon size={16} />
                   </MenuIcon>
                   Open in main view
                 </MenuItem>

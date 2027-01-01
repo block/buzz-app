@@ -6,7 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   checkIconManifest,
+  checkIconSizes,
   checkIconSource,
+  checkIconStyles,
 } from "../../scripts/design-system/check-icons.mjs";
 test("icon dependency policy rejects retired families and aliases", () => {
   for (const name of [
@@ -202,4 +204,47 @@ test("gateway permits asset modules and type-only barrel imports, not runtime ca
     'import { HouseIcon } from "@phosphor-icons/react/dist/csr/House";',
   ])
     assert.ok(checkIconSource(path, source).length, source);
+});
+
+test("only the icon gateway sets line thickness", () => {
+  const probe = "const icon = <PlusIcon size={16} strokeWidth={2.5} />;";
+  assert.equal(checkIconSource("src/probe.tsx", probe).length, 1);
+  assert.deepEqual(
+    checkIconSource("src/shared/design-system/icons/Probe.tsx", probe),
+    [],
+  );
+  // A drawing that isn't an icon keeps its own line.
+  assert.deepEqual(
+    checkIconSource(
+      "src/probe.tsx",
+      'const ring = <circle stroke="currentColor" strokeWidth="3" />;',
+    ),
+    [],
+  );
+});
+
+test("the component and CSS agree on each size's line thickness", () => {
+  const component = "const ICON_STROKES = { 16: 2 } as const;";
+  const tokens = "--icon-size-16: 1rem; --icon-stroke-16: 2;";
+  assert.deepEqual(checkIconSizes(component, tokens), []);
+  assert.equal(
+    checkIconSizes(component, tokens.replace(": 2;", ": 1.5;")).length,
+    1,
+  );
+});
+
+test("CSS that sizes an icon pairs the size with its thickness", () => {
+  for (const source of [
+    ".a svg { width: var(--icon-size-16); stroke-width: var(--icon-stroke-16); }",
+    ".a svg { width: 100%; height: 1em; }",
+    ".svg-frame { width: 1rem; }",
+  ])
+    assert.deepEqual(checkIconStyles(source), [], source);
+  for (const source of [
+    ".a svg { width: var(--icon-size-16); }",
+    ".a svg { width: var(--icon-size-16); stroke-width: var(--icon-stroke-20); }",
+    ".a > svg, .b { height: var(--space-4); }",
+    ".a svg:first-child { inline-size: 1rem; }",
+  ])
+    assert.equal(checkIconStyles(source).length, 1, source);
 });

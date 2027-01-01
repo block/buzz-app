@@ -458,7 +458,7 @@ export function PullFiles({
               target="_blank"
               rel="noreferrer"
             >
-              Open on GitHub <ArrowSquareOutIcon size={14} />
+              Open on GitHub <ArrowSquareOutIcon size={16} />
             </a>
             {retry && retryable && (
               <Button
@@ -513,7 +513,7 @@ export function PullFiles({
                     target="_blank"
                     rel="noreferrer"
                   >
-                    Open on GitHub <ArrowSquareOutIcon size={14} />
+                    Open on GitHub <ArrowSquareOutIcon size={16} />
                   </a>
                 )}
               </div>

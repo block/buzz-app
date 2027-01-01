@@ -104,7 +104,7 @@ export function SidebarViewMenuItems({
         <MenuSubmenu>
           <MenuSubmenuTrigger>
             <MenuIcon>
-              <ArrowsDownUpIcon size={14} />
+              <ArrowsDownUpIcon size={16} />
             </MenuIcon>
             Sort
           </MenuSubmenuTrigger>
@@ -157,7 +157,7 @@ export function SidebarViewMenuItems({
         <MenuSubmenu>
           <MenuSubmenuTrigger>
             <MenuIcon>
-              <Filter2Icon size={14} />
+              <Filter2Icon size={16} />
             </MenuIcon>
             Filter
           </MenuSubmenuTrigger>
@@ -264,13 +264,13 @@ export function SidebarViewMenuItems({
             >
               <MenuRadioItem value="list" selection="highlight">
                 <MenuIcon>
-                  <ListBulletsIcon size={14} />
+                  <ListBulletsIcon size={16} />
                 </MenuIcon>
                 List
               </MenuRadioItem>
               <MenuRadioItem value="icons" selection="highlight">
                 <MenuIcon>
-                  <SquaresFourIcon size={14} />
+                  <SquaresFourIcon size={16} />
                 </MenuIcon>
                 Icons
               </MenuRadioItem>

@@ -314,8 +314,9 @@
     .search-palette-group[data-tone]
     .buzz-preference-row-icon
     > svg {
-    width: 0.9375rem;
-    height: 0.9375rem;
+    width: var(--icon-size-16);
+    height: var(--icon-size-16);
+    stroke-width: var(--icon-stroke-16);
   }
   .search-palette[data-search-peek]
     .search-palette-group[data-tone]

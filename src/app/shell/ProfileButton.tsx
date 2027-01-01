@@ -321,7 +321,7 @@ export function ProfileButton({
   )?.component;
   const renderAction = (action: RegisteredAccountAction) => (
     <MenuItem key={action.key} onClick={() => setSelectedAction(action)}>
-      <MenuIcon>{action.icon ?? <PlugIcon size={17} />}</MenuIcon>
+      <MenuIcon>{action.icon ?? <PlugIcon size={16} />}</MenuIcon>
       {action.title}
     </MenuItem>
   );
@@ -332,7 +332,7 @@ export function ProfileButton({
       src={picture}
       alt=""
       fallback={name}
-      fallbackContent={displayName ? undefined : <UserIcon size={19} />}
+      fallbackContent={displayName ? undefined : <UserIcon size={20} />}
       size="fill"
       statusBadge={viewer && observed !== "unknown" ? observed : undefined}
     />
@@ -626,7 +626,7 @@ export function ProfileButton({
             Settings
             {settingsSelected && (
               <MenuTrailing>
-                <CheckIcon aria-hidden="true" size={14} />
+                <CheckIcon aria-hidden="true" size={16} />
               </MenuTrailing>
             )}
           </MenuItem>

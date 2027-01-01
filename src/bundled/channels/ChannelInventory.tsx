@@ -2196,7 +2196,7 @@ export function ChannelInventory({
         : (mutedIds?.includes(channel.id) ?? false);
       entries.push({
         group: [{ id: "notifications", label: "Notifications" }],
-        icon: <BellIcon size={14} />,
+        icon: <BellIcon size={16} />,
         item: (
           <MenuItem
             key="mute"
@@ -2204,7 +2204,7 @@ export function ChannelInventory({
             onClick={() => mute.change(channel.id, channel.name, !muted)}
           >
             <MenuIcon>
-              {muted ? <BellIcon size={14} /> : <BellSlashIcon size={14} />}
+              {muted ? <BellIcon size={16} /> : <BellSlashIcon size={16} />}
             </MenuIcon>
             {muted ? "Unmute" : "Mute"}
           </MenuItem>
@@ -2358,7 +2358,7 @@ export function ChannelInventory({
           }}
         >
           <MenuIcon>
-            <XIcon size={14} />
+            <XIcon size={16} />
           </MenuIcon>
           Close conversation
         </MenuItem>,
@@ -4239,7 +4239,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
             size="compact"
             aria-label="New Solo chat"
             title="New chat"
-            icon={<PlusIcon size={15} strokeWidth={2.5} />}
+            icon={<PlusIcon size={16} />}
             onClick={() => host.current.newChat()}
           />
         ) : null

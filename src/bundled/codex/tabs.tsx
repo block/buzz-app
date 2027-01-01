@@ -1485,7 +1485,7 @@ export function createTabs(
       ) : (
         <details className={activityStyles.details}>
           <summary className="text-body-sm text-subtle">
-            <CaretRightIcon size={14} aria-hidden="true" />
+            <CaretRightIcon size={16} aria-hidden="true" />
             <span>Latest activity</span>
           </summary>
           <pre className={`${activityStyles.detail} text-mono`}>{text}</pre>

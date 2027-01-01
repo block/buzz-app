@@ -209,7 +209,7 @@ export function AvatarEditor(props: Props) {
                   strokeDasharray="4 5"
                 />
               </svg>
-              <PlusIcon size={40} aria-hidden="true" />
+              <PlusIcon size={32} aria-hidden="true" />
             </Popover.Trigger>
           </div>
         ) : props.triggerLabel ? (
@@ -657,7 +657,7 @@ function AvatarDraft({
         >
           <InputGroup
             surface="inset"
-            leading={<LinkIcon size={18} aria-hidden="true" />}
+            leading={<LinkIcon size={16} aria-hidden="true" />}
           >
             <Input
               ref={urlInput}

@@ -52,9 +52,9 @@ export function ChannelReadMenuItem({
     >
       <MenuIcon>
         {hasUnread ? (
-          <EnvelopeOpenIcon size={14} />
+          <EnvelopeOpenIcon size={16} />
         ) : (
-          <EnvelopeIcon size={14} />
+          <EnvelopeIcon size={16} />
         )}
       </MenuIcon>
       {hasUnread ? "Mark as read" : "Mark as unread"}

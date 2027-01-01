@@ -629,7 +629,7 @@ function UnsentMessageItems({
   return (
     <MenuItem onClick={() => (afterClose ? afterClose(remove) : remove())}>
       <MenuIcon>
-        <TrashIcon size={14} />
+        <TrashIcon size={16} />
       </MenuIcon>
       {row.delivery === "unknown"
         ? "Remove from this device"
@@ -834,7 +834,7 @@ function EditMessageItems({
           onClick={() => act(() => editor.current?.(row))}
         >
           <MenuIcon>
-            <PencilSimpleIcon size={14} />
+            <PencilSimpleIcon size={16} />
           </MenuIcon>
           Edit message
         </MenuItem>
@@ -853,7 +853,7 @@ function EditMessageItems({
           }}
         >
           <MenuIcon>
-            <TitleIcon size={14} />
+            <TitleIcon size={16} />
           </MenuIcon>
           {row.threadTitle ? "Show in full" : "Minimize"}
         </MenuItem>
@@ -882,7 +882,7 @@ function EditMessageItems({
           }
         >
           <MenuIcon>
-            <TrashIcon size={14} />
+            <TrashIcon size={16} />
           </MenuIcon>
           Delete message
         </MenuItem>

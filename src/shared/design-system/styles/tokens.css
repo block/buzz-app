@@ -1637,6 +1637,18 @@
   --layer-toast: 1050;
   --layer-popover: 1100;
   --layer-tooltip: 1200;
+  /* The icon sizes, each with its line thickness on the icon's 24-unit grid.
+     Use a pair together. Mirrors ICON_STROKES in icons/createDecorativeIcon.tsx. */
+  --icon-size-12: 0.75rem;
+  --icon-stroke-12: 2;
+  --icon-size-16: 1rem;
+  --icon-stroke-16: 2;
+  --icon-size-20: 1.25rem;
+  --icon-stroke-20: 1.75;
+  --icon-size-24: 1.5rem;
+  --icon-stroke-24: 1.5;
+  --icon-size-32: 2rem;
+  --icon-stroke-32: 1.25;
   --size-topbar: 3.5rem;
   --size-panel-header: 2.5rem;
   --size-control-sm: 2rem;

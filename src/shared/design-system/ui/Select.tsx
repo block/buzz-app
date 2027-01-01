@@ -214,7 +214,7 @@ export function Select({
                 </span>
                 <BaseSelect.Icon>
                   <CaretDownIcon
-                    size={14}
+                    size={16}
                     className="buzz-dropdown-chevron"
                     aria-hidden="true"
                   />
@@ -287,7 +287,7 @@ export function Select({
                               className="buzz-select-indicator"
                               keepMounted={variant === "compact"}
                             >
-                              <CheckIcon size={14} aria-hidden="true" />
+                              <CheckIcon size={16} aria-hidden="true" />
                             </BaseSelect.ItemIndicator>
                           </BaseSelect.Item>
                         );

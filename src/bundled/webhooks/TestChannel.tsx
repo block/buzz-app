@@ -409,7 +409,7 @@ function Waiting({
           <span role="status" className="shrink-0">
             <CircleNotchIcon
               className="motion-safe:animate-spin"
-              size={17}
+              size={16}
               aria-hidden="true"
             />
             <span className="sr-only">Waiting for the first post</span>
@@ -462,9 +462,9 @@ export function TestChannel({
     <section aria-label="Test channel" className={styles.delivery}>
       <h4 className={styles.deliveryTitle}>
         {post ? (
-          <CheckCircleIcon size={17} aria-hidden="true" />
+          <CheckCircleIcon size={16} aria-hidden="true" />
         ) : (
-          <LockIcon size={17} aria-hidden="true" />
+          <LockIcon size={16} aria-hidden="true" />
         )}
         {post ? "First post received" : channel ? `#${name}` : "Test delivery"}
       </h4>

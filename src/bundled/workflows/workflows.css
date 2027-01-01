@@ -210,11 +210,6 @@
   background: var(--surface-inset);
   color: var(--text-secondary);
 }
-.workflow-card-icon svg,
-.workflow-detail-icon svg {
-  width: 1rem;
-  height: 1rem;
-}
 .workflow-card-emoji {
   line-height: 1;
 }

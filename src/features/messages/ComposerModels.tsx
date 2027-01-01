@@ -494,7 +494,7 @@ export function ComposerModelsControl({
                   ? `${label}. ${target}: ${picked.join(", ")}`
                   : label
               }
-              icon={<GaugeIcon size={18} aria-hidden="true" />}
+              icon={<GaugeIcon size={16} aria-hidden="true" />}
             />
           }
         />

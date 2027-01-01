@@ -39,7 +39,7 @@ export const TranscriptDiffBlock = memo(function TranscriptDiffBlock({
     <figure className={styles.diffPanel}>
       <figcaption className={`text-caption ${styles.diffHead}`}>
         <span className={styles.diffPath} title={diff.path}>
-          <FileCodeIcon size={14} aria-hidden="true" />
+          <FileCodeIcon size={12} aria-hidden="true" />
           <span className={styles.diffFileName}>{diff.file}</span>
           {diff.dir && <span className={styles.diffDirName}>{diff.dir}</span>}
           {diff.isNew && <Badge tone="success">New</Badge>}

@@ -668,9 +668,9 @@ export function VideoPlayer({
             ) : (
               <>
                 {feedback.kind === "forward" ? (
-                  <ArrowClockwiseIcon size={36} />
+                  <ArrowClockwiseIcon size={32} />
                 ) : (
-                  <ArrowCounterClockwiseIcon size={36} />
+                  <ArrowCounterClockwiseIcon size={32} />
                 )}
                 <span className={styles.seekAmount}>10</span>
               </>

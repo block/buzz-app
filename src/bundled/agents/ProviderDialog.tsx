@@ -77,7 +77,7 @@ function ManagedProviderDialog({
       onOpenChange={(open) => !open && onClose()}
       title={
         <span className="flex items-center gap-2">
-          {Icon && <Icon size={22} aria-hidden="true" />}
+          {Icon && <Icon size={20} aria-hidden="true" />}
           {type.title}
         </span>
       }

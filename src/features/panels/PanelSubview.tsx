@@ -122,7 +122,7 @@ function InlinePanelSubview({
             size="toolbar"
             aria-label={backLabel}
             onClick={onBack}
-            icon={<ArrowLeftIcon size={18} aria-hidden="true" />}
+            icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
           />
         }
         actions={
@@ -131,7 +131,7 @@ function InlinePanelSubview({
               size="toolbar"
               aria-label={`Close ${title.toLowerCase()} panel`}
               onClick={host.close}
-              icon={<XIcon size={18} aria-hidden="true" />}
+              icon={<XIcon size={16} aria-hidden="true" />}
             />
           )
         }

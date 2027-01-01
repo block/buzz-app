@@ -83,7 +83,7 @@ export function ForwardedMessage({
           shape={profile?.isAgent ? "squircle" : "circle"}
         />
         <span className={`${styles.byline} text-label-sm`}>
-          {profile?.isAgent && <RobotIcon size={14} aria-label="Agent" />}{" "}
+          {profile?.isAgent && <RobotIcon size={16} aria-label="Agent" />}{" "}
           {authorLabel}
         </span>
         <time
@@ -94,7 +94,7 @@ export function ForwardedMessage({
         </time>
       </div>
       <span className={`${styles.source} text-body-sm text-subtle`}>
-        {!known && <LockIcon size={14} aria-hidden="true" />} {sourceName}
+        {!known && <LockIcon size={16} aria-hidden="true" />} {sourceName}
       </span>
       <CollapsibleMessage compact={compact}>{children}</CollapsibleMessage>
       {attachments}

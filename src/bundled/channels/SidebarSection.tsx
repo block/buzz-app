@@ -323,7 +323,7 @@ export function SidebarSection({
                 {...props}
                 size="compact"
                 aria-label={`More actions for ${title}`}
-                icon={<DotsThreeIcon strokeWidth={2.5} size={15} />}
+                icon={<DotsThreeIcon size={16} />}
               />
             )}
           />
@@ -381,7 +381,7 @@ export function SidebarSection({
                 }}
               >
                 <MenuIcon>
-                  <PlusIcon size={14} />
+                  <PlusIcon size={16} />
                 </MenuIcon>
                 Create workspace
               </MenuItem>
@@ -396,7 +396,7 @@ export function SidebarSection({
                   }}
                 >
                   <MenuIcon>
-                    <ArrowUpIcon size={14} />
+                    <ArrowUpIcon size={16} />
                   </MenuIcon>
                   Move up
                 </MenuItem>
@@ -408,7 +408,7 @@ export function SidebarSection({
                   }}
                 >
                   <MenuIcon>
-                    <ArrowDownIcon size={14} />
+                    <ArrowDownIcon size={16} />
                   </MenuIcon>
                   Move down
                 </MenuItem>
@@ -429,7 +429,7 @@ export function SidebarSection({
                   }}
                 >
                   <MenuIcon>
-                    <TrashIcon size={14} />
+                    <TrashIcon size={16} />
                   </MenuIcon>
                   Remove workspace
                 </MenuItem>
@@ -448,7 +448,7 @@ export function SidebarSection({
           aria-label="New message"
           title="New message"
           onClick={newMessage}
-          icon={<PlusIcon strokeWidth={2.5} size={15} />}
+          icon={<PlusIcon size={16} />}
         />
       )}
       {customFilterOpen && filter && (
@@ -526,7 +526,7 @@ export function SidebarSection({
           }
           disabled={!createChannel.available}
           onClick={(event) => createChannel.open(event.currentTarget)}
-          icon={<PlusIcon strokeWidth={2.5} size={15} />}
+          icon={<PlusIcon size={16} />}
         />
       )}
     </>
@@ -591,7 +591,7 @@ export function SidebarSection({
                 className={`${styles.sidebarIcon} ${styles.sectionChevron}`}
                 data-navigation-reveal=""
               >
-                <CaretDownIcon strokeWidth={2.5} size={15} />
+                <CaretDownIcon size={16} />
               </span>
             </summary>
           </details>

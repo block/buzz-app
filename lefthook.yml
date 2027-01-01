@@ -17,7 +17,7 @@ pre-commit:
       glob: "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,json,jsonc,css,rs}"
       run: bin/node scripts/check-staged-names.mjs {staged_files}
     - name: icons
-      glob: "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,json}"
+      glob: "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,json,css}"
       run: bin/node scripts/design-system/check-icons.mjs {staged_files}
     - name: biome
       glob: "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,json,jsonc,css}"

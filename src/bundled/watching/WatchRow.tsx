@@ -14,7 +14,7 @@ import {
   CodeIcon,
   ArrowSquareOutIcon,
   CaretRightIcon,
-  CircleIcon,
+  CircleFilledIcon,
 } from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -362,7 +362,7 @@ export function createWatchComponents({
                       aria-label={`Watch status for ${rowName}${uncertain ? ", delivery uncertain" : ""}`}
                     >
                       <span className="attention-pill-icon">
-                        <CircleIcon
+                        <CircleFilledIcon
                           data-accent={
                             state === "Active" ? "citrus" : undefined
                           }
@@ -371,8 +371,6 @@ export function createWatchComponents({
                           }
                           size={12}
                           aria-hidden={true}
-                          fill="currentColor"
-                          strokeWidth={0}
                           style={
                             state === "Active"
                               ? { color: "var(--affordance-accent-prominent)" }

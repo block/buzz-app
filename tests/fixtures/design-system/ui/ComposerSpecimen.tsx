@@ -176,7 +176,7 @@ function Tools({ disabled = false }: { disabled?: boolean }) {
       </span>
       <IconButton
         aria-label="Remove video time"
-        icon={<XIcon size={14} aria-hidden="true" />}
+        icon={<XIcon size={16} aria-hidden="true" />}
         size="compact"
       />
     </>
@@ -217,7 +217,7 @@ function Tools({ disabled = false }: { disabled?: boolean }) {
                 </span>
                 <IconButton
                   aria-label="Remove video time"
-                  icon={<XIcon size={14} aria-hidden="true" />}
+                  icon={<XIcon size={16} aria-hidden="true" />}
                   size="compact"
                 />
               </>

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import postcss from "postcss";
 import { parseSync } from "rolldown/utils";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -150,6 +151,21 @@ export function checkIconSource(path, source) {
       node.forEach(visit);
       return;
     }
+    // An icon's size sets its line thickness, so no screen picks its own.
+    if (
+      !inside &&
+      node.type === "JSXOpeningElement" &&
+      node.name.type === "JSXIdentifier" &&
+      /^[A-Z]/.test(node.name.name)
+    )
+      for (const { name } of node.attributes)
+        if (
+          name?.name === "strokeWidth" ||
+          (name?.name === "stroke" && node.name.name.endsWith("Icon"))
+        )
+          errors.push(
+            `Remove ${name.name} from ${node.name.name}; an icon's size sets its line thickness.`,
+          );
     if (inside && node.type === "ExportAllDeclaration")
       errors.push("Use explicit named icon exports, not wildcard exports.");
     let target;
@@ -211,6 +227,54 @@ export function checkIconSource(path, source) {
   visit(parsed.program);
   return errors;
 }
+/** Each icon size pairs with one line thickness, in the component and in CSS. */
+export function checkIconSizes(component, tokens) {
+  const table = /ICON_STROKES = \{([^}]*)\}/.exec(component)?.[1] ?? "";
+  const expected = [...table.matchAll(/(\d+): ([\d.]+)/g)].flatMap(
+    ([, size, stroke]) => [
+      `--icon-size-${size}: ${size / 16}rem`,
+      `--icon-stroke-${size}: ${stroke}`,
+    ],
+  );
+  const actual = [
+    ...tokens.matchAll(/--icon-(?:size|stroke)-\d+: [\d.]+(?:rem)?(?=;)/g),
+  ].map(([declaration]) => declaration);
+  return expected.length && expected.sort().join() === actual.sort().join()
+    ? []
+    : [
+        "The --icon-size-* and --icon-stroke-* tokens must match ICON_STROKES in createDecorativeIcon.tsx.",
+      ];
+}
+/** CSS that sizes an icon uses a size token and its line-thickness pair. */
+export function checkIconStyles(source) {
+  const errors = [];
+  postcss.parse(source).walkRules((rule) => {
+    if (
+      !/(?:^|[\s>+~,])svg(?![\w-])[^\s>+~,]*(?=\s*(?:,|$))/.test(rule.selector)
+    )
+      return;
+    // The accent swatch's ring is heavier than an icon on purpose.
+    if (rule.selector.includes("[data-color-swatch]")) return;
+    const values = { size: [], stroke: undefined };
+    for (const node of rule.nodes) {
+      if (/^(?:width|height|inline-size|block-size)$/.test(node.prop))
+        values.size.push(node.value);
+      if (node.prop === "stroke-width") values.stroke = node.value;
+    }
+    for (const size of new Set(values.size)) {
+      const token = /^var\(--icon-size-(\d+)\)$/.exec(size)?.[1];
+      if (
+        token
+          ? values.stroke !== `var(--icon-stroke-${token})`
+          : /^[\d.]+(?:px|rem)$|--space-/.test(size)
+      )
+        errors.push(
+          `${rule.selector} sizes an icon at ${size}; pair an --icon-size-* token with its --icon-stroke-*.`,
+        );
+    }
+  });
+  return errors;
+}
 // Check the given repository-relative paths, or every tracked/untracked file.
 export function checkIcons(selected = []) {
   const paths = selected.length
@@ -231,6 +295,12 @@ export function checkIcons(selected = []) {
           JSON.parse(readFileSync(`${root}${path}`, "utf8")),
         ).map((error) => `${path}: ${error}`),
       );
+    if (path.startsWith("src/") && path.endsWith(".css"))
+      errors.push(
+        ...checkIconStyles(readFileSync(`${root}${path}`, "utf8")).map(
+          (error) => `${path}: ${error}`,
+        ),
+      );
     if (/\.[cm]?[jt]sx?$/.test(path))
       errors.push(
         ...checkIconSource(path, readFileSync(`${root}${path}`, "utf8")).map(
@@ -238,6 +308,12 @@ export function checkIcons(selected = []) {
         ),
       );
   }
+  errors.push(
+    ...checkIconSizes(
+      readFileSync(`${root}${gateway}createDecorativeIcon.tsx`, "utf8"),
+      readFileSync(`${root}src/shared/design-system/styles/tokens.css`, "utf8"),
+    ),
+  );
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Icon dependencies and source import boundary checked.");
 }

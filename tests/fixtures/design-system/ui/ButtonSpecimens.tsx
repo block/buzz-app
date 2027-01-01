@@ -459,7 +459,7 @@ export function IconButtonSpecimen() {
       <ExamplePreview
         label="Glyph-state toggle"
         code={
-          '<IconButton variant="bare" size="sm" aria-pressed={pinned} aria-label="Pin item" icon={pinned ? <PinFilledIcon size="1.25rem" /> : <PinIcon size="1.25rem" />} />'
+          '<IconButton variant="bare" size="sm" aria-pressed={pinned} aria-label="Pin item" icon={pinned ? <PinFilledIcon size={20} /> : <PinIcon size={20} />} />'
         }
       >
         <IconButton
@@ -469,13 +469,7 @@ export function IconButtonSpecimen() {
           aria-pressed={pinned}
           title="Pin item"
           onClick={() => setPinned(!pinned)}
-          icon={
-            pinned ? (
-              <PinFilledIcon size="1.25rem" />
-            ) : (
-              <PinIcon size="1.25rem" />
-            )
-          }
+          icon={pinned ? <PinFilledIcon size={20} /> : <PinIcon size={20} />}
         />
       </ExamplePreview>
       <ButtonMatrix kind="icon" />

@@ -23,7 +23,7 @@ function HeaderAccessory({ label }: { label: string }) {
         variant={marked ? "tint" : "ghost"}
         aria-label={label}
         aria-pressed={marked}
-        icon={<StarFilledIcon size={15} />}
+        icon={<StarFilledIcon size={16} />}
         onClick={() => setMarked(!marked)}
       />
     </div>
@@ -34,7 +34,7 @@ function useHeaderSummary(label: string) {
   const [opened, setOpened] = useState(false);
   const [hovered, setHovered] = useState(false);
   return {
-    icon: <StarFilledIcon size={15} aria-hidden="true" />,
+    icon: <StarFilledIcon size={16} aria-hidden="true" />,
     label: `${opened ? "Reopen" : "Open"} ${label} summary`,
     onActivate: () => setOpened((value) => !value),
     wrapControls: (controls: ReactNode) => (
@@ -101,7 +101,7 @@ export const soloRegionFixture: BundledPlugin = {
           .filter(({ id }) => !withdrawn.includes(id))
           .map((action) => ({
             ...action,
-            icon: <StarFilledIcon size={14} />,
+            icon: <StarFilledIcon size={16} />,
             onSelect: () => {
               ran.push(`${menu}:${action.id}`);
             },

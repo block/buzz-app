@@ -714,7 +714,7 @@ function ObjectPanel({
     >
       <div className={styles.identity}>
         <span className={styles.icon}>
-          <Icon size={22} aria-hidden="true" />
+          <Icon size={20} aria-hidden="true" />
         </span>
         <div>
           {reference.kind === "pull" ? (
@@ -821,7 +821,7 @@ function ObjectPanel({
           target="_blank"
           rel="noreferrer"
         >
-          Open on GitHub <ArrowSquareOutIcon size={14} />
+          Open on GitHub <ArrowSquareOutIcon size={16} />
         </a>
       )}
       {!showChanges && (

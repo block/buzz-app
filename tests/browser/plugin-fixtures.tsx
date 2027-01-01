@@ -517,7 +517,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             {
               id: "export-text",
               label: "Text file",
-              icon: <FolderOpenIcon size={14} />,
+              icon: <FolderOpenIcon size={16} />,
               group: [
                 { id: "example.export", label: "Export" },
                 { id: "formats", label: "Formats" },
@@ -527,7 +527,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             {
               id: "export-calendar",
               label: "Calendar events",
-              icon: <FolderOpenIcon size={14} />,
+              icon: <FolderOpenIcon size={16} />,
               group: [
                 { id: "example.export", label: "Export" },
                 { id: "formats", label: "Formats" },
@@ -537,7 +537,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             {
               id: "export-summary",
               label: "Summary",
-              icon: <FolderOpenIcon size={14} />,
+              icon: <FolderOpenIcon size={16} />,
               group: [
                 { id: "example.export", label: "Export" },
                 { id: "single", label: "Single" },

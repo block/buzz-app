@@ -591,7 +591,7 @@ export function SidebarUnread({
           type="button"
           onClick={() => reveal(edge)}
         >
-          <Icon size={15} aria-hidden="true" />
+          <Icon size={16} aria-hidden="true" />
           {previews.length > 0 && (
             <span className={styles.unreadDmPreviews} aria-hidden="true">
               <span className={styles.unreadDmStack}>

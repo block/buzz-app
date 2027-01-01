@@ -333,7 +333,7 @@ export function ChannelSidebarRow({
       </FadingLabel>
       {muted && (
         <span className={styles.muted} role="img" aria-label="Muted">
-          <BellSlashIcon size={14} />
+          <BellSlashIcon size={16} />
         </span>
       )}
       {nameAccessory}
@@ -552,7 +552,7 @@ export function ChannelSidebarRow({
               (rows[index + 1] ?? rows[index - 1] ?? otherSection)?.focus();
               onHideDm(channel.id);
             }}
-            icon={<XIcon size={15} aria-hidden="true" />}
+            icon={<XIcon size={16} aria-hidden="true" />}
           />
         </span>
       )}
@@ -597,7 +597,7 @@ function RowButton({
       onClick={(event) => button.activate(event.currentTarget)}
     >
       <span className={styles.rowButtonIcon} aria-hidden="true">
-        <PlusIcon size={14} strokeWidth={2.5} />
+        <PlusIcon size={16} />
       </span>
       <span className={styles.rowButtonText}>{button.text}</span>
     </Button>

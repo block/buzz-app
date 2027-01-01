@@ -567,7 +567,7 @@ function GitContent({
       <ul className="repo-list">
         {git.files.map((file) => (
           <li key={file.path}>
-            <FileTextIcon size={18} />
+            <FileTextIcon size={16} />
             <Button variant="link" onClick={() => selectFile(file.path)}>
               {file.path}
             </Button>
@@ -644,7 +644,7 @@ function CopyLink({
         hint="familiar"
         aria-label="Copy link"
         title="Copy link"
-        icon={<CopyIcon size={18} />}
+        icon={<CopyIcon size={16} />}
         onClick={() =>
           void writeClipboardText(link).then(
             () => setStatus("Link copied"),

@@ -107,7 +107,7 @@ const PROVIDER_ICONS: ReadonlyMap<string, DefinedIcon> = new Map([
 /** The provider's mark, or undefined for one without a mark. */
 const providerIcon = (id: string | undefined) => {
   const Icon = id ? PROVIDER_ICONS.get(id) : undefined;
-  return Icon && <Icon size={18} aria-hidden="true" />;
+  return Icon && <Icon size={20} aria-hidden="true" />;
 };
 type Read<T> = (
   | { status: "loading"; value?: T }
@@ -860,7 +860,7 @@ export function createTabs({
                     title={item.name}
                     icon={
                       providerIcon(item.id) ?? (
-                        <PlugIcon size={18} aria-hidden="true" />
+                        <PlugIcon size={20} aria-hidden="true" />
                       )
                     }
                     subtitle={
@@ -1106,7 +1106,7 @@ export function createTabs({
           >
             <span className="buzz-select-value-content">
               <span className="buzz-select-leading" aria-hidden="true">
-                <PiLogoIcon size={18} />
+                <PiLogoIcon size={20} />
               </span>
               {mark && (
                 <span className="buzz-select-leading" aria-hidden="true">

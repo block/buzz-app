@@ -100,7 +100,8 @@
   background: var(--interaction-fill);
 }
 
-.miniInitial {
+/* Fits a caption initial or a 12px icon inside the smallest faces. */
+.miniFallback {
   position: absolute;
   inset: 0;
   display: grid;

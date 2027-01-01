@@ -427,13 +427,13 @@ function Members({
                             >
                               <MenuIcon>
                                 {action === "promote" ? (
-                                  <ShieldIcon size={14} />
+                                  <ShieldIcon size={16} />
                                 ) : action === "demote" ? (
-                                  <UserIcon size={14} />
+                                  <UserIcon size={16} />
                                 ) : action === "remove" ? (
-                                  <MinusIcon size={14} />
+                                  <MinusIcon size={16} />
                                 ) : (
-                                  <WrenchIcon size={14} />
+                                  <WrenchIcon size={16} />
                                 )}
                               </MenuIcon>
                               {verb[action]}
@@ -534,7 +534,7 @@ function Choice({
           <Button variant="ghost" size="sm" aria-label={label}>
             {options.find((option) => option.value === value)?.label}
             <CaretDownIcon
-              size={14}
+              size={16}
               className="buzz-dropdown-chevron"
               aria-hidden="true"
             />

@@ -330,7 +330,7 @@ export function DocsPage({
                       onClick={() => openCollection(id)}
                     >
                       <span className={styles.folderIcon} aria-hidden="true">
-                        <Icon size={18} />
+                        <Icon size={20} />
                       </span>
                       {label}
                     </SurfaceButton>

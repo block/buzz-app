@@ -480,7 +480,7 @@ function RegionFrame({
             composing && create.menu
               ? {
                   ...create,
-                  icon: <DotsThreeIcon size={15} strokeWidth={2.5} />,
+                  icon: <DotsThreeIcon size={16} />,
                 }
               : create
           }
@@ -638,9 +638,9 @@ function RegionAction({
   }
   const icon =
     action.icon === "plus" ? (
-      <PlusIcon size={15} strokeWidth={2.5} />
+      <PlusIcon size={16} />
     ) : action.icon === "view" ? (
-      <SlidersHorizontalIcon size={15} />
+      <SlidersHorizontalIcon size={16} />
     ) : (
       action.icon
     );

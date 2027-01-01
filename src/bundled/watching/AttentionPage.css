@@ -172,8 +172,9 @@
   gap: var(--space-1);
 }
 .attention-destination-label > svg {
-  width: 0.875rem;
-  height: 0.875rem;
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+  stroke-width: var(--icon-stroke-16);
   flex-shrink: 0;
 }
 .attention-details {

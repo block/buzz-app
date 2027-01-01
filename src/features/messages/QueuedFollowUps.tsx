@@ -165,7 +165,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                 shape="round"
                 size="xs"
                 aria-label="Remove queued message"
-                icon={<XIcon size={12} strokeWidth={2} />}
+                icon={<XIcon size={12} />}
                 onClick={() => {
                   queue.remove(entry.id);
                 }}
@@ -183,9 +183,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   size="xs"
                   shape="round"
                   disabled={disabled}
-                  icon={
-                    <ArrowCounterClockwiseIcon size={12} strokeWidth={2.5} />
-                  }
+                  icon={<ArrowCounterClockwiseIcon size={12} />}
                   // A failure is shown on the row, which stays interrupted.
                   onClick={() => {
                     // The row's own error reports a failure; its Recover
@@ -211,7 +209,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   !entry.message ||
                   !onEdit
                 }
-                icon={<PencilSimpleIcon size={12} strokeWidth={2.5} />}
+                icon={<PencilSimpleIcon size={12} />}
                 onClick={() => onEdit?.(entry.id)}
               />
               <QueuedSend
@@ -363,7 +361,7 @@ function QueuedSend({
         shape="round"
         style={accentButtonStyle}
         aria-label="Send"
-        icon={<ArrowUpIcon size={12} strokeWidth={2.5} />}
+        icon={<ArrowUpIcon size={12} />}
         disabled={props.disabled || compacting}
         focusableWhenDisabled={compacting || undefined}
       />

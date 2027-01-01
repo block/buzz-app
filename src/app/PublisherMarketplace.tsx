@@ -372,7 +372,7 @@ export function PluginOverview({
                       }
                     >
                       {label}
-                      <ArrowSquareOutIcon size={14} aria-hidden="true" />
+                      <ArrowSquareOutIcon size={16} aria-hidden="true" />
                     </Button>
                   ),
               )}

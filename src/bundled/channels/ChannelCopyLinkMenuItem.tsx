@@ -26,7 +26,7 @@ export function ChannelCopyLinkMenuItem({
       }
     >
       <MenuIcon>
-        <LinkIcon size={14} />
+        <LinkIcon size={16} />
       </MenuIcon>
       Copy link
     </MenuItem>

@@ -442,7 +442,7 @@ export function AgentMcpServers({
             disabled={locked || !!draft || !check.ok}
             onClick={() => setDraft(edit())}
           >
-            <PlusIcon size={17} aria-hidden="true" />
+            <PlusIcon size={16} aria-hidden="true" />
             Add server
           </Button>
         }

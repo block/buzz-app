@@ -271,7 +271,7 @@ function TypeField({
                         size="sm"
                       >
                         {value}
-                        <CaretDownIcon size={14} aria-hidden="true" />
+                        <CaretDownIcon size={16} aria-hidden="true" />
                       </Button>
                     }
                   />

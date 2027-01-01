@@ -99,7 +99,7 @@ export function ScheduledPage({
             title={
               <PanelHeaderLabel
                 title="Scheduled"
-                icon={<ClockIcon size="1rem" />}
+                icon={<ClockIcon size={16} />}
               />
             }
           />

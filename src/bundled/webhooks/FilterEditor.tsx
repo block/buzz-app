@@ -204,7 +204,7 @@ function PipelineField({
               <span className={styles.pipelineName} title={slug}>
                 {slug}
               </span>
-              <XIcon size={14} aria-hidden="true" />
+              <XIcon size={16} aria-hidden="true" />
             </Button>
           ))}
         </div>

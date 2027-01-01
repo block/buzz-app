@@ -344,7 +344,7 @@ export function AgentEnvironment({
             disabled={locked || !!draft || withheld}
             onClick={() => setDraft({ name: "", value: "" })}
           >
-            <PlusIcon size={17} aria-hidden="true" />
+            <PlusIcon size={16} aria-hidden="true" />
             Add variable
           </Button>
         }

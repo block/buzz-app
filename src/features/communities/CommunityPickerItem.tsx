@@ -297,13 +297,13 @@ export function CommunityPickerItem({
             <MenuSeparator />
             <MenuItem disabled={!move.up} onClick={() => move.up?.()}>
               <MenuIcon>
-                <ArrowUpIcon size={14} />
+                <ArrowUpIcon size={16} />
               </MenuIcon>
               Move up
             </MenuItem>
             <MenuItem disabled={!move.down} onClick={() => move.down?.()}>
               <MenuIcon>
-                <ArrowDownIcon size={14} />
+                <ArrowDownIcon size={16} />
               </MenuIcon>
               Move down
             </MenuItem>
@@ -312,7 +312,7 @@ export function CommunityPickerItem({
         <MenuSeparator />
         <MenuItem onClick={() => void copy()}>
           <MenuIcon>
-            <LinkIcon size={14} />
+            <LinkIcon size={16} />
           </MenuIcon>
           Copy community URL
         </MenuItem>
@@ -329,7 +329,7 @@ export function CommunityPickerItem({
             }
           >
             <MenuIcon>
-              <TicketIcon size={14} />
+              <TicketIcon size={16} />
             </MenuIcon>
             Invite to community
           </MenuItem>
@@ -343,7 +343,7 @@ export function CommunityPickerItem({
           }}
         >
           <MenuIcon>
-            <SignOutIcon size={14} />
+            <SignOutIcon size={16} />
           </MenuIcon>
           {leaving ? "Leaving…" : "Leave community"}
         </MenuItem>
@@ -416,7 +416,7 @@ export function MarkAllReadItem({
         }}
       >
         <MenuIcon>
-          <ChecksIcon size={14} />
+          <ChecksIcon size={16} />
         </MenuIcon>
         Mark all as read
       </MenuItem>

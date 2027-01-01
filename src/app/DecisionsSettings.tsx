@@ -18,7 +18,10 @@ import {
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
 import { OwnedContribution } from "../plugins/OwnedContribution";
 import typesafeMark from "../shared/assets/typesafe-mark.png";
-import { BuilderlabLogoIcon } from "../shared/design-system/icons";
+import {
+  BuilderlabLogoIcon,
+  type IconSize,
+} from "../shared/design-system/icons";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Select } from "../shared/design-system/ui/Select";
@@ -407,7 +410,7 @@ export function DecisionsSettings({
 }
 
 /** The bundled providers' marks; other providers have none. */
-function providerMark(key: string, size: number): ReactNode {
+function providerMark(key: string, size: IconSize): ReactNode {
   if (key === BUILDERLAB)
     return <BuilderlabLogoIcon size={size} aria-hidden="true" />;
   if (key === DEFAULT_DECISION_PROVIDER)

@@ -147,8 +147,8 @@ export function AgentCard({
               </span>
               {celebrateBestie && (
                 <>
-                  <StarFilledIcon className={styles.bestieSpark} size={10} />
-                  <StarFilledIcon className={styles.bestieSpark} size={9} />
+                  <StarFilledIcon className={styles.bestieSpark} size={12} />
+                  <StarFilledIcon className={styles.bestieSpark} size={12} />
                   <span
                     className={`${styles.bestieSpark} ${styles.bestieDot}`}
                   />

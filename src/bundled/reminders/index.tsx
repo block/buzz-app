@@ -368,7 +368,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         title={label}
         aria-label={label}
       >
-        <Icon size={14} aria-hidden="true" />
+        <Icon size={16} aria-hidden="true" />
       </span>
     );
   }

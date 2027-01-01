@@ -143,7 +143,7 @@ export function SubmitReview({
         render={
           <Button size="sm">
             Submit review
-            <CaretDownIcon size="1rem" />
+            <CaretDownIcon size={16} />
           </Button>
         }
       />

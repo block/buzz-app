@@ -6472,7 +6472,7 @@ function Composer({
           <ComposerContext key={editing.target || replacing ? "edit" : "reply"}>
             {editing.target ? (
               <div className={styles.replyContext}>
-                <PencilSimpleIcon size={18} aria-hidden="true" />
+                <PencilSimpleIcon size={16} aria-hidden="true" />
                 <div>Editing message</div>
                 <IconButton
                   type="button"
@@ -6485,7 +6485,7 @@ function Composer({
               </div>
             ) : replacing ? (
               <div className={styles.replyContext}>
-                <PencilSimpleIcon size={18} aria-hidden="true" />
+                <PencilSimpleIcon size={16} aria-hidden="true" />
                 <div>
                   Editing message scheduled for{" "}
                   <Button
@@ -7045,7 +7045,7 @@ function Composer({
                   type="button"
                   onClick={clearMediaTime}
                   aria-label="Remove video time"
-                  icon={<XIcon size={13} />}
+                  icon={<XIcon size={16} />}
                 />
               </div>
             )}

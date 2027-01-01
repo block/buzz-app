@@ -449,7 +449,7 @@ function PluginInstalledBadge() {
   return (
     <Badge>
       <span className="inline-flex items-center gap-1">
-        <CheckIcon size={14} />
+        <CheckIcon size={12} />
         Installed
       </span>
     </Badge>

@@ -280,9 +280,11 @@ fn wipe_with_kept_agents_preserves_protection_defaults_and_revision() {
 fn wipe_keeps_agents_unless_they_are_removed_too() {
     for remove_agents in [false, true] {
         let (dir, paths) = fixture();
-        let paused = dir.path().join("app/agents/transfers/paused");
-        std::fs::create_dir_all(&paused).unwrap();
-        std::fs::write(paused.join("agent.json"), "fixture").unwrap();
+        for kept in ["moved", "records"] {
+            let folder = dir.path().join("app/agents").join(kept);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("agent.json"), "fixture").unwrap();
+        }
         mark(&paths, true, remove_agents);
         assert_eq!(finish_pending(&paths, |_| Ok(()), |_| Ok(())), Ok(()));
         let expected: &[&str] = if remove_agents {
@@ -294,9 +296,10 @@ fn wipe_keeps_agents_unless_they_are_removed_too() {
                 "app/agent-controller/agents.json",
                 "app/agents/",
                 "app/agents/identities.json",
-                "app/agents/transfers/",
-                "app/agents/transfers/paused/",
-                "app/agents/transfers/paused/agent.json",
+                "app/agents/moved/",
+                "app/agents/moved/agent.json",
+                "app/agents/records/",
+                "app/agents/records/agent.json",
             ]
         };
         assert_eq!(listing(dir.path()), expected);

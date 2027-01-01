@@ -1,5 +1,5 @@
+import { MoveCoordinator, type MoveMembership } from "./agent-moves";
 import { createAgentWorkspaces } from "./agent-workspaces";
-import type { AgentTransferControls, TransferableAgent } from "./transfer";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
@@ -880,7 +880,6 @@ let restartMarkOf: (service: AgentsService) => {
   save: () => Promise<void>;
   clear: () => Promise<void>;
 };
-let transferControlsOf: (service: AgentsService) => AgentTransferControls;
 /** Restart admission belongs to the host. Cordis exposes service methods
  * to plugins, including methods omitted from the plugin's TypeScript type. */
 export function agentRestartControls(service: AgentsService) {
@@ -892,17 +891,6 @@ export function agentRestartControls(service: AgentsService) {
     /** For a restart a person chose, which holds no agent and so never waits. */
     restartMark: restartMarkOf(service),
   };
-}
-/** Host-only local-agent transfer controls. Omitted from `Agents` so plugins
- * cannot pause, snapshot, or move agents through Cordis. */
-export function agentTransferControls(
-  service: Agents | undefined,
-): AgentTransferControls | undefined {
-  if (!service) return undefined;
-  const self =
-    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
-  if (!(self instanceof AgentsService)) return undefined;
-  return transferControlsOf(self);
 }
 
 export class AgentsService extends Service implements Agents {
@@ -916,109 +904,6 @@ export class AgentsService extends Service implements Agents {
         await service.mentionListeners.prepareRestart();
       },
       clear: () => service.mentionListeners.cancelRestart(),
-    });
-    transferControlsOf = (service) => ({
-      owner: () => service.communities.snapshot().viewer || undefined,
-      localAgents: () => {
-        const viewer = service.communities.snapshot().viewer;
-        if (!viewer) return [];
-        const runners = runnersOf(service);
-        const remoteTypes = new Set(
-          service
-            .types()
-            .filter((kind) => kind.remote)
-            .map((kind) => kind.key),
-        );
-        const inCall = service.inVoiceCall();
-        const grouped = new Map<
-          string,
-          {
-            pubkey: string;
-            name: string;
-            type: string;
-            relays: Set<string>;
-            busy: boolean;
-            hasHome: boolean;
-          }
-        >();
-        for (const identity of service.identities) {
-          if (
-            identity.deleted ||
-            identity.deleting ||
-            identity.joining ||
-            identity.owner !== viewer ||
-            remoteTypes.has(identity.type)
-          ) {
-            continue;
-          }
-          const memberBusy =
-            inCall ||
-            service.retyping.has(identity.pubkey) ||
-            runners.answering(identity.key) ||
-            runners.transitioning(identity.key);
-          const isHome = !identity.home;
-          const existing = grouped.get(identity.pubkey);
-          if (existing) {
-            existing.relays.add(identity.relay);
-            existing.busy = existing.busy || memberBusy;
-            if (isHome && !existing.hasHome) {
-              existing.name = identity.name || existing.name;
-              existing.type = identity.type || existing.type;
-              existing.hasHome = true;
-            }
-          } else {
-            grouped.set(identity.pubkey, {
-              pubkey: identity.pubkey,
-              name: identity.name,
-              type: identity.type,
-              relays: new Set([identity.relay]),
-              busy: memberBusy,
-              hasHome: isHome,
-            });
-          }
-        }
-        const list: TransferableAgent[] = [];
-        for (const entry of grouped.values()) {
-          list.push(
-            Object.freeze({
-              pubkey: entry.pubkey,
-              name: entry.name,
-              type: entry.type,
-              relays: freezeArray([...entry.relays].sort()),
-              busy: entry.busy,
-            }),
-          );
-        }
-        list.sort(
-          (a, b) =>
-            a.name.localeCompare(b.name) || a.pubkey.localeCompare(b.pubkey),
-        );
-        return freezeArray(list);
-      },
-      anyBusy: () =>
-        runnersOf(service).hasPendingWork() || service.inVoiceCall(),
-      holdForTransfer: async () => {
-        const release = await service.#holdForRestart();
-        if (!release) return null;
-        try {
-          await service.storage.scan("");
-        } catch (error) {
-          await release();
-          throw error;
-        }
-        return release;
-      },
-      refresh: () => service.refresh(),
-      subscribe: (listener) => {
-        const stopAgents = service.subscribe(listener);
-        const stopWorking = service.subscribeWorking(listener);
-        const stopCommunities = service.communities.subscribe(listener);
-        return () => {
-          stopAgents();
-          stopWorking();
-          stopCommunities();
-        };
-      },
     });
   }
   private readonly sessionAdmissions;
@@ -1425,6 +1310,7 @@ export class AgentsService extends Service implements Agents {
     this.unarchiving = readArchiveUnchecked(storage);
     this.teamList = freezeArray(readTeams(storage));
     this.syncedTeams = new SyncedTeams(storage);
+    this.moves = native && this.coordinateMoves(native);
     this.teamMoves = new TeamMoves(storage);
     this.state = Object.freeze({
       status: native ? "loading" : "unavailable",
@@ -2203,14 +2089,19 @@ export class AgentsService extends Service implements Agents {
       displayName: (agent, pubkey) => this.displayName(agent, pubkey),
       custody: native && {
         ...native,
-        claim: async (pubkey) => {
+        claim: async (pubkey, maxAge) => {
           try {
-            return await native.claim(
+            const answer = await native.claim(
               pubkey,
               this.identities.find(
                 (agent) => agent.pubkey === pubkey && !agent.deleted,
               )?.protectionRevision ?? 0,
+              ...(maxAge === undefined ? [] : [maxAge]),
             );
+            if (typeof answer === "boolean") return answer;
+            // Another computer runs it now, or it was deleted.
+            this.moves?.away(pubkey);
+            return false;
           } catch (error) {
             void this.refresh().catch(() => undefined);
             throw error;
@@ -7380,6 +7271,14 @@ export class AgentsService extends Service implements Agents {
     // Saved first, so neither a relaunch nor another copy runs it again.
     await native.beginDelete(pubkey);
     await refresh();
+    const unfinished = (detail?: string) =>
+      `Couldn't finish deleting ${identity.name}; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
+    // Said on the relay before anything else goes, so no other computer runs
+    // or moves it again.
+    await native.moves?.recordDeleted(pubkey).catch((error: unknown) => {
+      console.warn(`Agent ${identity.name} record was not deleted`, error);
+      throw new Error(unfinished(sentence(message(error))));
+    });
     // The community shown goes last, and only once the others are done, so
     // one that is not stays listed here with Forget.
     const shown = this.selectedOrigin();
@@ -7392,8 +7291,6 @@ export class AgentsService extends Service implements Agents {
         }),
       ).values(),
     ];
-    const unfinished = (detail?: string) =>
-      `Couldn't finish deleting ${identity.name}; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
     // Left its home, which keeps its config: that is archived first, so a
     // failure leaves it listed here to Delete again.
     if (!rows.some((row) => row.key === pubkey))
@@ -7713,6 +7610,170 @@ export class AgentsService extends Service implements Agents {
     await this.bindingOf(member)?.session.agentChoices.refresh(true, {
       fresh: true,
     });
+  }
+  /** Where agents run, as their records on the relay say. */
+  readonly moves: MoveCoordinator | undefined;
+  /** Communities `addListed` is adding agents to. */
+  private readonly adding = new Set<string>();
+  private coordinateMoves(native: AgentsNative) {
+    if (!native.moves) return undefined;
+    return new MoveCoordinator({
+      native: native.moves,
+      origins: () =>
+        [...this.bound].flatMap(([origin, { binding }]) =>
+          binding ? [origin] : [],
+        ),
+      listed: (pubkey) => this.listedIn(pubkey),
+      cannotRun: (key, protection) => {
+        const type = this.types().find((type) => type.key === key);
+        if (!type || type.remote)
+          return "Its harness isn't on this computer. Install and turn on its plugin first.";
+        if (type.provider?.snapshot().readiness === "attention")
+          return `Set up ${type.title} on this computer first.`;
+        if (
+          protection &&
+          (type.protection !== true || !this.protection.accepts(protection))
+        )
+          return "Its protection plugin isn't on this computer. Install and turn it on first.";
+        return undefined;
+      },
+      settingsSaved: async (home, pubkey, key) => {
+        const config = this.communityConfigs.get(home);
+        if (!config)
+          throw new Error(
+            "Its settings can't be checked yet. Try again in a moment.",
+          );
+        const type = this.types().find((type) => type.key === key);
+        return config.saved(pubkey, !!type?.syncedSettings);
+      },
+      arriving: async (pubkey, move) => {
+        // As an import: nothing cleans up or drops its settings meanwhile.
+        await this.reclaim(pubkey);
+        try {
+          return await move();
+        } finally {
+          this.reclaiming.delete(pubkey);
+        }
+      },
+      arrived: (pubkey, home, since, ready) =>
+        this.arrived(pubkey, home, since, ready),
+      departed: async (pubkey) => {
+        const rows = this.liveRows(pubkey);
+        runnersOf(this).forget(pubkey);
+        await this.refresh();
+        for (const { key } of rows)
+          await removeAttentionWakes(this.storage, key);
+      },
+      working: (pubkey) =>
+        this.liveRows(pubkey).some(({ key }) => runnersOf(this).answering(key)),
+      ready: (pubkey) => this.allOnRelay(pubkey),
+      changed: () => {
+        // A new state object, so views reading `moves` ask again.
+        this.state = Object.freeze({ ...this.state });
+        this.update();
+        this.notify();
+        for (const [origin, { binding }] of this.bound)
+          if (binding && this.listings.has(origin))
+            this.addListed(origin, binding);
+      },
+    });
+  }
+  /** The connected communities whose lists show the owner's agent, leaving
+   * out those that archived it. */
+  private async listedIn(pubkey: string): Promise<readonly MoveMembership[]> {
+    const found: MoveMembership[] = [];
+    for (const [origin, { binding }] of this.bound) {
+      const row = this.rowOf(origin, pubkey);
+      if (!binding || !row?.runtime || !row.name) continue;
+      const { archives } = binding.session;
+      await archives.ensure();
+      if (archives.supported && archives.state(pubkey) !== "not-archived")
+        continue;
+      found.push({
+        origin,
+        relay: wssOf(origin),
+        name: row.name,
+        type: row.runtime,
+        ...(row.picture ? { picture: row.picture } : {}),
+      });
+    }
+    return found;
+  }
+  /** Starts an agent that just moved here. Its settings come from its config
+   * channel, and its watches and timers from its attention channel where the
+   * computer it left had moved them there. */
+  private async arrived(
+    pubkey: string,
+    home: string,
+    since: number,
+    ready: boolean,
+  ) {
+    const binding = this.bound.get(home)?.binding;
+    const attention =
+      ready && binding
+        ? await attentionChannels(binding.session, binding.viewer)?.find(
+            "agent-attention",
+            agentSubject(pubkey),
+            AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+          )
+        : undefined;
+    if (attention && !attention.archived)
+      await this.change(pubkey, () => ({
+        ...blank(pubkey),
+        attentionStorage: "relay",
+      }));
+    runnersOf(this).startFrom(pubkey, since);
+    await this.refresh();
+  }
+  /** Adds here the agents that run on this computer and are in the community
+   * too, as one moved here while it was not connected. */
+  private addListed(origin: string, binding: Binding) {
+    const { native, moves } = this;
+    if (!native || !moves || this.adding.has(origin)) return;
+    const missing = this.rowsOf(origin).flatMap(({ pubkey }) => {
+      const rows = this.identities.filter((row) => row.pubkey === pubkey);
+      const source = rows.find(
+        (row) => !row.deleted && !row.deleting && ownedBy(row, binding),
+      );
+      return source &&
+        moves.record(pubkey)?.state === "here" &&
+        !this.reclaiming.has(pubkey) &&
+        !rows.some((row) => originOf(row.relay) === origin)
+        ? [source]
+        : [];
+    });
+    if (!missing.length) return;
+    this.adding.add(origin);
+    void (async () => {
+      for (const { pubkey, relay } of missing) {
+        const at = (await this.listedIn(pubkey)).find(
+          (listed) => listed.origin === origin,
+        );
+        if (!at || this.bound.get(origin)?.binding !== binding) continue;
+        await native.join(pubkey, relay, relayOrigin(origin), at.picture);
+      }
+      await this.refresh();
+    })()
+      .catch((error: unknown) =>
+        console.warn("A moved agent was not added to its community", error),
+      )
+      .finally(() => this.adding.delete(origin));
+  }
+  /** Whether another computer could start the agent from the relay alone.
+   * Undefined until its home's settings and attention are read. */
+  private allOnRelay(pubkey: string) {
+    const rows = this.liveRows(pubkey);
+    const home = rows.find((row) => row.key === pubkey);
+    if (!home || rows.some((row) => row.deleting)) return undefined;
+    const synced = this.agentSync(pubkey);
+    if (!synced) return undefined;
+    if (!("synced" in synced)) return false;
+    for (const row of rows) {
+      const record = this.recordOf(row);
+      if (record.attentionStorage === "relay") continue;
+      if (Object.keys(record.attention).length) return false;
+    }
+    return true;
   }
   private async forgetRow(member: Member) {
     const native = this.native;
@@ -8686,6 +8747,7 @@ export class AgentsService extends Service implements Agents {
     }
     this.update();
     this.list(origin, binding);
+    this.addListed(origin, binding);
     return true;
   }
   /** Merges live viewer-authored kind 30177 agent records into the community's
@@ -10565,6 +10627,7 @@ export class AgentsService extends Service implements Agents {
     entry?.binding?.controller.abort();
     this.communityConfigs.get(origin)?.dispose();
     this.communityConfigs.delete(origin);
+    this.moves?.drop(origin);
   }
   private bind(origin: string) {
     const entry = this.bound.get(origin);
@@ -10599,6 +10662,7 @@ export class AgentsService extends Service implements Agents {
       this.edits.delete(origin);
       this.communityConfigs.get(origin)?.dispose();
       this.communityConfigs.delete(origin);
+      this.moves?.drop(origin);
       // A reload for the same viewer listens from where its last session
       // did, so replay and catch-up keep what was posted in between.
       const { listened } = entry;
@@ -10666,6 +10730,7 @@ export class AgentsService extends Service implements Agents {
       );
       void this.startConfig(origin, entry.binding);
       this.moveListedTeams(origin);
+      void this.moves?.sync(origin);
     }
   }
 
@@ -10838,6 +10903,7 @@ export class AgentsService extends Service implements Agents {
         this.refreshCore(heard);
         void this.moveTeams(origin, true);
         this.moveListedTeams(origin);
+        void this.moves?.sync(origin);
       }
       connected = now;
       // Timers held while the socket was unproven start now, not next tick.
@@ -10999,6 +11065,7 @@ export class AgentsService extends Service implements Agents {
     runnersOf(this).catchUp(false);
     this.attend(running);
     this.control(running);
+    this.moves?.saveReady();
     for (const [origin, config] of this.communityConfigs)
       void config.attach(
         running

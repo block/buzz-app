@@ -335,6 +335,18 @@ const CATCH_UP_READS = BACKGROUND_READS - 1;
  * this much more of a quiet stream, and what it heard there stays deduped. */
 const CHECKPOINT_ADVANCE_SAVE_MS = 60_000;
 
+/** How old a read of where the agent runs may be while a source watch of it
+ * runs, or to ask its classifier. */
+const SOURCE_CLAIM_SECONDS = 60;
+/** How long after a move here its streams start from the move. Its settings
+ * and watches arrive from the relay meanwhile. */
+const MOVED_FOR_MS = 10 * 60_000;
+const runsSource = (agent: Agent) =>
+  agent.attentionEnabled &&
+  Object.values(agent.attention).some(
+    ({ value }) => value.type === "source" && value.enabled,
+  );
+
 /** Classifier calls in flight per agent. */
 const CLASSIFY_LIMIT = 32;
 
@@ -1005,7 +1017,11 @@ export type RunnerHost = RunnerHandleHost & {
   /** Signs, reads and claims as each agent; absent where agents cannot run. */
   custody:
     | (NonNullable<RunnerHandleHost["custody"]> &
-        Pick<AgentsNative, "claim" | "release">)
+        Pick<AgentsNative, "release"> & {
+          /** Whether this copy runs the agent, by where its record said it
+           * runs at most `maxAge` seconds ago, or whenever last read. */
+          claim(pubkey: string, maxAge?: number): Promise<boolean>;
+        })
     | undefined;
   /** This device's view of each agent's work. */
   activity: LocalAgentActivity;
@@ -1119,6 +1135,12 @@ export class AgentRunners {
   private readonly seats = new Map<string, number>();
   /** Each agent's last claim or release, which its next waits for. */
   private readonly custody = new Map<string, Promise<void>>();
+  /** Agents that just moved to this computer, and until when that decides
+   * where their streams start. */
+  private readonly movedAt = new Map<
+    string,
+    Readonly<{ since: number; until: number }>
+  >();
   /** Agents whose community was live at the last resume. */
   private connected = new Set<string>();
   /** Runners whose custody a reload in place holds, as of `resume`. */
@@ -1592,6 +1614,44 @@ export class AgentRunners {
     this.resumeRetries.delete(key);
     this.autoKept.delete(key);
     this.autoAsked.delete(key);
+  }
+  /** The agent moved to this computer at `since`: each of its streams that
+   * starts here soon catches up from then. */
+  startFrom(pubkey: string, since: number) {
+    this.forget(pubkey);
+    this.movedAt.set(pubkey, { since, until: Date.now() + MOVED_FOR_MS });
+  }
+  /** When the agent moved here, while that still decides what it answers. */
+  private moved(key: AgentKey) {
+    const moved = this.movedAt.get(pubkeyOf(key));
+    return moved && Date.now() < moved.until ? moved.since : undefined;
+  }
+  /** Drops what was saved here for an agent's next turns, so one that comes
+   * back to this computer later starts with nothing waiting. */
+  forget(pubkey: string) {
+    this.movedAt.delete(pubkey);
+    for (const key of new Set([
+      ...Object.keys(this.turns),
+      ...Object.keys(this.left),
+    ])) {
+      if (pubkeyOf(key) !== pubkey) continue;
+      const { [key]: _, ...rest } = this.left;
+      this.left = rest;
+      this.forgetResume(key);
+      this.unmark(key, Object.keys(this.turns[key] ?? {}));
+    }
+    const gone = Object.keys(this.checkpoints).filter((key) => {
+      const owner = ownerOf(key);
+      return owner !== undefined && pubkeyOf(owner) === pubkey;
+    });
+    if (!gone.length) return;
+    for (const key of gone) {
+      delete this.changeCheckpoints()[key];
+      this.started.delete(key);
+      this.quiet.delete(key);
+      this.restartCoverage.delete(key);
+    }
+    this.saveCheckpoints(true);
   }
   /** Forgets the turns the app left `keys` working on last time. */
   dismissInterrupted(keys: readonly AgentKey[]) {
@@ -2806,8 +2866,15 @@ export class AgentRunners {
           checkpoint.hidden
         ) {
           // A stream new to catch-up, as every one is on an upgrade, starts
-          // now: an earlier `since` does not replay older events.
-          this.setCheckpoint(stream.key, { through: now });
+          // now: an earlier `since` does not replay older events. One of an
+          // agent that just moved here starts from the move.
+          const moved = this.moved(runner.key);
+          this.setCheckpoint(stream.key, {
+            through:
+              !checkpoint && moved !== undefined && stream.since <= moved
+                ? moved
+                : now,
+          });
           this.saveDue.add(runner.key);
           this.started.set(stream.key, now);
           this.restartCoverage.delete(stream.key);
@@ -3969,6 +4036,12 @@ export class AgentRunners {
     let taken = 0;
     let bytes = 0;
     const { start, mentionStart } = pass.community.connection;
+    // One that just moved here answers from its move, even when Buzz started
+    // after that.
+    const answers = Math.min(
+      mentionStart ?? start,
+      this.moved(runner.key) ?? Number.POSITIVE_INFINITY,
+    );
     // A watch can lag behind the owner's mention stream when WebKit exits.
     const mentionCheckpoint =
       mentionStart !== undefined &&
@@ -4001,7 +4074,7 @@ export class AgentRunners {
         };
       }
       const answerable =
-        event.created_at >= (mentionStart ?? start) &&
+        event.created_at >= answers &&
         event.created_at >= seconds() - MISSED_MENTION_MAX_AGE &&
         (!mentionCheckpoint ||
           !addressedTo(event, agent.pubkey) ||
@@ -4522,7 +4595,8 @@ export class AgentRunners {
     const skipped = "event" in input && textless(input.event, kinds);
     if (skipped) return skipped.result;
     // Only the copy of the app that holds the agent sends its events out.
-    if (!(await this.claim(runner)) || !live()) return undefined;
+    if (!(await this.claim(runner, SOURCE_CLAIM_SECONDS)) || !live())
+      return undefined;
     const facts: ClassifierInput =
       "event" in input
         ? {
@@ -5773,8 +5847,15 @@ export class AgentRunners {
       }
       // Every copy of the app on this machine hears the same events; only the
       // one holding the agent runs them. Asked on every wake too, so a copy
-      // takes over within a tick of the holder quitting or letting go.
-      const held = await this.claim(runner);
+      // takes over within a tick of the holder quitting or letting go. The
+      // agent may have moved to another computer, so its record is read before
+      // each turn, and now and then while a source watch runs; an idle agent
+      // reads nothing.
+      const starts = this.startable(runner, agent);
+      const held = await this.claim(
+        runner,
+        starts ? 0 : runsSource(agent) ? SOURCE_CLAIM_SECONDS : undefined,
+      );
       if (!held) {
         this.clearActivity(runner);
         runner.activityClaimed = false;
@@ -5791,6 +5872,8 @@ export class AgentRunners {
       // The agent or its type may have changed meanwhile.
       if (this.host.ready(runner.key) !== agent || runner.type !== type)
         continue;
+      // Work that came in meanwhile needs a read of its own.
+      if (!starts && this.startable(runner, agent)) continue;
       runner.activityClaimed = true;
       for (const queued of runner.queues.mention) this.showWork(runner, queued);
       for (const queued of runner.queues.watch)
@@ -5806,6 +5889,23 @@ export class AgentRunners {
       if (next.job) this.start(runner, agent, type, run, next.lane, next.job);
     }
     runner.running = false;
+  }
+  /** Whether a lane is free for something that waits, as `next` finds it. */
+  private startable(runner: Runner, agent: Agent) {
+    if (this.startHolds > 0) return false;
+    const { mention, watch } = runner.queues;
+    if (mention.length && !runner.busy.has("mention")) return true;
+    const attention = runner.busy.size - (runner.busy.has("mention") ? 1 : 0);
+    if (attention >= INTEREST_LANES) return false;
+    return (
+      watch.some(
+        (job) => !runner.busy.has(`interest/${interestOf(job.trigger)}`),
+      ) ||
+      (this.host.online?.(agent) !== false &&
+        this.dueTimers(runner, agent).some(
+          ({ state, reason }) => state === "queued" && !reason,
+        ))
+    );
   }
   /** The job a free lane starts next, taken from its queue; its `job` is
    * undefined when the one taken is no longer current. */
@@ -7110,11 +7210,12 @@ export class AgentRunners {
     if (before !== this.runs(runner.key)) this.host.ownershipChanged?.();
     return held;
   }
-  private claim(runner: Runner) {
+  private claim(runner: Runner, maxAge?: number) {
     return this.custodied(runner.member.pubkey, async () => {
       try {
         const held =
-          (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
+          (await this.host.custody?.claim(runner.member.pubkey, maxAge)) ??
+          false;
         // Another copy holds it: that copy may run its turns meanwhile.
         if (!held) this.lostTo(runner.member.pubkey);
         return this.claimed(runner, held);
@@ -7156,7 +7257,7 @@ export class AgentRunners {
   private claimForRetype(runner: Runner) {
     return this.custodied(runner.member.pubkey, async () => {
       const held =
-        (await this.host.custody?.claim(runner.member.pubkey)) ?? false;
+        (await this.host.custody?.claim(runner.member.pubkey, 0)) ?? false;
       if (!held) this.lostTo(runner.member.pubkey);
       return this.claimed(runner, held);
     });

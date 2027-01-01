@@ -773,6 +773,16 @@ if that desktop app is up and running.
   list, while switching to, from, or between external harness plugins keeps the
   list saved for its previous harness without sharing it until you explicitly
   share or clear it here.
+- **Move an agent to another computer.** Where the community's relay supports
+  it, Buzz saves each local agent's key there, encrypted so only you can open
+  it, along with which of your computers runs the agent. Only that computer
+  does. To move an agent, open **Agents** on the computer you want, choose the
+  agent, and choose **Move here**. It finishes its current work on the other
+  computer first. API keys and other secrets, folder access and provider
+  sign-ins stay behind, so set them up again. Buzz warns you if its watches and
+  timers aren't on the relay, as they don't come along. If its settings aren't
+  there yet, open Buzz once on the computer that runs it. The old computer
+  keeps its copy of the key until you choose **Remove from this device** there.
 - **Delete** on a local agent takes it out of its channels before deleting it.
   Where it's a channel's only owner and you're a member or admin there, you
   become the owner first. If someone else owns the channel too, it just leaves.
@@ -780,6 +790,7 @@ if that desktop app is up and running.
   Delete names the channel and keeps the agent, stopped, so you can try again,
   or choose Remove from this device anyway to delete its key here and leave it
   in those channels.
+  If its key is on the relay too, **Move here** sets it up again.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, you're signed out of it or it's

@@ -350,6 +350,17 @@ export class AgentProtectionService extends Service {
     this.ctx.effect(() => dispose);
     return { dispose };
   }
+  /** Whether the plugin that saved `binding` is on here and reads it. */
+  accepts(binding: ProtectionBinding) {
+    const provider = this.providers.get(binding.provider);
+    if (!provider || !validBinding(binding)) return false;
+    try {
+      provider.value.phases?.(copy(binding.policy));
+      return true;
+    } catch {
+      return false;
+    }
+  }
   private runtimeSpawn(
     id: string,
     provider: NonNullable<ReturnType<typeof this.providers.get>>,

@@ -37,6 +37,7 @@ function gate<T>() {
   return { promise, resolve };
 }
 
+const UNSUPPORTED_SCHEMA_KEYWORDS = ["uniqueItems"];
 const me = "c".repeat(64);
 const alice = "a".repeat(64);
 const bob = "b".repeat(64);
@@ -3416,7 +3417,12 @@ it("lists its tools before it can call them", async () => {
       id: 1,
       method: "tools/list",
     },
-  )) as { result: { tools: unknown[] } };
+  )) as { result: { tools: { name: string; inputSchema: unknown }[] } };
+  const schemas = JSON.stringify(
+    list.result.tools.map((tool) => [tool.name, tool.inputSchema]),
+  );
+  for (const keyword of UNSUPPORTED_SCHEMA_KEYWORDS)
+    expect(schemas).not.toContain(`"${keyword}":`);
   // Every app session lists the same tools: the Buzz, attention, Solo worker,
   // plugin, settings and Bestie tools.
   expect(list.result.tools).toHaveLength(
@@ -3669,6 +3675,9 @@ it("lists only the channel types asked for", async () => {
   ).resolves.toBe(
     `${forum} ideas (forum)\nother lobby (forum, private, not joined)`,
   );
+  await expect(
+    callTool(client, {}, "channel_list", { types: ["forum", "forum"] }),
+  ).resolves.toBe(`${forum} ideas (forum)`);
   for (const types of [[], ["channel"], "forum", [7]])
     await expect(
       callTool(client, {}, "channel_list", { types }),

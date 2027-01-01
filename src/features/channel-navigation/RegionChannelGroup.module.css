@@ -43,6 +43,13 @@
   padding-inline-end: var(--space-half);
 }
 
+/* A tight heading gives this space to its name, as a workspace heading does. */
+@container solo-channel-group (max-width: 12rem) {
+  .heading > [data-variant="row"] {
+    padding-inline-end: 0;
+  }
+}
+
 /* A Team row heads its group: the row, its disclosure and create action share a
    line, with the group's content beneath. */
 .teamRow {

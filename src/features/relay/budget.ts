@@ -75,6 +75,8 @@ export class ByteLru<T> {
     private keep?: (key: string) => boolean,
     /** `byteSize` of a value, computed more cheaply where the caller can. */
     private measure: (value: T) => number = byteSize,
+    /** Called for each key removed by capacity eviction. */
+    private onEvict?: (key: string) => void,
   ) {}
   /** Change both limits; shrinking evicts least recently used entries now. */
   resize(maxEntries: number, maxBytes: number) {
@@ -135,6 +137,7 @@ export class ByteLru<T> {
         if (spare && this.keep?.(oldest)) continue;
         this.delete(oldest);
         this.evictions++;
+        this.onEvict?.(oldest);
       }
   }
   delete(key: string) {

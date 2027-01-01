@@ -8,7 +8,7 @@ import {
   onRecommended,
   type RecommendedCandidate,
 } from "./recommended";
-import type { Agents, Models } from "./service";
+import type { Agents, Model, Models } from "./service";
 
 /** Under one of the viewer's own agents' replies saying a turn failed because
  * its provider does not have its model: a menu of the models the agent can
@@ -60,7 +60,9 @@ function Picker({
     models: Models;
     recommended: RecommendedCandidate | null | undefined;
   }>();
-  const [picked, setPicked] = useState<string>();
+  // The pick saved here, and the provider whose model had failed.
+  const [picked, setPicked] =
+    useState<Readonly<{ model: string; failedOn: string | undefined }>>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const key = agent?.key;
@@ -108,23 +110,39 @@ function Picker({
     listed.remote === remote &&
     listed.type === type.key;
   if (!fresh && picked === undefined) return null;
-  const matchesFailed = (id: string, resolvedModel?: string) =>
-    id === failed || resolvedModel === failed;
   const currentModel = listed.models.models.find(
     (item) => item.id === listed.models.current,
   );
   if (
     picked === undefined &&
-    !matchesFailed(listed.models.current, currentModel?.resolvedModel)
+    listed.models.current !== failed &&
+    currentModel?.resolvedModel !== failed
   )
     return null;
+  // The agent's own provider, which plain IDs are on, had the failed model.
+  // Another provider's model of the same name is still a choice.
+  const failedOn = picked
+    ? picked.failedOn
+    : (
+        currentModel ??
+        listed.models.models.find(
+          (item) => item.provider && !item.resolvedModel,
+        )
+      )?.provider?.id;
+  const matchesFailed = ({ id, resolvedModel, provider }: Model) =>
+    (id === failed || resolvedModel === failed) &&
+    (!provider || provider.id === failedOn);
   const choices: ModelChoice[] = listed.models.models
-    .filter((model) => !matchesFailed(model.id, model.resolvedModel))
-    .map(({ id, label }) => ({ id, label }));
+    .filter((model) => !matchesFailed(model))
+    .map(({ id, label, provider }) => ({
+      id,
+      label: provider ? `${label} · ${provider.name}` : label,
+    }));
   if (!choices.length) return null;
   const save = async (model: string) => {
     const chosen = listed.models.models.find((item) => item.id === model);
-    if (!fresh || !model || matchesFailed(model, chosen?.resolvedModel)) return;
+    if (!fresh || !model || (chosen ? matchesFailed(chosen) : model === failed))
+      return;
     setSaving(true);
     setError("");
     try {
@@ -142,12 +160,18 @@ function Picker({
         config: {
           ...base,
           ...(provider ? { provider } : {}),
-          model,
+          // A cross-provider pick has a qualified ID only on the message.
+          ...(chosen?.provider && chosen.resolvedModel
+            ? { provider: chosen.provider.id, model: chosen.resolvedModel }
+            : { model }),
           ...(clearEffort ? { effort: "" } : {}),
         },
         ...(agent.configBase && { base: agent.configBase }),
       });
-      setPicked(model);
+      setPicked({
+        model: chosen?.provider ? (chosen.resolvedModel ?? model) : model,
+        failedOn,
+      });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -169,7 +193,7 @@ function Picker({
           label={`Model for ${agent.name}`}
           includeDefault={false}
           models={choices}
-          value={picked ?? failed}
+          value={picked?.model ?? failed}
           defaultLabel={failed}
           pending={saving || !fresh}
           onChange={(model) => void save(model)}

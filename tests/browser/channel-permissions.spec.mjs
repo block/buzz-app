@@ -9,7 +9,8 @@ test.use({
   channelLifecycle: true,
   lifecycleRole: "guest",
   channelWriteKinds: [9, 9007, 40010, 40100],
-  historyCounts: { alpha: 1, beta: 1 },
+  channelIds: ["alpha", "beta", "gamma", "delta"],
+  historyCounts: { alpha: 1, beta: 1, gamma: 1, delta: 1 },
   // Follow taps need the complete read-state snapshot (NIP-RS startup gate).
   readState: true,
 });
@@ -220,6 +221,20 @@ test("a joined guest can read and leave without receiving a composer or Join pro
   await expect(
     page.getByText("Start the conversation below.", { exact: true }),
   ).toHaveCount(0);
+  // Returning to the guest channel by keyboard after visiting enough ordinary
+  // channels to evict its window must still hand focus to its history once it
+  // reloads, rather than leaving focus on the sidebar.
+  for (const id of ["alpha", "beta", "gamma", "delta"]) {
+    await sidebar.locator(`button[data-channel-id="${id}"]`).click();
+    await expect(
+      page.locator(`section[data-channel-timeline="${id}"]`),
+    ).toBeVisible();
+  }
+  await row.focus();
+  await row.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Channel message history" }),
+  ).toBeFocused();
   // With no composer, a details message still expands in place, and media
   // opened from it closes on Escape.
   await context.route("**/api/relay/primary/media?**", (route) =>

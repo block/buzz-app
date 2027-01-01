@@ -89,6 +89,8 @@ mod media_context_menu;
 mod microphone;
 #[cfg(target_os = "macos")]
 mod mouse_nav;
+#[cfg(any(target_os = "macos", test))]
+mod page_watch;
 #[cfg(target_os = "macos")]
 mod reshow;
 #[cfg(any(target_os = "macos", test))]
@@ -130,13 +132,13 @@ use identity::{
 use relay::relay_agent_control;
 use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
-    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
-    relay_agent_resolve, relay_channel_publish, relay_channel_sign, relay_decode_read_state,
-    relay_decode_reminders, relay_decode_sidebar, relay_decode_thread_follows,
-    relay_direct_message, relay_git_authorization, relay_http, relay_http_cancel, relay_kit_decode,
-    relay_kit_prepare, relay_kit_sign, relay_project_git, relay_project_git_cancel,
-    relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
-    relay_sign_reminder, relay_sign_reminder_deletion, relay_sign_sidebar,
+    relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
+    relay_agent_observer_batch, relay_agent_resolve, relay_channel_publish, relay_channel_sign,
+    relay_decode_read_state, relay_decode_reminders, relay_decode_sidebar,
+    relay_decode_thread_follows, relay_direct_message, relay_git_authorization, relay_http,
+    relay_http_cancel, relay_kit_decode, relay_kit_prepare, relay_kit_sign, relay_project_git,
+    relay_project_git_cancel, relay_publish_read_state, relay_publish_thread_follows, relay_sign,
+    relay_sign_read_state, relay_sign_reminder, relay_sign_reminder_deletion, relay_sign_sidebar,
     relay_sign_thread_follows, relay_upload, relay_upload_begin, relay_upload_cancel,
     relay_upload_chunk, relay_verify_events, relay_verify_signatures, relay_workflow_runs,
 };
@@ -920,6 +922,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_admin::attachment::relay_admin_attachment,
         relay_admin::attachment::relay_admin_save_attachment,
         webhook_gateway::webhook_gateway_discover,
+        webhook_gateway::webhook_gateway_list_providers,
         webhook_gateway::webhook_gateway_create_integration,
         webhook_gateway::webhook_gateway_put_integration,
         webhook_gateway::webhook_gateway_put_integration_secret,
@@ -943,7 +946,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_agent_log_proof,
         relay_archive,
         seen::seen_merge,
-        relay_agent_observer,
+        relay_agent_observer_batch,
         relay_agent_control,
         relay_agent_memories_read,
         relay_agent_library,
@@ -1397,6 +1400,8 @@ pub fn run() {
             reshow::install(app.handle());
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
+            #[cfg(target_os = "macos")]
+            page_watch::install(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {

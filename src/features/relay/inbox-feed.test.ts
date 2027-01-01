@@ -4,7 +4,14 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { eventDto } from "./events";
 import { createRelaySession } from "./session";
-import { keypair, message, metadata, roster, signed } from "./testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  unsigned,
+} from "./testing";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { LiveCallbacks } from "./live";
 import { byteSize } from "./budget";
@@ -87,7 +94,6 @@ it("reads addressed history independently of the retained unread window, never a
   await work;
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   // The session reconciles authorized history into shared unread evidence, not a shadow store.
   expect(h.session.unread.inbox().items.map((item) => item.messageId)).toEqual([
@@ -136,7 +142,6 @@ it("lists an older mention behind hundreds of newer replies that tag the viewer,
   await h.session.inboxFeed.ensure();
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   expect(rows(h)).toHaveLength(301);
   expect(rows(h).at(-1)).toMatchObject({
@@ -161,7 +166,6 @@ it("shrinks an oversized mention page until it fits, and keeps that size", async
   await h.session.inboxFeed.ensure();
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   expect(rows(h)).toHaveLength(250);
   await h.session.inboxFeed.refresh();
@@ -183,7 +187,6 @@ it("waits out slow mention and update reads instead of failing them", async () =
   await vi.advanceTimersByTimeAsync(40_000);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   await work;
 });
@@ -237,7 +240,6 @@ it.each([
   await h.session.inboxFeed.ensure();
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   const previews = rows(h).map((item) => item.preview?.slice(0, 6));
   expect(previews).toHaveLength(250);
@@ -272,10 +274,10 @@ it("keeps one mention's oversized edits from failing the other groups", async ()
     return edits.filter((edit) => edit.created_at < until).slice(0, 12);
   });
   await h.session.inboxFeed.ensure();
-  const { status, incomplete } = h.session.inboxFeed.snapshot();
-  expect(status).toBe("error");
-  expect(incomplete).toContain(heavy.id);
-  expect(incomplete.length).toBeLessThanOrEqual(50);
+  expect(h.session.inboxFeed.snapshot().status).toBe("error");
+  const shown = rows(h).map((row) => row.messageId);
+  expect(shown).not.toContain(heavy.id);
+  expect(shown.length).toBeGreaterThanOrEqual(450);
 });
 it("reconciles live addressed updates and drops membership-revoked history before listeners", async () => {
   const h = setup();
@@ -302,7 +304,6 @@ it("reconciles live addressed updates and drops membership-revoked history befor
   expect(updates).toEqual([[later.id, first.id], []]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "idle",
-    incomplete: [],
   });
 });
 it("cache clear fences late completions; fresh demand recovers", async () => {
@@ -319,7 +320,6 @@ it("cache clear fences late completions; fresh demand recovers", async () => {
   await work;
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "idle",
-    incomplete: [],
   });
   expect(rows(h)).toEqual([]);
   expect(h.query).toHaveBeenCalledTimes(1);
@@ -500,7 +500,6 @@ it("71 admitted author deletions keep shared rows deleted without aborting a hel
   }
   expect(feed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
     error: undefined,
   });
   expect(rows(h)).toEqual([]); // Late addressed history cannot resurrect them.
@@ -586,7 +585,6 @@ it.each([false, true])(
     await initial;
     expect(feed.snapshot()).toMatchObject({
       status: "ready",
-      incomplete: [],
     });
     expect(unread.inbox().items.map((row) => row.messageId)).toEqual([
       mention.id,
@@ -601,7 +599,6 @@ it.each([false, true])(
       h.dispose();
       expect(feed.snapshot()).toMatchObject({
         status: "idle",
-        incomplete: [],
       });
       expect(unread.inbox().items).toEqual([]);
       expect(notify).not.toHaveBeenCalled();
@@ -612,7 +609,6 @@ it.each([false, true])(
     }
     expect(feed.snapshot()).toMatchObject({
       status: "idle",
-      incomplete: [],
     });
     expect(unread.inbox().items).toEqual([]);
     expect(notify).not.toHaveBeenCalled();
@@ -632,7 +628,6 @@ it("joining after public pre-membership history needs fresh shared admission, no
   await work;
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   expect(rows(h)).toEqual([]);
   const reads = h.query.mock.calls.length;
@@ -643,7 +638,6 @@ it("joining after public pre-membership history needs fresh shared admission, no
   h.admit([h.viewer.pubkey, h.alice.pubkey], 30);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   // Unread never admitted the pre-membership chat. Joining alone cannot create
   // a row or completeness obligation from that unretained evidence.
@@ -683,7 +677,6 @@ it("excludes nonchat and approvals from unread rows and completeness targets and
   expect(rows(h).map((row) => row.messageId)).toEqual([chat.id]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   const before = h.session.unread.inbox();
   h.live.receive(nonchat);
@@ -691,55 +684,7 @@ it("excludes nonchat and approvals from unread rows and completeness targets and
   expect(rows(h).map((row) => row.messageId)).toEqual([chat.id]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
-});
-
-it("first verified admission marks exact target incomplete before unread subscribers see original", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const old = addressed(h, "OLD BODY", 20);
-  const sequence: {
-    preview: string | undefined;
-    status: string;
-    incomplete: readonly string[];
-  }[] = [];
-  const observe = () =>
-    sequence.push({
-      preview: rows(h)[0]?.preview,
-      status: h.session.inboxFeed.snapshot().status,
-      incomplete: h.session.inboxFeed.snapshot().incomplete,
-    });
-  const stop = h.session.unread.subscribeInbox(observe);
-  const stopFeed = h.session.inboxFeed.subscribe(observe);
-  try {
-    const work = h.session.inboxFeed.ensure();
-    (await take(h, 9)).resolve([old]);
-    await work;
-    expect(sequence.filter(({ preview }) => preview === "OLD BODY")).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: "loading",
-          incomplete: [old.id],
-        }),
-      ]),
-    );
-    expect(
-      sequence.filter(
-        ({ preview, incomplete, status }) =>
-          preview === "OLD BODY" &&
-          !incomplete.includes(old.id) &&
-          status !== "ready",
-      ),
-    ).toEqual([]);
-    expect(h.session.inboxFeed.snapshot()).toMatchObject({
-      status: "ready",
-      incomplete: [],
-    });
-  } finally {
-    stop();
-    stopFeed();
-  }
 });
 
 it("settles a signed old addressed edit after 500 newer ordinary rows without opening detail or live replay", async () => {
@@ -784,7 +729,6 @@ it("settles a signed old addressed edit after 500 newer ordinary rows without op
   expect(rows(h).map((item) => item.preview)).toEqual(["CURRENT BODY"]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   // The unread repair's own edit read asks for no deletions.
   expect(
@@ -808,7 +752,7 @@ it("settles a signed old addressed edit after 500 newer ordinary rows without op
   expect(h.session.channels.window("room").rows).toEqual([]);
 });
 
-it("keeps exact incomplete evidence across held edit and deletion reads, failed retry and recovery", async () => {
+it("keeps a shown preview through held and failed refreshes until the settled one replaces it", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   const old = addressed(h, "OLD BODY", 20);
@@ -821,80 +765,302 @@ it("keeps exact incomplete evidence across held edit and deletion reads, failed 
       ["e", old.id],
     ],
   });
-  const hold = deferred<RelayEvent[]>();
-  let editReads = 0;
-  const tombstone = deferred<RelayEvent[]>();
-  const retry = deferred<RelayEvent[]>();
-  const retryTombstone = deferred<RelayEvent[]>();
-  const deletion = signed(h.alice, {
-    kind: 5,
-    created_at: 22,
-    content: "",
-    tags: [["e", edit.id]],
-  });
-  let tombstoneReads = 0;
+  let edited = false;
+  let tombstones = deferred<RelayEvent[]>();
+  const tombstoneReads = vi.fn();
   h.query.mockImplementation(async ([filter]) => {
     if (filter?.["#p"]) return [old];
-    if (filter?.["#e"]?.includes(old.id)) {
-      if (filter.until !== undefined) return [];
-      editReads++;
-      return editReads === 1 ? hold.promise : retry.promise;
-    }
+    if (filter?.until !== undefined) return [];
+    if (filter?.["#e"]?.includes(old.id)) return edited ? [edit] : [];
     if (filter?.["#e"]?.includes(edit.id)) {
-      if (filter.until !== undefined) return [];
-      tombstoneReads++;
-      return tombstoneReads === 1 ? tombstone.promise : retryTombstone.promise;
+      tombstoneReads();
+      return tombstones.promise;
     }
     return [];
   });
   const feed = h.session.inboxFeed;
-  const work = feed.ensure();
+  await feed.ensure();
+  const shown = [rows(h)[0]?.preview];
+  const observe = () => {
+    const preview = rows(h)[0]?.preview;
+    if (preview !== shown.at(-1)) shown.push(preview);
+  };
+  const stops = [
+    h.session.unread.subscribeInbox(observe),
+    feed.subscribe(observe),
+  ];
   try {
-    await vi.waitFor(() => expect(editReads).toBe(1));
-    expect(feed.snapshot()).toMatchObject({
-      status: "loading",
-      incomplete: [old.id],
-    });
-    expect(rows(h)[0]?.preview).toBe("OLD BODY"); // PR4 must show placeholder instead
-    hold.resolve([edit]);
-    await vi.waitFor(() => expect(rows(h)[0]?.preview).toBe("CURRENT BODY"));
-    expect(feed.snapshot()).toMatchObject({
-      status: "loading",
-      incomplete: [old.id],
-    });
-    tombstone.reject(new Error("edit tombstones unavailable"));
-    await work;
+    edited = true;
+    const failing = feed.refresh();
+    await vi.waitFor(() => expect(tombstoneReads).toHaveBeenCalledTimes(1));
+    observe();
+    tombstones.reject(new Error("edit tombstones unavailable"));
+    await failing;
+    observe();
     expect(feed.snapshot()).toMatchObject({
       status: "error",
-      incomplete: [old.id],
       error: "edit tombstones unavailable",
     });
-    const next = feed.refresh();
-    await vi.waitFor(() => expect(editReads).toBe(2));
-    expect(feed.snapshot()).toMatchObject({
-      status: "loading",
-      incomplete: [old.id],
-    });
-    retry.resolve([]); // Soft-deleted edits are absent from ordinary relay queries.
-    await vi.waitFor(() => expect(tombstoneReads).toBe(2));
-    expect(feed.snapshot()).toMatchObject({
-      status: "loading",
-      incomplete: [old.id],
-    });
-    expect(rows(h)[0]?.preview).toBe("CURRENT BODY");
-    retryTombstone.resolve([deletion]);
-    await next;
-    expect(rows(h)[0]?.preview).toBe("OLD BODY");
-    expect(feed.snapshot()).toMatchObject({ status: "ready", incomplete: [] });
+    expect(shown).toEqual(["OLD BODY"]);
+    tombstones = deferred();
+    const retry = feed.refresh();
+    await vi.waitFor(() => expect(tombstoneReads).toHaveBeenCalledTimes(2));
+    observe();
+    expect(shown).toEqual(["OLD BODY"]);
+    tombstones.resolve([]);
+    await retry;
+    observe();
+    expect(shown).toEqual(["OLD BODY", "CURRENT BODY"]);
+    expect(feed.snapshot().status).toBe("ready");
   } finally {
-    hold.resolve([]);
-    retry.resolve([]);
-    tombstone.resolve([]);
-    retryTombstone.resolve([]);
+    tombstones.resolve([]);
+    for (const stop of stops) stop();
   }
 });
 
-it("tombstones a stored edit, then restores its original target body only after closure settles", async () => {
+it("a mention without a channel neither shows nor holds up the others", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const mention = addressed(h, "mention", 20);
+  const homeless = signed(h.alice, {
+    kind: 9,
+    created_at: 21,
+    content: "no channel",
+    tags: [["p", h.viewer.pubkey]],
+  });
+  const edit = signed(h.alice, {
+    kind: 40003,
+    created_at: 22,
+    content: "no channel, edited",
+    tags: [["e", homeless.id]],
+  });
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return [homeless, mention];
+    return filter?.["#e"]?.includes(homeless.id) && filter.until === undefined
+      ? [edit]
+      : [];
+  });
+  await h.session.inboxFeed.ensure();
+  expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+  expect(rows(h).map((row) => row.preview)).toEqual(["mention"]);
+});
+
+it.each(["stored", "live"] as const)(
+  "applies a %s deletion that names mentions read in different groups",
+  async (source) => {
+    const h = setup();
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    const mentions = Array.from({ length: 300 }, (_, i) =>
+      unsigned(h.alice, {
+        kind: 9,
+        content: `mention ${i}`,
+        created_at: 1000 - i,
+        tags: [
+          ["h", "room"],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const removed = [mentions[0]?.id ?? "", mentions[299]?.id ?? ""];
+    const deletion = unsigned(h.alice, {
+      kind: 5,
+      content: "",
+      created_at: 2000,
+      tags: [["h", "room"], ...removed.map((id) => ["e", id])],
+    });
+    let groups = 0;
+    h.query.mockImplementation(async ([filter]) => {
+      if (filter?.["#p"]) return mentions;
+      if (!filter?.["#e"] || filter.until !== undefined) return [];
+      groups++;
+      if (source === "stored")
+        return removed.some((id) => filter["#e"]?.includes(id))
+          ? [deletion]
+          : [];
+      // The first group's updates are already read.
+      if (groups === 2) h.live.receive([deletion]);
+      return [];
+    });
+    await h.session.inboxFeed.ensure();
+    expect(groups).toBe(2);
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(rows(h).map((row) => row.preview)).toEqual(
+      mentions.slice(1, -1).map((mention) => mention.content),
+    );
+  },
+);
+
+it.each(["stored", "live"] as const)(
+  "a %s deletion that cannot be verified holds back only the mention it names",
+  async (source) => {
+    const h = setup();
+    h.admit([h.viewer.pubkey, h.alice.pubkey]);
+    const mentions = Array.from({ length: 200 }, (_, i) =>
+      unsigned(h.alice, {
+        kind: 9,
+        content: `mention ${i}`,
+        created_at: 1000 - i,
+        tags: [
+          ["h", "room"],
+          ["p", h.viewer.pubkey],
+        ],
+      }),
+    );
+    const named = mentions[70]?.id ?? "";
+    const deletion = unsigned(h.alice, {
+      kind: 5,
+      content: "",
+      created_at: 2000,
+      tags: [
+        ["h", "room"],
+        ["e", named],
+        ["e", message(h.alice, "room", "never loaded", 5).id],
+      ],
+    });
+    let stored = source === "stored";
+    h.query.mockImplementation(async ([filter]) => {
+      if (filter?.["#p"]) return mentions;
+      if (!filter?.["#e"]?.includes(named) || filter.until !== undefined)
+        return [];
+      if (stored) return [deletion];
+      // Published after this read; later ones return it.
+      stored = true;
+      h.live.receive([deletion]);
+      return [];
+    });
+    const others = mentions
+      .filter(({ id }) => id !== named)
+      .map(({ content }) => content);
+    const feed = h.session.inboxFeed;
+    for (const read of [feed.ensure, feed.refresh]) {
+      await read();
+      expect(feed.snapshot()).toMatchObject({
+        status: "error",
+        error:
+          "Inbox message updates could not be verified for current access. Retry inbox.",
+        transient: undefined,
+      });
+      expect(rows(h).map((row) => row.preview)).toEqual(others);
+    }
+  },
+);
+
+it("keeps the newest mentions when unread evidence has no room for them all", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const event = (
+    kind: number,
+    content: string,
+    created_at: number,
+    tag: string[],
+  ) =>
+    unsigned(h.alice, {
+      kind,
+      content,
+      created_at,
+      tags: [["h", "room"], tag],
+    });
+  // Newer ordinary messages fill the window.
+  h.live.receive(
+    Array.from({ length: 4000 }, (_, i) =>
+      event(9, `ordinary ${i}`, 5000 + i, ["t", "ordinary"]),
+    ),
+  );
+  const mentions = Array.from({ length: 500 }, (_, i) =>
+    event(9, `mention ${i}`, 3000 - i, ["p", h.viewer.pubkey]),
+  );
+  const edits = mentions.flatMap((mention, i) =>
+    [1, 0].map((n) =>
+      event(40003, `edit ${n} of ${i}`, 20_000 - 2 * i + n, ["e", mention.id]),
+    ),
+  );
+  // Ties the oldest mentions to a newer one, not the whole page together.
+  const removed = [499, 498, 100].map((i) => mentions[i]?.id ?? "");
+  const deletion = unsigned(h.alice, {
+    kind: 5,
+    content: "",
+    created_at: 30_000,
+    tags: [["h", "room"], ...removed.map((id) => ["e", id])],
+  });
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return mentions;
+    const ids = new Set(filter?.["#e"]);
+    const { until = Number.POSITIVE_INFINITY, limit } = filter ?? {};
+    return [deletion, ...edits]
+      .filter(
+        (update) =>
+          filter?.kinds?.includes(update.kind) &&
+          update.created_at < until &&
+          update.tags.some(([, id]) => id && ids.has(id)),
+      )
+      .slice(0, limit);
+  });
+  await h.session.inboxFeed.ensure();
+  expect(
+    rows(h)
+      .slice(0, 250)
+      .map((row) => row.preview),
+  ).toEqual(
+    Array.from({ length: 248 }, (_, i) => `edit 1 of ${i}`).filter(
+      (_, i) => i !== 100,
+    ),
+  );
+});
+
+it("applies edits and deletions that arrive live while their mentions' stored updates are read", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const edited = addressed(h, "OLD BODY", 20);
+  const removed = addressed(h, "REMOVED BODY", 21);
+  const restored = addressed(h, "restored", 22);
+  const update = (kind: number, target: string, at: number, content = "") =>
+    signed(h.alice, {
+      kind,
+      created_at: at,
+      content,
+      tags: [
+        ["h", "room"],
+        ["e", target],
+      ],
+    });
+  const undone = update(40003, restored.id, 32, "UNDONE EDIT");
+  const held = deferred<RelayEvent[]>();
+  let reads = 0;
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return [edited, removed, restored];
+    if (!filter?.["#e"]) return [];
+    reads++;
+    return held.promise;
+  });
+  const shown = new Set<string>();
+  const stop = h.session.unread.subscribeInbox(() => {
+    for (const row of rows(h)) shown.add(row.preview);
+  });
+  const work = h.session.inboxFeed.ensure();
+  try {
+    await vi.waitFor(() => expect(reads).toBe(1));
+    h.live.receive([update(40003, edited.id, 30, "CURRENT BODY")]);
+    h.live.receive([update(5, removed.id, 31)]);
+    // One batch, newest first: the deletion comes before the edit it removes.
+    h.live.receive([update(5, undone.id, 33), undone]);
+    expect(rows(h)).toEqual([]);
+    held.resolve([]);
+    await work;
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(rows(h).map((row) => row.preview)).toEqual([
+      "restored",
+      "CURRENT BODY",
+    ]);
+    await vi.waitFor(() =>
+      expect([...shown].sort()).toEqual(["CURRENT BODY", "restored"]),
+    );
+  } finally {
+    stop();
+    held.resolve([]);
+  }
+});
+
+it("shows a mention whose stored edit was deleted only once that deletion is read", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   const target = addressed(h, "original", 20);
@@ -917,141 +1083,33 @@ it("tombstones a stored edit, then restores its original target body only after 
   const held = new Promise<RelayEvent[]>((resolve) => {
     release = resolve;
   });
+  const tombstoneReads = vi.fn();
   h.query.mockImplementation(async ([filter]) => {
     if (filter?.["#p"]) return [target];
     if (filter?.["#e"]?.includes(target.id))
       return filter.until === undefined ? [edit] : [];
-    if (filter?.["#e"]?.includes(edit.id))
+    if (filter?.["#e"]?.includes(edit.id)) {
+      tombstoneReads();
       return filter.until === undefined ? held : [];
+    }
     return [];
+  });
+  const shown: string[] = [];
+  const stop = h.session.unread.subscribeInbox(() => {
+    shown.push(...rows(h).map((row) => row.preview));
   });
   const work = h.session.inboxFeed.ensure();
   try {
-    await vi.waitFor(() => expect(rows(h)[0]?.preview).toBe("superseded"));
-    expect(h.session.inboxFeed.snapshot()).toMatchObject({
-      status: "loading",
-      incomplete: [target.id],
-    });
+    await vi.waitFor(() => expect(tombstoneReads).toHaveBeenCalled());
+    expect(rows(h)).toEqual([]);
     release([deletion]);
     await work;
     expect(rows(h)[0]?.preview).toBe("original");
-    expect(h.session.inboxFeed.snapshot()).toMatchObject({
-      status: "ready",
-      incomplete: [],
-    });
-  } finally {
-    release([]);
-  }
-});
-
-it("access removal while pre-admission subscriber runs cannot admit the pending target", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const target = addressed(h, "must not appear", 20);
-  const stop = h.session.inboxFeed.subscribe(() => {
-    if (h.session.inboxFeed.snapshot().incomplete.includes(target.id))
-      h.admit([h.alice.pubkey], 30);
-  });
-  try {
-    const work = h.session.inboxFeed.ensure();
-    (await take(h, 9)).resolve([target]);
-    await work;
-    expect(rows(h)).toEqual([]);
-    expect(h.session.inboxFeed.snapshot()).toMatchObject({
-      status: "idle",
-      incomplete: [],
-    });
-    expect(h.query.mock.calls.some(([filters]) => filters[0]?.["#e"])).toBe(
-      false,
-    );
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(shown).not.toContain("superseded");
   } finally {
     stop();
-  }
-});
-
-it("a cache reset fences an old pending edit read and its late result", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const target = addressed(h, "old", 20);
-  let release!: (events: RelayEvent[]) => void;
-  const held = new Promise<RelayEvent[]>((resolve) => {
-    release = resolve;
-  });
-  h.query.mockImplementation(async ([filter]) => {
-    if (filter?.["#p"]) return [target];
-    if (filter?.["#e"]) return held;
-    return [];
-  });
-  const work = h.session.inboxFeed.ensure();
-  try {
-    await vi.waitFor(() =>
-      expect(h.session.inboxFeed.snapshot().incomplete).toEqual([target.id]),
-    );
-    expect(h.session.inboxFeed.snapshot().status).toBe("loading");
-    expect(rows(h)[0]?.preview).toBe("old");
-    await h.clearCache();
-    release([
-      signed(h.alice, {
-        kind: 40003,
-        content: "late",
-        created_at: 21,
-        tags: [
-          ["h", "room"],
-          ["e", target.id],
-        ],
-      }),
-    ]);
-    await work;
-    expect(h.session.inboxFeed.snapshot()).toMatchObject({
-      status: "idle",
-      incomplete: [],
-    });
-    expect(rows(h)).toEqual([]);
-  } finally {
     release([]);
-  }
-});
-
-it("pending exact group member survives verified root regrouping and representative changes", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const root = message(h.viewer, "room", "my root", 15);
-  const reply = message(h.alice, "room", "old reply", 20, [
-    ["p", h.viewer.pubkey],
-    ["e", root.id, "", "reply"],
-  ]);
-  let release!: (events: RelayEvent[]) => void;
-  const held = new Promise<RelayEvent[]>((resolve) => {
-    release = resolve;
-  });
-  h.query.mockImplementation(async ([filter]) => {
-    if (filter?.["#p"]) return [reply];
-    if (filter?.["#e"]) return held;
-    return [];
-  });
-  const work = h.session.inboxFeed.ensure();
-  try {
-    await vi.waitFor(() =>
-      expect(h.session.inboxFeed.snapshot().incomplete).toEqual([reply.id]),
-    );
-    expect(rows(h)[0]).toMatchObject({
-      id: `room:${reply.id}`,
-      messageIds: [reply.id],
-    });
-    h.live.receive([root]);
-    expect(rows(h)[0]).toMatchObject({
-      id: `room:${root.id}`,
-      messageId: reply.id,
-      messageIds: [reply.id],
-    });
-    expect(
-      rows(h)[0]?.messageIds.some((id) =>
-        h.session.inboxFeed.snapshot().incomplete.includes(id),
-      ),
-    ).toBe(true);
-  } finally {
-    release([]);
-    await work;
   }
 });
 
@@ -1071,7 +1129,7 @@ it("a synchronous loading subscriber clears demand without stranding a stale wor
     // Explicitly settle the fixture's aborted request, without a test timeout.
     (await take(h, 9)).resolve([]);
     await cancelled;
-    expect(feed.snapshot()).toMatchObject({ status: "idle", incomplete: [] });
+    expect(feed.snapshot()).toMatchObject({ status: "idle" });
     const fresh = feed.ensure();
     (await take(h, 9)).resolve([]);
     await fresh;
@@ -1081,38 +1139,7 @@ it("a synchronous loading subscriber clears demand without stranding a stale wor
   }
 });
 
-it("retry verifies an old incomplete target even if a new addressed page excludes it", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const old = addressed(h, "old", 20);
-  const newer = Array.from({ length: 50 }, (_, i) =>
-    addressed(h, `new ${i}`, 100 + i),
-  );
-  let attempt = 0;
-  const exactReads: readonly string[][] = [];
-  h.query.mockImplementation(async ([filter]) => {
-    if (filter?.["#p"]) return ++attempt === 1 ? [old] : newer;
-    if (filter?.["#e"] && filter.until === undefined) {
-      (exactReads as string[][]).push([...filter["#e"]]);
-      if (attempt === 1) throw new Error("overlays unavailable");
-    }
-    return [];
-  });
-  await h.session.inboxFeed.ensure();
-  expect(h.session.inboxFeed.snapshot()).toMatchObject({
-    status: "error",
-    incomplete: [old.id],
-  });
-  await h.session.inboxFeed.refresh();
-  expect(h.session.inboxFeed.snapshot()).toMatchObject({
-    status: "ready",
-    incomplete: [],
-  });
-  expect(exactReads[1]).toContain(old.id);
-  expect(exactReads[1]).toHaveLength(51);
-});
-
-it("a non-advancing edit page remains retryable instead of clearing incomplete evidence", async () => {
+it("a non-advancing edit page fails and admits nothing", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   const target = addressed(h, "original", 20);
@@ -1135,12 +1162,9 @@ it("a non-advancing edit page remains retryable instead of clearing incomplete e
   await h.session.inboxFeed.ensure();
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "error",
-    incomplete: [target.id],
+    error: "Inbox message updates did not advance. Retry inbox.",
   });
-  expect(h.session.inboxFeed.snapshot().error).toBe(
-    "Inbox message updates did not advance. Retry inbox.",
-  );
-  expect(h.session.inboxFeed.snapshot().status).not.toBe("ready");
+  expect(rows(h)).toEqual([]);
 });
 
 it("ordinary live receive after cache clearing does not throw from the finite callback fence", async () => {
@@ -1149,112 +1173,6 @@ it("ordinary live receive after cache clearing does not throw from the finite ca
   await h.clearCache();
   expect(() => h.live.receive([addressed(h, "ordinary", 20)])).not.toThrow();
 });
-
-it("a reentrant feed clear during exact pre-admission never publishes the old body", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey, h.alice.pubkey]);
-  const target = addressed(h, "never publish", 20);
-  const feed = h.session.inboxFeed;
-  const observed: string[] = [];
-  const stopUnread = h.session.unread.subscribeInbox(() => {
-    observed.push(...rows(h).map((row) => row.preview));
-  });
-  const stop = feed.subscribe(() => {
-    if (feed.snapshot().incomplete.includes(target.id)) feed.clear();
-  });
-  try {
-    const work = feed.ensure();
-    (await take(h, 9)).resolve([target]);
-    await work;
-    expect(observed).not.toContain("never publish");
-    expect(rows(h)).toEqual([]);
-    expect(feed.snapshot()).toMatchObject({ status: "idle", incomplete: [] });
-  } finally {
-    stop();
-    stopUnread();
-  }
-});
-
-it.each(["disconnect", "unrelated revocation"] as const)(
-  "%s preserves unresolved retained targets and retries them outside the next addressed page",
-  async (change) => {
-    const h = setup();
-    h.admit([h.viewer.pubkey, h.alice.pubkey]);
-    h.live.receive([
-      roster(h.relay, "other", [h.viewer.pubkey], 10),
-      metadata(h.relay, "other", "Other", 10),
-    ]);
-    h.live.state({ status: "connected", routes: [] });
-    const old = addressed(h, "unsettled", 20);
-    const newer = Array.from({ length: 50 }, (_, i) =>
-      addressed(h, `new ${i}`, 100 + i),
-    );
-    const initial = deferred<RelayEvent[]>();
-    const retry = deferred<RelayEvent[]>();
-    const exactReads: readonly string[][] = [];
-    let attempt = 0;
-    h.query.mockImplementation(async ([filter]) => {
-      if (filter?.["#p"]) return ++attempt === 1 ? [old] : newer;
-      if (filter?.["#e"]) {
-        (exactReads as string[][]).push([...filter["#e"]]);
-        return attempt === 1 ? initial.promise : retry.promise;
-      }
-      return [];
-    });
-    const feed = h.session.inboxFeed;
-    const snapshots: { retained: boolean; incomplete: readonly string[] }[] =
-      [];
-    const observe = () =>
-      snapshots.push({
-        retained: rows(h).some((row) => row.messageIds.includes(old.id)),
-        incomplete: feed.snapshot().incomplete,
-      });
-    const stopUnread = h.session.unread.subscribeInbox(observe);
-    const stopFeed = feed.subscribe(observe);
-    const first = feed.ensure();
-    try {
-      await vi.waitFor(() => expect(exactReads).toHaveLength(1));
-      expect(rows(h).map((row) => row.preview)).toContain("unsettled");
-      if (change === "disconnect")
-        h.live.state({ status: "retrying", routes: [] });
-      else h.live.receive([roster(h.relay, "other", [], 30)]);
-      initial.resolve([]);
-      await first;
-      expect(feed.snapshot()).toMatchObject({
-        status: "idle",
-        incomplete: [old.id],
-      });
-      expect(rows(h).map((row) => row.preview)).toContain("unsettled");
-      expect(
-        snapshots.filter(({ retained }) => retained).length,
-      ).toBeGreaterThan(0);
-      expect(
-        snapshots.filter(
-          ({ retained, incomplete }) =>
-            retained && !incomplete.includes(old.id),
-        ),
-      ).toEqual([]);
-      if (change === "disconnect")
-        h.live.state({ status: "connected", routes: [] });
-      const next = feed.refresh();
-      await vi.waitFor(() => expect(exactReads).toHaveLength(2));
-      expect(exactReads[1]).toContain(old.id);
-      expect(exactReads[1]).toHaveLength(51);
-      expect(feed.snapshot().incomplete).toContain(old.id);
-      retry.resolve([]);
-      await next;
-      expect(feed.snapshot()).toMatchObject({
-        status: "ready",
-        incomplete: [],
-      });
-    } finally {
-      stopUnread();
-      stopFeed();
-      initial.resolve([]);
-      retry.resolve([]);
-    }
-  },
-);
 
 it.each([
   ["author", false],
@@ -1349,7 +1267,7 @@ it.each([
     });
     const feed = h.session.inboxFeed;
     await feed.ensure();
-    expect(feed.snapshot()).toMatchObject({ status: "ready", incomplete: [] });
+    expect(feed.snapshot()).toMatchObject({ status: "ready" });
     expect(rows(h)[0]?.preview).toBe("deleted edit");
     const verification = deferred<ArrayBuffer>();
     const digest = await crypto.subtle.digest(
@@ -1370,10 +1288,11 @@ it.each([
       h.live.state({ status: "connected", routes: [] });
       const next = feed.refresh();
       await vi.waitFor(() => expect(tombstoneReads).toBe(2));
-      expect(feed.snapshot()).toMatchObject({
-        status: "loading",
-        incomplete: [target.id],
-      });
+      expect(feed.snapshot().status).toBe("loading");
+      // An edit by the owner counts only while their ownership is verified.
+      expect(rows(h)[0]?.preview).toBe(
+        pendingOwnership ? "original" : "deleted edit",
+      );
       held.resolve([deletion]);
       await next;
       verification.resolve(digest);
@@ -1386,7 +1305,6 @@ it.each([
       expect(rows(h)[0]?.preview).toBe("original");
       expect(feed.snapshot()).toMatchObject({
         status: "ready",
-        incomplete: [],
       });
     } finally {
       held.resolve([]);
@@ -1396,7 +1314,7 @@ it.each([
   },
 );
 
-it("a fully visibility-filtered auxiliary page is incomplete, not a false terminal page", async () => {
+it("a mention with an update this session cannot verify is not shown", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   const target = addressed(h, "original", 20);
@@ -1421,11 +1339,9 @@ it("a fully visibility-filtered auxiliary page is incomplete, not a false termin
     ],
   });
   const mentions = deferred<RelayEvent[]>();
-  const auxiliary: ReadFilter[] = [];
   h.query.mockImplementation(async ([filter]) => {
     if (filter?.["#p"]) return mentions.promise;
     if (filter?.["#e"]?.includes(target.id)) {
-      auxiliary.push(filter);
       if (filter.until === undefined) return [deletion];
       return filter.until === 30 ? [olderEdit] : [];
     }
@@ -1438,26 +1354,17 @@ it("a fully visibility-filtered auxiliary page is incomplete, not a false termin
     expect(rows(h)).toEqual([]);
     mentions.resolve([target]);
     await work;
-    // Fail closed rather than claiming the unadmitted page proved exhaustion.
+    // Fail closed rather than show a body the withheld deletion may remove.
     expect(feed.snapshot()).toMatchObject({
       status: "error",
-      incomplete: [target.id],
       error:
         "Inbox message updates could not be verified for current access. Retry inbox.",
     });
-    expect(rows(h)[0]?.preview).toBe("original");
-    expect(auxiliary).toHaveLength(1);
-    // Existing shared admission can later supply the missing reference. Retry
-    // must then traverse the older applicable update and a real empty terminal.
+    expect(rows(h)).toEqual([]);
+    // Existing shared admission can later supply the missing reference.
     h.live.receive([unretained]);
     await feed.refresh();
-    expect(auxiliary.map((filter) => filter.until)).toEqual([
-      undefined,
-      undefined,
-      30,
-      25,
-    ]);
-    expect(feed.snapshot()).toMatchObject({ status: "ready", incomplete: [] });
+    expect(feed.snapshot()).toMatchObject({ status: "ready" });
     expect(rows(h)).toEqual([]); // Author's bulk deletion is now fully admitted.
   } finally {
     mentions.resolve([]);
@@ -1497,7 +1404,6 @@ it("a signed short-page walk settles edits and checks their deletion dependencie
   expect(pages.map((filter) => filter.until)).toEqual([undefined, 33, 32, 31]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   expect(rows(h)[0]?.preview).toBe("revision 0");
   expect(
@@ -1534,9 +1440,11 @@ it.each(["events", "bytes"] as const)(
     expect(byteSize(edits) > 4 * 1024 * 1024).toBe(budget === "bytes");
     const pageSize = budget === "events" ? 500 : 3;
     const pages: ReadFilter[] = [];
+    const admitted: string[] = [];
     const reader = {
       read: vi.fn(async (filters: readonly ReadFilter[]) => {
         const filter = filters[0];
+        if (filter?.["#p"]) return [target];
         if (!filter?.["#e"]?.includes(target.id)) return [];
         pages.push(filter);
         return edits
@@ -1551,11 +1459,7 @@ it.each(["events", "bytes"] as const)(
       viewer: h.viewer.pubkey,
       channels: h.session.channels,
       reader,
-      async addressedRead(_filter, _signal, prepare) {
-        prepare([target]);
-        return [target];
-      },
-      retainedEvent: (id) => (id === target.id ? target : undefined),
+      admit: (events) => void admitted.push(...events.map(({ id }) => id)),
       retainedEditIds: () => [],
     });
     try {
@@ -1563,9 +1467,9 @@ it.each(["events", "bytes"] as const)(
       expect(pages.length).toBe(budget === "events" ? 5 : 3);
       expect(feed.snapshot()).toMatchObject({
         status: "error",
-        incomplete: [target.id],
         error: "Inbox message updates exceed the read budget. Retry inbox.",
       });
+      expect(admitted).toEqual([]);
       // Failure must be retryable; no blanket pagination rejection may pass.
       pages.length = 0;
       const first = edits[0];
@@ -1575,16 +1479,15 @@ it.each(["events", "bytes"] as const)(
       expect(pages).toHaveLength(2);
       expect(feed.snapshot()).toMatchObject({
         status: "ready",
-        incomplete: [],
       });
-      expect(reader.read.mock.calls.at(-1)?.[0][0]?.["#e"]).toEqual([first.id]);
+      expect(admitted).toEqual([target.id, first.id]);
     } finally {
       feed.dispose();
     }
   },
 );
 
-it("access purge drops denied obligations but retains the still-readable target", async () => {
+it("losing one channel mid-refresh keeps the other's row and drops the late result", async () => {
   const h = setup();
   h.admit([h.viewer.pubkey, h.alice.pubkey]);
   h.live.receive([
@@ -1595,41 +1498,32 @@ it("access purge drops denied obligations but retains the still-readable target"
   const denied = message(h.alice, "other", "denied", 21, [
     ["p", h.viewer.pubkey],
   ]);
-  const held = deferred<RelayEvent[]>();
+  let held: ReturnType<typeof deferred<RelayEvent[]>> | undefined;
   let reads = 0;
   h.query.mockImplementation(async ([filter]) => {
     if (filter?.["#p"]) return [kept, denied];
-    if (filter?.["#e"]) {
-      reads++;
-      return held.promise;
-    }
-    return [];
+    if (!filter?.["#e"]) return [];
+    reads++;
+    return held ? held.promise : [];
   });
   const feed = h.session.inboxFeed;
-  const work = feed.ensure();
+  await feed.ensure();
+  expect(rows(h).map((row) => row.preview)).toEqual(["denied", "kept"]);
+  held = deferred();
+  const work = feed.refresh();
   try {
-    await vi.waitFor(() => expect(reads).toBe(1));
-    expect(feed.snapshot().incomplete).toEqual(
-      expect.arrayContaining([kept.id, denied.id]),
-    );
-    expect(rows(h)).toHaveLength(2);
+    await vi.waitFor(() => expect(reads).toBe(2));
     h.live.receive([roster(h.relay, "other", [], 30)]);
     held.resolve([]);
     await work;
-    expect(rows(h).map((row) => row.messageId)).toEqual([kept.id]);
-    expect(feed.snapshot()).toMatchObject({
-      status: "idle",
-      incomplete: [kept.id],
-    });
-    await h.clearCache();
-    expect(rows(h)).toEqual([]);
-    expect(feed.snapshot().incomplete).toEqual([]);
+    expect(rows(h).map((row) => row.preview)).toEqual(["kept"]);
+    expect(feed.snapshot().status).toBe("idle");
   } finally {
     held.resolve([]);
   }
 });
 
-it.each(["revoke-regrant", "dispose"] as const)(
+it.each(["revoke-regrant", "clearCache", "dispose"] as const)(
   "an auxiliary response cannot re-admit evidence after %s",
   async (change) => {
     const h = setup();
@@ -1658,7 +1552,6 @@ it.each(["revoke-regrant", "dispose"] as const)(
     const work = feed.ensure();
     try {
       await vi.waitFor(() => expect(reads).toBe(1));
-      expect(rows(h)[0]?.preview).toBe("original");
       if (change === "revoke-regrant") {
         h.admit([h.alice.pubkey], 30);
         h.admit([h.viewer.pubkey, h.alice.pubkey], 31);
@@ -1668,7 +1561,6 @@ it.each(["revoke-regrant", "dispose"] as const)(
       expect(rows(h)).toEqual([]);
       expect(feed.snapshot()).toMatchObject({
         status: "idle",
-        incomplete: [],
       });
       expect(reads).toBe(1);
     } finally {
@@ -1737,7 +1629,6 @@ it("retained dependency closure checks live same-channel edit candidates of the 
   ]);
   expect(h.session.inboxFeed.snapshot()).toMatchObject({
     status: "ready",
-    incomplete: [],
   });
   expect(rows(h)[0]?.preview).toBe("newest edit");
 });
@@ -1774,12 +1665,10 @@ it.each(["edit", "delete"] as const)(
     const work = feed.ensure();
     try {
       await vi.waitFor(() => expect(overlayReads).toBe(1));
-      expect(feed.snapshot().incomplete).toContain(old.id);
       hold.resolve([update]);
       await work;
       expect(feed.snapshot()).toMatchObject({
         status: "ready",
-        incomplete: [],
       });
       // A complete feed must not reveal stale content when metadata arrives later.
       h.live.receive([metadata(h.relay, "room", "Room")]);

@@ -804,9 +804,9 @@ function CommunitySearch({
   );
 }
 
-/** Starts the open-channel directory read as search opens, so the Channels
- * tab usually has it by the time it's chosen. The store shares one read, and
- * leaving search lets it finish for next time. */
+/** Warms the open-channel directory as search opens so `#name` links resolve
+ * and typed channel search has a head start. With a persisted directory this
+ * reads only recent changes; leaving search lets it finish for next time. */
 function PreloadDirectory({ channels }: { channels: ChannelQueries }) {
   const ready = useChannelRoster(channels).status === "ready";
   useEffect(() => {

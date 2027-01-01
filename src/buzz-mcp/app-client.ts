@@ -480,9 +480,14 @@ export function appClient(
     },
     remember: async (slug, body, after) => {
       check();
-      await agent.remember(slug, body, after);
-      check();
-      options.remembered?.();
+      try {
+        await agent.remember(slug, body, after);
+        check();
+      } finally {
+        // A write that fails may still be stored, so a read begun before it
+        // is not shared either way.
+        options.remembered?.();
+      }
     },
     agentTypes: async () => {
       check();

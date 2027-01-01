@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 /** One signed-in Builderlab lifetime; never passed to website JavaScript.
  * `federated` is the public NIP-FI session revision; native holds its token. */
@@ -29,6 +29,11 @@ export type BrowserViewProps = Readonly<{
   /** Names the view's tab until the website has a title, and while a hidden
    * tab has not opened it yet. */
   label?: string | undefined;
+  /** Trailing controls rendered inside the browser toolbar. Pure presentation;
+   * rendered inside an error boundary that resets when `url` changes so a
+   * throwing control leaves the live guest intact. Ignored on older hosts that
+   * omit `ctx.browser.supportsActions`. */
+  actions?: ReactNode;
   /** Opens where `builderlab`'s sign-in is renewed, for an app that refused
    * it. Without it, that page offers only Try again. */
   openSignIn?: (() => void) | undefined;
@@ -40,6 +45,12 @@ export interface Browser {
   /** Whether `View` honors `park`. Older hosts omit this marker and always
    * park `storage`-backed guests on unmount. */
   readonly supportsPark?: true;
+  /** Whether `View` renders `actions` inside its toolbar. Older hosts omit
+   * this marker and ignore `actions`. */
+  readonly supportsActions?: true;
+  /** Whether "Open links in your browser" is enabled on this device. Panels
+   * check this before claiming a web link. Older hosts omit this method. */
+  readonly openLinksInBrowser?: () => boolean;
 }
 
 declare module "@deepseek-ai/cordis" {

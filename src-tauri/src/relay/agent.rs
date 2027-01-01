@@ -13,8 +13,8 @@ use secp256k1::{schnorr, schnorr::Signature, Keypair, XOnlyPublicKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, OnceLock, RwLock};
 
 const HEX: &str = "0123456789abcdef";
 fn key(value: &str) -> bool {
@@ -119,8 +119,18 @@ pub(crate) struct AgentEvent {
     pub(crate) content: String,
 }
 const MAX_VERIFIED_SIGNATURES: usize = MEMORY_EVENTS;
+const MAX_OBSERVER_BATCH: usize = 64;
+const MAX_OBSERVER_BATCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CONCURRENT_OBSERVER_CALLS: usize = 4;
 
-type VerifiedSignatureKey = ([u8; 32], [u8; 32], [u8; 64]);
+static OBSERVER_CALL_SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn observer_call_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    OBSERVER_CALL_SLOTS
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_OBSERVER_CALLS)))
+}
+
+pub(crate) type VerifiedSignatureKey = ([u8; 32], [u8; 32], [u8; 64]);
 
 #[derive(Default)]
 struct VerifiedSignatureCache {
@@ -128,35 +138,63 @@ struct VerifiedSignatureCache {
     order: VecDeque<VerifiedSignatureKey>,
 }
 
-static VERIFIED_SIGNATURES: OnceLock<Mutex<VerifiedSignatureCache>> = OnceLock::new();
+static VERIFIED_SIGNATURES: OnceLock<RwLock<VerifiedSignatureCache>> = OnceLock::new();
 
 fn verified_signature_cached(key: &VerifiedSignatureKey) -> bool {
     VERIFIED_SIGNATURES
-        .get_or_init(|| Mutex::new(VerifiedSignatureCache::default()))
-        .lock()
+        .get_or_init(|| RwLock::new(VerifiedSignatureCache::default()))
+        .read()
         .is_ok_and(|cache| cache.seen.contains(key))
 }
 
 fn remember_verified_signature(key: VerifiedSignatureKey) {
+    remember_verified_signatures(std::iter::once(key));
+}
+
+pub(crate) fn remember_verified_signatures(keys: impl IntoIterator<Item = VerifiedSignatureKey>) {
     if let Ok(mut cache) = VERIFIED_SIGNATURES
-        .get_or_init(|| Mutex::new(VerifiedSignatureCache::default()))
-        .lock()
+        .get_or_init(|| RwLock::new(VerifiedSignatureCache::default()))
+        .write()
     {
-        if !cache.seen.insert(key) {
-            return;
-        }
-        cache.order.push_back(key);
-        while cache.seen.len() > MAX_VERIFIED_SIGNATURES {
-            if let Some(oldest) = cache.order.pop_front() {
-                cache.seen.remove(&oldest);
-            } else {
-                break;
+        for key in keys {
+            if !cache.seen.insert(key) {
+                continue;
+            }
+            cache.order.push_back(key);
+            while cache.seen.len() > MAX_VERIFIED_SIGNATURES {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.seen.remove(&oldest);
+                } else {
+                    break;
+                }
             }
         }
     }
 }
 
+fn observer_batch_bytes(events: &[AgentEvent]) -> usize {
+    events.iter().fold(0usize, |acc, event| {
+        let tag_bytes = event
+            .tags
+            .iter()
+            .flat_map(|tag| tag.iter())
+            .fold(0usize, |sum, item| sum.saturating_add(item.len()));
+        acc.saturating_add(event.id.len())
+            .saturating_add(event.pubkey.len())
+            .saturating_add(event.sig.len())
+            .saturating_add(event.content.len())
+            .saturating_add(tag_bytes)
+    })
+}
+
 pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
+    if let Some(cache_key) = verified_checked(event)? {
+        remember_verified_signature(cache_key);
+    }
+    Ok(())
+}
+
+fn verified_checked(event: &AgentEvent) -> Result<Option<VerifiedSignatureKey>> {
     if !key(&event.id)
         || !key(&event.pubkey)
         || event.sig.len() != 128
@@ -169,46 +207,51 @@ pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
     {
         return Err("Invalid agent envelope".into());
     }
-    let bytes = serde_json::to_vec(&(
-        0,
-        &event.pubkey,
-        event.created_at,
-        event.kind,
-        &event.tags,
-        &event.content,
-    ))
+    let mut id_bytes = [0u8; 32];
+    hex::decode_to_slice(&event.id, &mut id_bytes).map_err(|_| "Invalid agent envelope")?;
+    let mut writer = super::HashWriter(Sha256::new());
+    serde_json::to_writer(
+        &mut writer,
+        &(
+            0u8,
+            &event.pubkey,
+            event.created_at,
+            event.kind,
+            &event.tags,
+            &event.content,
+        ),
+    )
     .map_err(|_| "Invalid agent envelope")?;
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    if hex_digest(&digest) != event.id {
+    let digest: [u8; 32] = writer.0.finalize().into();
+    if digest != id_bytes {
         return Err("Invalid agent envelope".into());
     }
-    let pubkey = event
-        .pubkey
-        .parse::<XOnlyPublicKey>()
-        .map_err(|_| "Invalid agent envelope")?;
-    let sig = event
-        .sig
-        .parse::<Signature>()
-        .map_err(|_| "Invalid agent envelope")?;
-    let cache_key = (digest, pubkey.to_byte_array(), sig.to_byte_array());
+    let mut pubkey_bytes = [0u8; 32];
+    let mut sig_bytes = [0u8; 64];
+    hex::decode_to_slice(&event.pubkey, &mut pubkey_bytes).map_err(|_| "Invalid agent envelope")?;
+    hex::decode_to_slice(&event.sig, &mut sig_bytes).map_err(|_| "Invalid agent envelope")?;
+    let cache_key = (digest, pubkey_bytes, sig_bytes);
     if verified_signature_cached(&cache_key) {
-        return Ok(());
+        return Ok(None);
     }
+    let pubkey =
+        XOnlyPublicKey::from_byte_array(pubkey_bytes).map_err(|_| "Invalid agent envelope")?;
+    let sig = Signature::from_byte_array(sig_bytes);
     sig.verify(&digest, &pubkey)
         .map_err(|_| "Invalid agent envelope")?;
-    remember_verified_signature(cache_key);
-    Ok(())
+    Ok(Some(cache_key))
 }
 fn hex_digest(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(bytes)
 }
 pub(crate) fn exact(event: &AgentEvent, name: &str, value: &str) -> bool {
-    let tags: Vec<_> = event
+    let mut tags = event
         .tags
         .iter()
-        .filter(|tag| tag.first().map(String::as_str) == Some(name))
-        .collect();
-    tags.len() == 1 && tags[0].len() == 2 && tags[0][1] == value
+        .filter(|tag| tag.first().map(String::as_str) == Some(name));
+    tags.next()
+        .is_some_and(|tag| tag.len() == 2 && tag[1] == value)
+        && tags.next().is_none()
 }
 fn single_memory_tag(event: &AgentEvent, name: &str, value: &str) -> bool {
     let mut tags = event
@@ -220,24 +263,109 @@ fn single_memory_tag(event: &AgentEvent, name: &str, value: &str) -> bool {
         && tags.next().is_none()
 }
 #[tauri::command]
-pub(crate) async fn relay_agent_observer(
+pub(crate) async fn relay_agent_observer_batch(
     host: tauri::State<'_, IdentityHost>,
     community: String,
-    event: AgentEvent,
-) -> Result<Value> {
+    events: Vec<AgentEvent>,
+) -> Result<Vec<Option<Value>>> {
     origin(&community)?;
-    decode_observer_with_host(&host, event).await
+    if events.len() > MAX_OBSERVER_BATCH || observer_batch_bytes(&events) > MAX_OBSERVER_BATCH_BYTES
+    {
+        return Err("Observer batch is too large".into());
+    }
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    decode_observer_batch_with_host(&host, events).await
 }
 
+#[cfg(test)]
 pub(crate) async fn decode_observer_with_host(
     host: &IdentityHost,
     event: AgentEvent,
 ) -> Result<Value> {
+    decode_observer_batch_with_host(host, vec![event])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| "Invalid observer envelope".into())
+}
+
+pub(crate) async fn decode_observer_batch_with_host(
+    host: &IdentityHost,
+    events: Vec<AgentEvent>,
+) -> Result<Vec<Option<Value>>> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    let permit = Arc::clone(observer_call_slots())
+        .acquire_owned()
+        .await
+        .map_err(|_| "Observer decoding could not complete")?;
     host.with_conversations(move |conversations, viewer| {
-        if event.kind != 24200 {
-            return Err("Invalid observer envelope".into());
+        let _permit = permit;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Invalid clock")?
+            .as_secs();
+        // Validate envelopes and signatures before touching the owner's secret key
+        // or conversation-key LRU, so invalid events cannot force ECDH or evict peers.
+        let validated = super::parallel_map(&events, |event| {
+            if !conversations.is_current() || event.kind != 24200 {
+                return None;
+            }
+            validate_archive_envelope_checked(viewer, event, false, now).ok()
+        });
+        if !conversations.is_current() {
+            return Err("Signing out".into());
         }
-        decode_archive_with_conversations(conversations, viewer, &event, false)
+        let mut new_sigs = Vec::new();
+        let mut keys = HashMap::new();
+        for (event, valid) in events.iter().zip(&validated) {
+            let Some(maybe_sig) = valid else {
+                continue;
+            };
+            if let Some(sig) = *maybe_sig {
+                new_sigs.push(sig);
+            }
+            if !conversations.is_current() {
+                return Err("Signing out".into());
+            }
+            if keys.contains_key(event.pubkey.as_str()) {
+                continue;
+            }
+            match conversations.conversation_key(&event.pubkey) {
+                Ok(conversation) => {
+                    keys.insert(event.pubkey.as_str(), conversation);
+                }
+                Err(_) if !conversations.is_current() => return Err("Signing out".into()),
+                Err(_) => {}
+            }
+        }
+        if !new_sigs.is_empty() {
+            remember_verified_signatures(new_sigs);
+        }
+        let decrypt_items: Vec<Option<(&AgentEvent, &[u8; 32])>> = events
+            .iter()
+            .zip(&validated)
+            .map(|(event, valid)| {
+                valid.as_ref()?;
+                keys.get(event.pubkey.as_str())
+                    .map(|conv| (event, &***conv))
+            })
+            .collect();
+        let frames = super::parallel_map(&decrypt_items, |item| {
+            if !conversations.is_current() {
+                return None;
+            }
+            let (event, conversation) = (*item)?;
+            decrypt_archive_payload(conversation, event).ok()
+        });
+        if !conversations.is_current() {
+            return Err("Signing out".into());
+        }
+        Ok(frames)
     })
     .await
 }
@@ -347,11 +475,22 @@ pub(crate) fn decode_archive_with_conversations(
 }
 
 fn validate_archive_envelope(viewer: &str, event: &AgentEvent, history: bool) -> Result<()> {
-    verified(event)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Invalid clock")?
         .as_secs();
+    if let Some(sig) = validate_archive_envelope_checked(viewer, event, history, now)? {
+        remember_verified_signature(sig);
+    }
+    Ok(())
+}
+
+fn validate_archive_envelope_checked(
+    viewer: &str,
+    event: &AgentEvent,
+    history: bool,
+    now: u64,
+) -> Result<Option<VerifiedSignatureKey>> {
     if !matches!(event.kind, 24200 | 44200)
         || !exact(event, "p", viewer)
         || !exact(event, "agent", &event.pubkey)
@@ -363,7 +502,7 @@ fn validate_archive_envelope(viewer: &str, event: &AgentEvent, history: bool) ->
     {
         return Err("Invalid observer envelope".into());
     }
-    Ok(())
+    verified_checked(event)
 }
 
 fn decrypt_archive_payload(conversation: &[u8; 32], event: &AgentEvent) -> Result<Value> {
@@ -1767,7 +1906,7 @@ mod tests {
             agent
         );
         let mut wrong_kind = observer.clone();
-        wrong_kind.kind = 30174;
+        wrong_kind.kind = 44200;
         resign(&mut wrong_kind, &agent_secret);
         assert!(decode_observer_with_host(&identity, wrong_kind)
             .await
@@ -2434,5 +2573,139 @@ mod tests {
 
         event.id = "0".repeat(64);
         assert!(verified(&event).is_err());
+    }
+
+    #[tokio::test]
+    async fn decode_observer_batch_preserves_order_and_isolates_invalid() {
+        let viewer_secret = [9u8; 32];
+        let viewer = secp256k1::Keypair::from_secret_key(
+            &secp256k1::SecretKey::from_secret_bytes(viewer_secret).unwrap(),
+        )
+        .x_only_public_key()
+        .0
+        .to_string();
+        let viewer_pk = NostrPublicKey::from_hex(&viewer).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let make_frame = |index: usize, salt: u8| -> AgentEvent {
+            let mut secret = [0u8; 32];
+            secret[0] = ((index + 1) & 0xff) as u8;
+            secret[1] = (((index + 1) >> 8) & 0xff) as u8;
+            secret[31] = 0x55;
+            let pubkey = secp256k1::Keypair::from_secret_key(
+                &secp256k1::SecretKey::from_secret_bytes(secret).unwrap(),
+            )
+            .x_only_public_key()
+            .0
+            .to_string();
+            let sk = NostrSecretKey::from_slice(&secret).unwrap();
+            let conv = ConversationKey::derive(&sk, &viewer_pk).unwrap();
+            let plaintext = format!(r#"{{"seq":{index}}}"#);
+            let mut nonce = [0u8; 32];
+            nonce[0] = (index & 0xff) as u8;
+            nonce[1] = salt;
+            nonce[2] = 7;
+            let ciphertext = STANDARD.encode(
+                nip44::v2::encrypt_to_bytes_with_nonce(&conv, plaintext.as_bytes(), nonce).unwrap(),
+            );
+            let mut ev = signed_event(
+                &secret,
+                24200,
+                vec![
+                    vec!["p".into(), viewer.clone()],
+                    vec!["agent".into(), pubkey],
+                    vec!["frame".into(), "telemetry".into()],
+                ],
+                ciphertext,
+            );
+            ev.created_at = now;
+            resign(&mut ev, &secret);
+            ev
+        };
+
+        // Build 24 events (>= PARALLEL_VERIFY_MIN) and tamper slots 3, 10, 17.
+        let mut events: Vec<AgentEvent> = (0..24).map(|i| make_frame(i, 1)).collect();
+        for slot in [3, 10, 17] {
+            events[slot].content.push('x');
+        }
+
+        let identity = IdentityHost::fixture_with_secret(viewer_secret);
+        let decoded = decode_observer_batch_with_host(&identity, events.clone())
+            .await
+            .unwrap();
+        assert_eq!(decoded.len(), 24);
+        for (i, slot) in decoded.iter().enumerate() {
+            if matches!(i, 3 | 10 | 17) {
+                assert!(slot.is_none(), "slot {i} must be rejected");
+            } else {
+                let frame = slot.as_ref().expect("valid slot must decode");
+                assert_eq!(frame["id"], events[i].id);
+                assert_eq!(frame["plaintext"], format!(r#"{{"seq":{i}}}"#));
+            }
+        }
+
+        // Empty batch succeeds without error.
+        assert!(decode_observer_batch_with_host(&identity, Vec::new())
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Command-level boundary enforcement: 64 events / 2 MiB accepted, +1 rejected.
+        use tauri::Manager as _;
+        let app = tauri::test::mock_builder()
+            .manage(identity.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<IdentityHost>();
+        let community = "https://relay.example.org".to_owned();
+        let at_count: Vec<AgentEvent> = (0..MAX_OBSERVER_BATCH).map(|i| make_frame(i, 3)).collect();
+        let accepted = relay_agent_observer_batch(state.clone(), community.clone(), at_count)
+            .await
+            .unwrap();
+        assert_eq!(accepted.len(), MAX_OBSERVER_BATCH);
+        assert!(accepted.iter().all(Option::is_some));
+
+        let over_count: Vec<AgentEvent> =
+            (0..=MAX_OBSERVER_BATCH).map(|i| make_frame(i, 4)).collect();
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), over_count)
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
+        let mut at_bytes = make_frame(0, 5);
+        let base_bytes =
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)) - at_bytes.content.len();
+        at_bytes.content = "a".repeat(MAX_OBSERVER_BATCH_BYTES - base_bytes);
+        assert_eq!(
+            observer_batch_bytes(std::slice::from_ref(&at_bytes)),
+            MAX_OBSERVER_BATCH_BYTES
+        );
+        assert_eq!(
+            relay_agent_observer_batch(state.clone(), community.clone(), vec![at_bytes.clone()])
+                .await
+                .unwrap(),
+            vec![None]
+        );
+        let mut over_bytes = at_bytes;
+        over_bytes.content.push('a');
+        assert_eq!(
+            relay_agent_observer_batch(state, community, vec![over_bytes])
+                .await
+                .unwrap_err(),
+            "Observer batch is too large"
+        );
+
+        // Sign-out rejects batch decoding without leaking plaintext.
+        identity.close();
+        assert!(
+            decode_observer_batch_with_host(&identity, vec![make_frame(0, 2)])
+                .await
+                .is_err()
+        );
     }
 }

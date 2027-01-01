@@ -565,7 +565,7 @@ it("ignores message data over 16 KiB", () => {
   expect(matches(message(padded(16 * 1024 + 1)))).toBe(false);
 });
 
-it("registers a create shortcut that opens the Webhooks page where a gateway is advertised", async () => {
+it("registers a create shortcut that opens the Integrations page where a gateway is advertised", async () => {
   const register = vi.fn();
   const open = vi.fn(async () => ({ status: "opened" }));
   apply({
@@ -587,7 +587,7 @@ it("registers a create shortcut that opens the Webhooks page where a gateway is 
   const shortcut = register.mock.calls[0]?.[0];
   expect(shortcut).toMatchObject({
     id: "create-webhook",
-    title: "Create a webhook",
+    title: "Create an integration",
   });
   expect(shortcut.when()).toBe(false);
   await vi.waitFor(() => expect(shortcut.when()).toBe(true));

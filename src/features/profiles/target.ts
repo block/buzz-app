@@ -3,8 +3,10 @@ import {
   historySelectionKey,
   type HistorySelection,
 } from "../agents/history-presentation";
-import { ByteLru, PROFILE_CACHE_BASE } from "../relay/budget";
-import { npubEncode, decode } from "nostr-tools/nip19";
+import { explicitProfileIds, profileKey } from "../relay/profile-links";
+import { npubEncode } from "nostr-tools/nip19";
+
+export { explicitProfileIds, profileKey };
 
 /** Public identity locator, not a relay hint or an authority claim. */
 export function profileTarget(
@@ -31,47 +33,6 @@ export function profilePanelKey(target: string): string | undefined {
   return profileAgentHint(target)
     ? target.slice("buzz:agent-profile:".length)
     : profileKey(target);
-}
-
-// Collection and rendering share the same public key decoded from a link.
-// A null entry remembers a failed checksum.
-const profileKeys = new ByteLru<string | null>(PROFILE_CACHE_BASE, 128 * 1024);
-
-/** Public message/composer input must never supply an app-local avatar hint. */
-export function profileKey(target: string): string | undefined {
-  // nostr:npub1 plus 52 payload characters and six checksum characters.
-  if (target.length !== 69) return undefined;
-  const cached = profileKeys.get(target);
-  if (cached !== undefined) return cached ?? undefined;
-  if (!/^nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(target))
-    return undefined;
-  const key = decodeProfileKey(target);
-  profileKeys.set(target, key ?? null);
-  return key;
-}
-
-function decodeProfileKey(target: string) {
-  try {
-    const decoded = decode(target.slice(6));
-    // nip19 does not check an npub's payload length.
-    return decoded.type === "npub" && /^[0-9a-f]{64}$/.test(decoded.data)
-      ? decoded.data
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
-
-/** Profile lookup candidates only. Markdown decides which links render. */
-export function* explicitProfileIds(content: string) {
-  if (content.includes("nostr:npub1")) {
-    for (const [target] of content.matchAll(explicitProfileLinks)) {
-      const key = profileKey(target);
-      if (key) yield key;
-    }
-  }
 }
 
 /** App-local Activity destination, never a public identity or authority
@@ -134,7 +95,8 @@ export function openProfileTranscript(
   if (focus?.length) transcriptFocus.set(opening, focus);
   const opened = open(target);
   if (!opened) {
-    transcriptRequests.delete(base);
+    for (const [asked, request] of transcriptRequests)
+      if (request.opening === opening) transcriptRequests.delete(asked);
     transcriptFocus.delete(opening);
   }
   changed();
@@ -170,6 +132,50 @@ export function claimProfileTranscript(target: string): number | undefined {
   const opening = transcriptRequests.get(target)?.opening;
   if (transcriptRequests.delete(target)) changed();
   return opening;
+}
+/** Hands the transcript `from`'s opening asked for to `to`, shown instead. */
+export function moveProfileTranscript(from: string, to: string) {
+  const base = profileHistoryBase(from);
+  const request = transcriptRequests.get(base);
+  if (!request) return;
+  transcriptRequests.delete(base);
+  transcriptRequests.set(to, request);
+}
+/** One conversation's transcript of an agent this app runs, as an app-local
+ * destination: never a public identity or an authority claim. */
+export type TranscriptAddress = Readonly<{
+  agent: string;
+  /** Absent for the one session a community-scoped agent keeps. */
+  channelId?: string | undefined;
+  rootId?: string | undefined;
+  /** A session started outside any conversation, such as a timer's. */
+  key?: string | undefined;
+}>;
+export function transcriptTarget(address: TranscriptAddress): string {
+  const { agent, channelId, rootId, key } = address;
+  const query = new URLSearchParams({
+    agent,
+    ...(channelId && { channel: channelId }),
+    ...(rootId && { root: rootId }),
+    ...(key && { key }),
+  });
+  return `buzz:transcript?${query}`;
+}
+export function transcriptAddress(
+  target: string,
+): TranscriptAddress | undefined {
+  if (!target.startsWith("buzz:transcript?")) return undefined;
+  const query = new URLSearchParams(target.slice("buzz:transcript?".length));
+  const address = {
+    agent: query.get("agent") ?? "",
+    channelId: query.get("channel") ?? undefined,
+    rootId: query.get("root") ?? undefined,
+    key: query.get("key") ?? undefined,
+  };
+  return /^[a-f0-9]{64}$/.test(address.agent) &&
+    transcriptTarget(address) === target
+    ? address
+    : undefined;
 }
 /** A config version inspector within the existing owned-agent profile. */
 export function profileHistoryRoute(target: string) {

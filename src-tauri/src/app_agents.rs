@@ -1993,11 +1993,30 @@ pub(crate) async fn app_agent_remember(
     body: Option<String>,
     after: u64,
 ) -> Result<Value, String> {
-    let (agent, key, evidence) = state.signer(pubkey, relay).await?;
-    let signed = agent.memory(&key, &slug, body.as_deref(), after)?;
+    let (agent, key, evidence) = state.signer(pubkey, relay).await.map_err(not_stored)?;
+    let signed = agent
+        .memory(&key, &slug, body.as_deref(), after)
+        .map_err(not_stored)?;
+    let request =
+        agent_post_request(&agent, &key, evidence.header(), &signed).map_err(not_stored)?;
     evidence
-        .run(true, post(&agent, &key, evidence.header(), signed))
+        .run(true, async {
+            post_receipt(request, signed).await.map_err(memory_error)
+        })
         .await
+}
+
+/// Starts the error of a memory write that certainly was not stored, so the
+/// memory tools can say so (`memory-write.ts`).
+fn not_stored(message: String) -> String {
+    format!("Not stored: {message}")
+}
+
+fn memory_error(error: PostError) -> String {
+    match error {
+        PostError::Refused(message) | PostError::Retryable(message) => not_stored(message),
+        PostError::Uncertain(message) => message,
+    }
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for
@@ -3001,6 +3020,10 @@ mod tests {
             check_post_receipt(limited, "post-id"),
             Err(PostError::Retryable(_))
         ));
+        let said = |body, id| check_post_receipt(body, id).map_err(memory_error);
+        assert!(said(blocked, "post-id").is_err_and(|error| error.starts_with("Not stored: ")));
+        assert!(said(limited, "post-id").is_err_and(|error| error.starts_with("Not stored: ")));
+        assert!(said(blocked, "other-id").is_err_and(|error| !error.starts_with("Not stored: ")));
         assert!(matches!(
             check_post_receipt(blocked, "other-id"),
             Err(PostError::Uncertain(_))

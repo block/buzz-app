@@ -7,6 +7,7 @@ import { type MinimizedMessage, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   ActivityDisclosure,
   ExpandedActivityGroupContext,
@@ -3314,7 +3315,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
   );
 }
 
-const noSubscribe = () => () => {};
 const none: readonly never[] = [];
 
 type RowAction = ReturnType<
@@ -3603,7 +3603,6 @@ const actionOrder = (action: MessageAction) =>
 // A group this host does not know, from a newer plugin, joins the default.
 const actionGroup = ({ group }: MessageAction): MessageActionGroup =>
   group === "primary" || group === "share" ? group : "more";
-const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>
   [...list.querySelectorAll<HTMLMediaElement>("audio, video")].some(
@@ -3666,15 +3665,9 @@ function useThreadAgents(
   const [state, joined = ""] = work.split(/:(.*)/s);
   const typers = joined ? joined.split(",") : [];
   const hasWork = typers.length > 0;
-  const getLibrary = (hasWork && session?.agentChoices.snapshot) || noLibrary;
-  const library = useSyncExternalStore(
-    (hasWork && session?.agentChoices.subscribe) || noSubscribe,
-    getLibrary,
-    getLibrary,
-  );
+  const identities = useAgentIdentities(session, hasWork);
   return {
-    agents:
-      library?.identities.filter(({ pubkey }) => typers.includes(pubkey)) ?? [],
+    agents: identities.filter(({ pubkey }) => typers.includes(pubkey)),
     waiting: state === "waiting",
   };
 }

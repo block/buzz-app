@@ -923,8 +923,8 @@ fn isolated_agent_ipc_probe() {
             serde_json::json!({"community": "https://relay.test", "agent": public}),
         ),
         (
-            "relay_agent_observer",
-            serde_json::json!({"community": "https://relay.test", "event": {"id": "bad"}}),
+            "relay_agent_observer_batch",
+            serde_json::json!({"community": "https://relay.test", "events": []}),
         ),
         (
             "relay_agent_control",
@@ -2538,11 +2538,18 @@ fn file_downloads_need_a_safe_name_and_bounded_raw_bytes() {
             "{name}"
         );
     }
-    let name = "Ada%20%F0%9F%A4%96.agent.png";
-    assert_eq!(
-        save(name, InvokeBody::Json(serde_json::json!({}))),
-        "File body must be raw bytes"
-    );
+    for name in [
+        "Ada%20%F0%9F%A4%96.agent.png",
+        "Crew.team.png",
+        "Crew.team.json",
+    ] {
+        assert_eq!(
+            save(name, InvokeBody::Json(serde_json::json!({}))),
+            "File body must be raw bytes",
+            "{name}"
+        );
+    }
+    let name = "Ada.agent.png";
     assert_eq!(save(name, InvokeBody::Raw(Vec::new())), "Invalid file");
     assert_eq!(
         save(name, InvokeBody::Raw(vec![0; FILE_DOWNLOAD_MAX + 1])),
@@ -2599,6 +2606,9 @@ fn download_names_are_safe_and_collisions_do_not_overwrite() {
     assert_eq!(snapshot.file_name().unwrap(), "Ada.agent.png");
     let again = save_download(&dir, "Ada.agent.png", b"second").unwrap();
     assert_eq!(again.file_name().unwrap(), "Ada (1).agent.png");
+    save_download(&dir, "Crew.team.png", b"first").unwrap();
+    let again = save_download(&dir, "Crew.team.png", b"second").unwrap();
+    assert_eq!(again.file_name().unwrap(), "Crew (1).team.png");
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -5269,10 +5279,13 @@ mod federated_header {
                 (*method).into(),
                 body.map(str::to_owned),
                 None,
+                None,
             )
             .await
             .unwrap();
-            assert_eq!(response.status, 200);
+            let (status, _headers, verified, _body) = decode_relay_ipc_frame(response);
+            assert_eq!(status, 200);
+            assert!(!verified);
         }
         let heads = server.heads().await;
         for ((method, path, body), head) in routes.iter().zip(&heads) {
@@ -5313,6 +5326,7 @@ mod federated_header {
                 community.origin.to_string(),
                 path.into(),
                 "GET".into(),
+                None,
                 None,
                 None,
             )
@@ -6132,4 +6146,153 @@ fn event_kind_refuses_aliases_the_relay_would_narrow_to_a_leave() {
     for event in [r#"{"kind":-1}"#, r#"{"kind":1.0}"#, r#"{"kind":"1"}"#, "{}"] {
         assert!(kind(event).is_err(), "{event}");
     }
+}
+
+fn decode_relay_ipc_frame(
+    response: tauri::ipc::Response,
+) -> (u16, BTreeMap<String, String>, bool, String) {
+    use tauri::ipc::IpcResponse;
+    let tauri::ipc::InvokeResponseBody::Raw(bytes) = response.body().unwrap() else {
+        panic!("expected binary relay_http frame");
+    };
+    let meta_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&bytes[4..4 + meta_len]).expect("valid metadata json");
+    let status = meta["status"].as_u64().unwrap() as u16;
+    let headers: BTreeMap<String, String> =
+        serde_json::from_value(meta["headers"].clone()).unwrap();
+    let verified = meta["verified"].as_bool().unwrap();
+    let body = String::from_utf8(bytes[4 + meta_len..].to_vec()).unwrap();
+    (status, headers, verified, body)
+}
+
+#[tokio::test]
+async fn relay_http_verifies_query_in_rust_binary_frame_and_rejects_tampering() {
+    use crate::federated_identity::testing::{community, reply};
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+    use nostr::key::Keys;
+    use tauri::Manager;
+
+    let keys = Keys::generate();
+    let events: Vec<serde_json::Value> = (0..24)
+        .map(|i| {
+            let ev = EventBuilder::new(Kind::Custom(9), format!("message {i}"))
+                .tags([Tag::parse(["h", "chan-1"]).unwrap()])
+                .finalize(&keys)
+                .unwrap();
+            serde_json::to_value(ev).unwrap()
+        })
+        .collect();
+    let valid_json = serde_json::to_string(&events).unwrap();
+
+    // Tampered copy of the last event paired with a relay-spoofed header.
+    let mut tampered = events.clone();
+    tampered[events.len() - 1]["content"] = serde_json::json!("tampered payload");
+    let tampered_json = serde_json::to_string(&tampered).unwrap();
+    let spoofed_reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Buzz-Verified: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        tampered_json.len(),
+        tampered_json
+    );
+
+    let single = serde_json::to_string(&events[0]).unwrap();
+    let dup_key_json = format!(
+        "[{}]",
+        single.replacen(
+            r#""content":"message 0""#,
+            r#""content":"message 0","content":"evil""#,
+            1
+        )
+    );
+    // Array-encoded tuple with valid fields in struct order must not verify.
+    let array_event_json = serde_json::to_string(&serde_json::json!([[
+        events[0]["id"],
+        events[0]["pubkey"],
+        events[0]["created_at"],
+        events[0]["kind"],
+        events[0]["tags"],
+        events[0]["content"],
+        events[0]["sig"],
+    ]]))
+    .unwrap();
+
+    let community = community(false).await;
+    let app = tauri::test::mock_builder()
+        .manage(community.host.clone())
+        .manage(community.fi.clone())
+        .build(crate::app_context())
+        .unwrap();
+    let server = community.serve(vec![
+        reply("200 OK", &valid_json), // 1. /query verify_events=true
+        reply("200 OK", &valid_json), // 2. /profiles/search verify_events=true
+        reply("200 OK", &valid_json), // 3. /query verify_events=None
+        reply("500 Internal Server Error", &valid_json), // 4. non-200 status
+        spoofed_reply,                // 5. tampered + spoofed header
+        reply("200 OK", &dup_key_json), // 6. duplicate JSON key
+        reply("200 OK", &array_event_json), // 7. array-encoded event
+        reply("200 OK", r#"{"items":[]}"#), // 8. non-array JSON
+    ]);
+
+    let call = |path: &str, verify_events: Option<bool>| {
+        relay_http(
+            app.state(),
+            app.state(),
+            community.origin.to_string(),
+            path.into(),
+            "POST".into(),
+            Some("[]".into()),
+            None,
+            verify_events,
+        )
+    };
+
+    let (status, _, verified, body) =
+        decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(verified);
+    assert_eq!(body, valid_json);
+
+    let (status, _, verified, _) =
+        decode_relay_ipc_frame(call("/profiles/search", Some(true)).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(verified);
+
+    let (status, _, verified, _) = decode_relay_ipc_frame(call("/query", None).await.unwrap());
+    assert_eq!(status, 200);
+    assert!(!verified);
+
+    let (status, _, verified, _) =
+        decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+    assert_eq!(status, 500);
+    assert!(!verified);
+
+    for _ in 0..4 {
+        let (status, _, verified, _) =
+            decode_relay_ipc_frame(call("/query", Some(true)).await.unwrap());
+        assert_eq!(status, 200);
+        assert!(!verified);
+    }
+    assert_eq!(server.heads().await.len(), 8);
+
+    // Streaming deserialization bounds reject excessive tags and event counts during parsing.
+    let excess_tags = format!(
+        r#"[{{"id":"{}","pubkey":"{}","created_at":1,"kind":9,"tags":[{}],"content":"","sig":"{}"}}]"#,
+        "a".repeat(64),
+        "b".repeat(64),
+        vec!["[]"; MAX_QUERY_VERIFY_TAG_SLOTS + 1].join(","),
+        "c".repeat(128),
+    );
+    assert!(deserialize_bounded_event_array(&excess_tags).is_err());
+    let excess_events = format!(
+        "[{}]",
+        vec![single.as_str(); MAX_QUERY_VERIFY_EVENTS + 1].join(",")
+    );
+    assert!(!verify_event_array_json(
+        &excess_events,
+        &std::sync::atomic::AtomicBool::new(false),
+    ));
+    assert!(!verify_event_array_json(
+        &valid_json,
+        &std::sync::atomic::AtomicBool::new(true),
+    ));
 }

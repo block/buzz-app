@@ -45,7 +45,7 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { isSteppingConversation } from "./conversation-rows";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview, RowPreviewText } from "../inbox/InboxRow";
+import { RowPreviewText } from "../inbox/InboxRow";
 import { withMentionedIds } from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
@@ -62,7 +62,6 @@ const noMentions = { content: "", mentions: [] };
 function ActivityRow({
   item,
   noun,
-  previewId,
   session,
   agents,
   onOpen,
@@ -70,9 +69,6 @@ function ActivityRow({
 }: {
   item: ThreadActivityItem | MentionActivityItem;
   noun: "thread" | "mention";
-  /** A message whose body Activity must not show until its edits and
-   * deletions are checked. */
-  previewId?: string;
   session: RelaySession;
   agents: readonly string[];
   onOpen(): void;
@@ -89,12 +85,6 @@ function ActivityRow({
     profile?.name ?? displayId.slice(0, 10),
   );
   const name = item.workflowOwnerId ? workflowLabel(resolved) : resolved;
-  const feed = useSyncExternalStore(
-    session.inboxFeed.subscribe,
-    session.inboxFeed.snapshot,
-    session.inboxFeed.snapshot,
-  );
-  const incomplete = incompletePreview(feed, [previewId]);
   const descriptionId = useId();
   const isAgent =
     agents.includes(item.authorId) ||
@@ -154,21 +144,19 @@ function ActivityRow({
                 </span>
               </span>
               <span id={descriptionId} className={styles.activityItemPreview}>
-                {incomplete ?? (
-                  <RowPreviewText
-                    message={{
-                      messageId:
-                        "messageId" in item
-                          ? item.messageId
-                          : item.latestMessageId,
-                      channelId: item.channelId,
-                      authorId: item.authorId,
-                      content: item.preview,
-                    }}
-                    mentions={item.previewMentions ?? noMentions}
-                    session={session}
-                  />
-                )}
+                <RowPreviewText
+                  message={{
+                    messageId:
+                      "messageId" in item
+                        ? item.messageId
+                        : item.latestMessageId,
+                    channelId: item.channelId,
+                    authorId: item.authorId,
+                    content: item.preview,
+                  }}
+                  mentions={item.previewMentions ?? noMentions}
+                  session={session}
+                />
               </span>
             </span>
           }
@@ -792,7 +780,6 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
               key={mention.messageId}
               item={mention}
               noun="mention"
-              previewId={mention.messageId}
               session={session}
               agents={activeAgents}
               onOpen={() => {

@@ -46,6 +46,7 @@ import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import {
+  Fragment,
   type FocusEvent,
   type ReactNode,
   startTransition,
@@ -426,7 +427,7 @@ export type MediaReplyBox = Readonly<{
 /** Whether this panel can show a reply box that starts from the viewer's
  * latest message, asked as a lookup for it would start: access, the preference
  * and the kind of conversation can change while it is open. */
-function useReplyBox({
+export function useThreadReplyBox({
   session,
   channelId,
   soloConversation,
@@ -448,7 +449,7 @@ function useReplyBox({
   return useCallback(() => current.current(), []);
 }
 function RetainedThreadPanel(props: ThreadPanelProps) {
-  const replyBox = useReplyBox(props);
+  const replyBox = useThreadReplyBox(props);
   type Opening = {
     view: ThreadView;
     messageId: string;
@@ -748,8 +749,9 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         </div>
       )}
       {opening ? (
-        <ThreadMessages
+        <ThreadBody
           {...props}
+          mainComposer
           replyBox={replyBox}
           key={opening.revision}
           view={opening.view}
@@ -814,7 +816,7 @@ function OwnedThreadPanel({
   handover,
 }: ThreadPanelProps) {
   const captureReading = useRef<CaptureReading>(undefined);
-  const replyBox = useReplyBox({ session, channelId, soloConversation });
+  const replyBox = useThreadReplyBox({ session, channelId, soloConversation });
   const [view, setView] = useState<ThreadView>();
   const [error, setError] = useState<string>();
   useSheetReady(!!error);
@@ -916,7 +918,8 @@ function OwnedThreadPanel({
       />
     </div>
   ) : view ? (
-    <ThreadMessages
+    <ThreadBody
+      mainComposer
       replyBox={replyBox}
       intro={intro}
       body={body}
@@ -956,14 +959,40 @@ function OwnedThreadPanel({
       onSend={onSend}
       onResolvedRoot={onResolvedRoot}
       onOpenLink={onOpenLink}
-      onOpenMediaReview={onOpenMediaReview}
+      {...(onOpenMediaReview && { onOpenMediaReview })}
       canOpenLink={canOpenLink}
     />
   ) : (
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
-function ThreadMessages({
+type ThreadBodyProps = Omit<
+  ThreadPanelProps,
+  | "retainThread"
+  | "handover"
+  | "continues"
+  | "tabbed"
+  | "close"
+  | "parent"
+  | "headerActions"
+  | "onDifferentThread"
+  | "onRetryNavigation"
+> & {
+  replyBox: MediaReplyBox["latestOwn"];
+  view: ThreadView;
+  reading?: ThreadReading | undefined;
+  captureReading?: RefObject<CaptureReading | undefined> | undefined;
+  /** Only the panel that claimed the workspace draft may offer it here. */
+  mainComposer?: boolean;
+  /** Keep the reader hidden and unread until the incoming route lands. */
+  routePending?: boolean | undefined;
+  /** A failed same-thread link leaves the current reader usable. */
+  selectionFailure?: SelectionFailure | undefined;
+};
+
+/** Shared reader and composer. The host owns the view's lifetime, navigation,
+ * header and dismissal. Changing the surrounding frame must not reopen it. */
+export function ThreadBody({
   localOnly,
   intro,
   body,
@@ -1008,59 +1037,9 @@ function ThreadMessages({
   onResolvedRoot,
   routePending,
   replyBox,
-}: {
-  replyBox: MediaReplyBox["latestOwn"];
-  localOnly?: boolean | undefined;
-  intro?: ReactNode;
-  body?: ThreadPanelProps["body"];
-  trailing?: ThreadPanelProps["trailing"];
-  subthreadId?: string | undefined;
-  sourceThreadId?: ThreadPanelProps["sourceThreadId"];
-  threadRootId?: ThreadPanelProps["threadRootId"];
-  onResolvedRoot?: ThreadPanelProps["onResolvedRoot"];
-  /** A route to this reader is on its way: until it lands, a reader not yet
-   * shown stays hidden and unread rather than showing a place the route
-   * replaces. */
-  routePending?: boolean | undefined;
-  /** A same-thread link that couldn't open; the current thread stays usable. */
-  selectionFailure?: SelectionFailure | undefined;
-  /** Solo agents answer at top level, so a Solo thread is read-only. */
-  soloConversation?: boolean | undefined;
-  conversationKind?: ConversationKind | undefined;
-  disabled?: boolean | undefined;
-  extensions?: ConversationExtensions | undefined;
-  session: RelaySession;
-  scope: string;
-  channelId: string;
-  channelName: string;
-  messageId: string;
-  view: ThreadView;
-  /** Where the reader this one replaces left the thread. */
-  reading?: ThreadReading | undefined;
-  captureReading?: RefObject<CaptureReading | undefined> | undefined;
-  replyRequest?: number | undefined;
-  focusRequest?: number | undefined;
-  autoFocus?: ThreadPanelProps["autoFocus"];
-  active?: boolean | undefined;
-  shown?: ThreadPanelProps["shown"];
-  revealSelected?: boolean | undefined;
-  revealReply?: ThreadPanelProps["revealReply"];
-  /** Reveal an inline target without taking focus from its host. */
-  revealFocus?: boolean | undefined;
-  revealRequest?: number | undefined;
-  latestRequest?: AbortSignal | undefined;
-  unreadRequest?: ThreadPanelProps["unreadRequest"];
-  requireReadyRoot?: boolean | undefined;
-  onDraftSaved?: ThreadPanelProps["onDraftSaved"];
-  onSend?: ThreadPanelProps["onSend"];
-  navigation?: PageNavigation | undefined;
-  linkNavigation?: ThreadPanelProps["linkNavigation"];
-  composerOpening?: ThreadPanelProps["composerOpening"];
-  opening?: ThreadPanelProps["opening"];
-  onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
-  onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"];
-  canOpenLink?: ((target: string) => boolean) | undefined;
-}) {
+  mainComposer = false,
+}: ThreadBodyProps) {
+  const DraftBoundary = mainComposer ? MainComposer : Fragment;
   const channelAccess = useListedChannel(
     session.channels,
     channelId,
@@ -3726,7 +3705,7 @@ function ThreadMessages({
         />
       )}
       {composerRoot && (
-        <MainComposer>
+        <DraftBoundary>
           <MessageComposer
             evidenceOwner={hostComposerProvenance}
             onFocusedRemoval={focusArchivedHistory}
@@ -3803,7 +3782,7 @@ function ThreadMessages({
               setSent(id);
             }}
           />
-        </MainComposer>
+        </DraftBoundary>
       )}
       {arrivalAnnouncement}
     </MessageEditScope>

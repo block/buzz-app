@@ -595,3 +595,258 @@ html[data-keyboard-navigation] .card:focus-visible {
     animation: none;
   }
 }
+
+/* --- Full-frame 4 → 6 → 8 grid progression across 1X / 2X / 3X --- */
+.grid[data-density="cards"] {
+  --cards-cols: 4;
+  grid-template-columns: repeat(var(--cards-cols), minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+@container (width < 60rem) {
+  .grid[data-density="cards"] {
+    --cards-cols: 3;
+  }
+}
+@container (width < 40rem) {
+  .grid[data-density="cards"] {
+    --cards-cols: 2;
+  }
+}
+@container (width < 24rem) {
+  .grid[data-density="cards"] {
+    --cards-cols: 1;
+  }
+}
+
+.grid[data-density="compact"] {
+  --compact-cols: 6;
+  grid-template-columns: repeat(var(--compact-cols), minmax(0, 1fr));
+  gap: var(--space-2h);
+}
+
+@container (width < 60rem) {
+  .grid[data-density="compact"] {
+    --compact-cols: 4;
+  }
+}
+@container (width < 40rem) {
+  .grid[data-density="compact"] {
+    --compact-cols: 3;
+  }
+}
+@container (width < 24rem) {
+  .grid[data-density="compact"] {
+    --compact-cols: 2;
+  }
+}
+
+.grid[data-density="dense"] {
+  --dense-cols: 8;
+  grid-template-columns: repeat(var(--dense-cols), minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+@container (width < 60rem) {
+  .grid[data-density="dense"] {
+    --dense-cols: 6;
+  }
+}
+@container (width < 46rem) {
+  .grid[data-density="dense"] {
+    --dense-cols: 4;
+  }
+}
+@container (width < 30rem) {
+  .grid[data-density="dense"] {
+    --dense-cols: 3;
+  }
+}
+@container (width < 20rem) {
+  .grid[data-density="dense"] {
+    --dense-cols: 2;
+  }
+}
+
+/* 2X and 3X inherit 1X's native ambient blurred portrait backdrop, grain,
+   surface, and selection elevation as the single visual source of truth,
+   scaled proportionally so portraits and typography stay razor-sharp at 6× and 8×. */
+.agentCard[data-density="compact"] {
+  --profile-backdrop-mask: linear-gradient(
+    to bottom,
+    black,
+    22%,
+    transparent 78%
+  );
+  --profile-backdrop-filter: blur(28px) saturate(3.6);
+  --profile-backdrop-scale: 1.9;
+  --profile-backdrop-opacity: 0.56;
+  min-height: 8.5rem;
+  gap: var(--space-2);
+  justify-content: flex-end;
+  padding: var(--space-4) var(--space-3) var(--space-3);
+}
+
+.agentCard[data-density="compact"]:is(
+  [aria-selected="true"],
+  [data-selected="true"]
+) {
+  --profile-backdrop-opacity: 0.7;
+}
+
+.agentCard[data-density="compact"] .portrait {
+  position: relative;
+  width: 4rem;
+  height: 4rem;
+}
+
+.agentCard[data-density="compact"]
+  .portrait:has(
+    > /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */ :global(
+        .buzz-avatar-status
+      )
+  ) {
+  width: 3rem;
+  height: 3rem;
+}
+
+.agentCard[data-density="compact"] .identity {
+  gap: var(--space-1);
+}
+
+.agentCard[data-density="compact"] .name {
+  font-size: var(--text-label-sm);
+}
+
+.agentCard[data-density="compact"] .detail {
+  min-height: 0;
+  font-size: var(--text-caption);
+}
+
+.agentCard[data-density="dense"] {
+  --profile-backdrop-mask: linear-gradient(
+    to bottom,
+    black,
+    18%,
+    transparent 66%
+  );
+  --profile-backdrop-filter: blur(20px) saturate(3.2);
+  --profile-backdrop-scale: 1.8;
+  --profile-backdrop-opacity: 0.46;
+  min-height: 5.5rem;
+  gap: var(--space-1);
+  justify-content: flex-end;
+  padding: var(--space-2) var(--space-1h) var(--space-1h);
+  border-radius: var(--radius-row, var(--radius-container));
+}
+
+.agentCard[data-density="dense"]:is(
+  [aria-selected="true"],
+  [data-selected="true"]
+) {
+  --profile-backdrop-opacity: 0.62;
+}
+
+.agentCard[data-density="dense"] .portrait {
+  position: relative;
+  width: 3rem;
+  height: 3rem;
+}
+
+.agentCard[data-density="dense"]
+  .portrait:has(
+    > /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */ :global(
+        .buzz-avatar-status
+      )
+  ) {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.agentCard[data-density="dense"] .identity {
+  gap: var(--space-half);
+}
+
+.agentCard[data-density="dense"] .name {
+  font-size: var(--text-caption);
+  line-height: 1.25;
+}
+
+.agentCard[data-density="dense"] .detail {
+  min-height: 0;
+  gap: var(--space-1);
+  font-size: var(--text-caption);
+  line-height: 1.25;
+}
+
+.denseBestie {
+  position: absolute;
+  top: var(--space-1h);
+  left: var(--space-1h);
+  display: inline-flex;
+  align-items: center;
+  color: var(--affordance-accent-prominent);
+  pointer-events: none;
+  line-height: 1;
+}
+
+.quickActions {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-half);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast, 140ms) var(--ease-out, ease);
+  z-index: 2;
+}
+
+.agentCard:hover .quickActions,
+.agentCard:focus-within .quickActions,
+.agentCard:is([aria-selected="true"], [data-selected="true"]) .quickActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.statusDot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 0 0 1.5px var(--interaction-fill);
+}
+
+.statusDot[data-status="working"] {
+  background: var(--status-online);
+}
+
+.statusDot[data-status="attention"] {
+  background: var(--status-away);
+}
+
+.statusDot[data-status="error"] {
+  background: var(--surface-status-danger);
+}
+
+.statusDot[data-status="elsewhere"] {
+  background: var(--surface-panel);
+  border: 1.5px solid var(--text-tertiary);
+  box-sizing: border-box;
+}
+
+@media (hover: none) {
+  .agentCard:is([aria-selected="true"], [data-selected="true"]) .quickActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quickActions {
+    transition: none;
+  }
+}

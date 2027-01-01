@@ -671,6 +671,9 @@ it("opens the side panel with the type's tabs and the app's Settings and Memory 
     "Your agents",
     "Your teams",
     "Marketplace",
+    "1X",
+    "2X",
+    "3X",
     "AAda",
     "Reply",
     "Memory",
@@ -8465,4 +8468,175 @@ it("reads the archive again when Your agents shows its retained profile again", 
     view.unmount();
     archive.dispose();
   }
+});
+
+it("switches between Cards, Compact, and Dense modes, persists per scope, and exposes quick actions", async () => {
+  const user = userEvent.setup();
+  const ada = agent("Ada", 1);
+  const bea = agent("Bea", 2);
+  const opened: unknown[] = [];
+  const navigator = {
+    open: vi.fn(async (target: unknown) => {
+      opened.push(target);
+      return { ok: true };
+    }),
+    snapshot: () => ({
+      entry: {
+        id: "entry-1",
+        target: {
+          version: 1,
+          kind: "page",
+          pluginId: "buzz.agents",
+          pageId: "agents",
+        },
+      },
+    }),
+  } as unknown as Navigation;
+  const channelsList = {
+    status: "ready" as const,
+    channels: [
+      {
+        id: "dm-ada",
+        channelType: "dm",
+        archived: false,
+        participants: [ada.pubkey],
+      },
+    ],
+  };
+  const choicesSnapshot = {
+    status: "ready" as const,
+    identities: [{ pubkey: ada.pubkey }, { pubkey: bea.pubkey }],
+    selectable: [{ pubkey: ada.pubkey }, { pubkey: bea.pubkey }],
+    archives: { status: "unavailable" as const, archived: [] },
+  };
+  const archivesSnapshot = { status: "ready" as const, archived: [] };
+  const profilesMap = new Map([
+    [
+      ada.pubkey,
+      {
+        name: "Ada Lovelace",
+        username: "ada_dev",
+        about: "Builds analytical engines and crisp code reviews",
+      },
+    ],
+    [
+      bea.pubkey,
+      {
+        name: "Bea",
+        username: "bea_ops",
+        about: "Runs release pipelines",
+      },
+    ],
+  ]);
+  const session = {
+    archives: {
+      snapshot: () => archivesSnapshot,
+      subscribe: () => () => {},
+      ensure: () => () => {},
+      refresh: async () => {},
+    },
+    profiles: {
+      snapshot: () => profilesMap,
+      subscribe: () => () => {},
+    },
+    channels: {
+      ensureList: () => () => {},
+      subscribeList: () => () => {},
+      list: () => channelsList,
+    },
+    directMessages: {
+      available: true,
+      open: vi.fn(async () => "dm-ada"),
+    },
+    agentChoices: {
+      snapshot: () => choicesSnapshot,
+      subscribe: () => () => {},
+      retain: () => () => {},
+    },
+  };
+  const relaySnapshot = {
+    status: "ready" as const,
+    generation: 1,
+    scope: "https://community.example.org:viewer-1",
+    origin: "https://community.example.org",
+    viewer: "viewer-1",
+    session,
+  };
+  const relay = {
+    snapshot: () => relaySnapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+
+  const view = setup([ada, bea]);
+  view.rerender(
+    <AgentsPage agents={view.agents} relay={relay} navigator={navigator} />,
+  );
+
+  // Switcher is visible with 1X selected by default.
+  const denseTab = screen.getByRole("tab", { name: "3X" });
+  expect(screen.getByRole("tab", { name: "1X" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  await user.click(denseTab);
+  expect(denseTab).toHaveAttribute("aria-selected", "true");
+  expect(
+    readView(
+      "https://community.example.org:viewer-1",
+      "agents:density",
+      "cards",
+    ),
+  ).toBe("dense");
+
+  // Centered live search filters by @handle and profile about (multi-word AND).
+  const searchInput = screen.getByRole("searchbox", { name: "Search agents" });
+  await user.type(searchInput, "@ada_dev analytical");
+  expect(screen.getByRole("gridcell", { name: "Ada" })).toBeInTheDocument();
+  expect(screen.queryByRole("gridcell", { name: "Bea" })).toBeNull();
+
+  // No-match state offers a one-click reset.
+  await user.clear(searchInput);
+  await user.type(searchInput, "nonexistent-agent");
+  expect(screen.getByText("No matching agents")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(screen.getByRole("gridcell", { name: "Bea" })).toBeInTheDocument();
+
+  const adaTile = screen.getByRole("gridcell", { name: "Ada" });
+  // Quick-action DM button opens the existing DM directly.
+  await user.click(
+    within(adaTile).getByRole("button", { name: "Message Ada" }),
+  );
+  await waitFor(() =>
+    expect(opened).toContainEqual({
+      version: 1,
+      kind: "conversation",
+      channelId: "dm-ada",
+      scope: {
+        viewer: "viewer-1",
+        communityOrigin: "https://community.example.org",
+      },
+    }),
+  );
+
+  // Quick-action Settings button opens Ada's details side panel.
+  await user.click(
+    within(adaTile).getByRole("button", { name: "Settings for Ada" }),
+  );
+  expect(adaTile).toHaveAttribute("aria-selected", "true");
+
+  // 2X (compact) mode also switches, persists, and keeps the overflow actions menu.
+  await user.click(screen.getByRole("tab", { name: "2X" }));
+  expect(
+    readView(
+      "https://community.example.org:viewer-1",
+      "agents:density",
+      "cards",
+    ),
+  ).toBe("compact");
+  expect(
+    within(screen.getByRole("gridcell", { name: "Ada" })).getByRole("button", {
+      name: "Actions for Ada",
+    }),
+  ).toBeInTheDocument();
 });

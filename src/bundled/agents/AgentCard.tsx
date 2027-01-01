@@ -14,6 +14,7 @@ import type { AvatarPlayRequest } from "../../features/profiles/avatar-play";
 import { usePlayWhilePointedAt } from "../../features/profiles/use-pointed-play";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import type { AgentGridDensity } from "./agent-density";
 import styles from "./AgentCard.module.css";
 import { PackedAgentAvatar } from "./PackedAgentAvatar";
 
@@ -96,8 +97,11 @@ export function AgentCardBackdrop({
 export function AgentCard({
   agent,
   community,
+  density = "cards",
   detail,
   icon,
+  statusDot,
+  quickActions,
   isBestie,
   celebrateBestie,
   onBestieCelebrated,
@@ -105,6 +109,8 @@ export function AgentCard({
   menu,
   ...props
 }: Omit<ComponentProps<"div">, "className" | "children"> & {
+  /** Layout density: default native cards (`cards` / 1X), compact (`compact` / 2X), or 8-across dense (`dense` / 3X). */
+  density?: AgentGridDensity | undefined;
   /** Marks the explicitly saved Bestie without adding another card action. */
   isBestie?: boolean;
   celebrateBestie?: boolean;
@@ -114,77 +120,111 @@ export function AgentCard({
   /** One line under the name, such as its model. */
   detail?: ReactNode;
   icon?: ReactNode;
+  /** Optional quiet-by-default status dot on the avatar corner (dense/compact). */
+  statusDot?: "working" | "attention" | "error" | "elsewhere" | undefined;
+  /** Hover/focus quick actions (e.g. DM & Settings) in dense/compact modes. */
+  quickActions?: ReactNode;
   /** Actions below the detail. */
   children?: ReactNode;
   menu?: ReactNode;
 }) {
   const [play, point] = usePlayWhilePointedAt(props);
+  const isDense = density === "dense";
   return (
-    <div {...props} {...point} className={`${styles.card} ${styles.agentCard}`}>
+    <div
+      {...props}
+      {...point}
+      data-density={density === "cards" ? undefined : density}
+      data-bestie={isBestie ? "true" : undefined}
+      className={`${styles.card} ${styles.agentCard}`}
+    >
       <AgentCardBackdrop agent={agent} community={community} />
-      {isBestie && (
-        <span
-          className={`${styles.bestie} buzz-button`}
-          data-variant="glass-clear"
-          data-size="sm"
-          aria-hidden="true"
-          data-celebrating={celebrateBestie || undefined}
-        >
-          <span className="buzz-button-label">
-            <span
-              className={styles.bestieStars}
-              data-accent="bee"
-              data-color-mode="light"
-            >
-              <span
-                className={styles.bestieStar}
-                onAnimationEnd={(event) => {
-                  if (event.target === event.currentTarget)
-                    onBestieCelebrated?.();
-                }}
-              >
-                <StarFilledIcon size={16} />
-              </span>
-              {celebrateBestie && (
-                <>
-                  <StarFilledIcon className={styles.bestieSpark} size={10} />
-                  <StarFilledIcon className={styles.bestieSpark} size={9} />
-                  <span
-                    className={`${styles.bestieSpark} ${styles.bestieDot}`}
-                  />
-                  <span
-                    className={`${styles.bestieSpark} ${styles.bestieDot}`}
-                  />
-                  <svg
-                    className={`${styles.bestieSpark} ${styles.bestieTriangle}`}
-                    viewBox="0 0 12 12"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M5.1 1.5Q6 0 6.9 1.5L11 9Q12 11 10 11H2Q0 11 1 9Z"
-                      fill="currentColor"
-                    />
-                  </svg>
-                  <svg
-                    className={`${styles.bestieSpark} ${styles.bestieTriangle}`}
-                    viewBox="0 0 12 12"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M5.1 1.5Q6 0 6.9 1.5L11 9Q12 11 10 11H2Q0 11 1 9Z"
-                      fill="currentColor"
-                    />
-                  </svg>
-                </>
-              )}
-            </span>
-            Bestie
+      {isBestie &&
+        (isDense ? (
+          <span
+            className={styles.denseBestie}
+            data-accent="bee"
+            data-color-mode="light"
+            aria-hidden="true"
+            title="Bestie"
+          >
+            <StarFilledIcon size={13} />
           </span>
-        </span>
+        ) : (
+          <span
+            className={`${styles.bestie} buzz-button`}
+            data-variant="glass-clear"
+            data-size="sm"
+            aria-hidden="true"
+            data-celebrating={celebrateBestie || undefined}
+          >
+            <span className="buzz-button-label">
+              <span
+                className={styles.bestieStars}
+                data-accent="bee"
+                data-color-mode="light"
+              >
+                <span
+                  className={styles.bestieStar}
+                  onAnimationEnd={(event) => {
+                    if (event.target === event.currentTarget)
+                      onBestieCelebrated?.();
+                  }}
+                >
+                  <StarFilledIcon size={16} />
+                </span>
+                {celebrateBestie && (
+                  <>
+                    <StarFilledIcon className={styles.bestieSpark} size={10} />
+                    <StarFilledIcon className={styles.bestieSpark} size={9} />
+                    <span
+                      className={`${styles.bestieSpark} ${styles.bestieDot}`}
+                    />
+                    <span
+                      className={`${styles.bestieSpark} ${styles.bestieDot}`}
+                    />
+                    <svg
+                      className={`${styles.bestieSpark} ${styles.bestieTriangle}`}
+                      viewBox="0 0 12 12"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M5.1 1.5Q6 0 6.9 1.5L11 9Q12 11 10 11H2Q0 11 1 9Z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                    <svg
+                      className={`${styles.bestieSpark} ${styles.bestieTriangle}`}
+                      viewBox="0 0 12 12"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M5.1 1.5Q6 0 6.9 1.5L11 9Q12 11 10 11H2Q0 11 1 9Z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </>
+                )}
+              </span>
+              {density === "cards" && "Bestie"}
+            </span>
+          </span>
+        ))}
+      {quickActions && (
+        <div className={styles.quickActions} data-card-control="">
+          {quickActions}
+        </div>
       )}
-      {menu && <div className={styles.menu}>{menu}</div>}
+      {!quickActions && menu && <div className={styles.menu}>{menu}</div>}
       <span className={styles.portrait} aria-hidden="true">
         <AgentPortrait agent={agent} community={community} play={play} />
+        {statusDot && (
+          <span
+            className={styles.statusDot}
+            data-status={statusDot}
+            aria-hidden="true"
+          />
+        )}
       </span>
       <span className={styles.identity}>
         <span className={`${styles.name} text-label`}>{agent.name}</span>

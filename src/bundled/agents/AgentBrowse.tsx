@@ -261,7 +261,7 @@ function SharedAgentList({
         {teams.length > 0 && (
           <section aria-label="Teams">
             <InlineHeader title="Teams" />
-            <div className={cardStyles.grid}>
+            <div className={cardStyles.grid} data-density="cards">
               {teams.map(({ listing, positions }) => {
                 const { id, owner, team } = listing;
                 const sharer = sharers.profile(owner)?.name;
@@ -301,7 +301,7 @@ function SharedAgentList({
         {results.length > 0 && (
           <section aria-label="Agents">
             {teams.length > 0 && <InlineHeader title="Agents" />}
-            <div className={cardStyles.grid}>
+            <div className={cardStyles.grid} data-density="cards">
               {results.map(({ agent, positions }) => {
                 const sharer = sharers.profile(agent.owner)?.name;
                 return (

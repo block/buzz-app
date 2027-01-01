@@ -279,16 +279,75 @@
   }
 }
 
-/* Each tab's content, centered in the inventory column. */
+/* Primary nav row: true 3-column grid so Search stays mathematically centered
+   between the panel tabs and the right-aligned density/create controls. */
+.toolbarWrap {
+  container-type: inline-size;
+  min-width: 0;
+}
+.toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(14rem, 22rem) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 2.5rem;
+}
+.toolbar[data-no-search] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.toolbarTabs {
+  justify-self: start;
+  min-width: 0;
+}
+.toolbarSearch {
+  justify-self: center;
+  width: 100%;
+  max-width: 22rem;
+  min-width: 0;
+}
+.toolbarActions {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+@container (width < 56rem) {
+  .toolbar:not([data-no-search]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .toolbar:not([data-no-search]) .toolbarTabs {
+    order: 1;
+  }
+  .toolbar:not([data-no-search]) .toolbarActions {
+    order: 2;
+  }
+  .toolbar:not([data-no-search]) .toolbarSearch {
+    order: 3;
+    flex: 1 1 100%;
+    max-width: 28rem;
+    margin-inline: auto;
+  }
+}
+
+/* Each tab's content, centered in the inventory column.
+   Locked to one consistent architectural frame across 1X / 2X / 3X so toggling
+   density never shifts the tabs, centered search bar, or controls under the cursor. */
 .content {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-4);
   width: 100%;
-  max-width: 48rem;
+  max-width: min(100%, 76rem);
   margin-inline: auto;
-  padding: clamp(var(--space-4), 6vh, calc(var(--space-16) + var(--space-4)))
-    var(--space-6) var(--space-8);
+  padding: var(--space-4) var(--space-6) var(--space-8);
 }
 .typeLabel {
   display: inline-flex;

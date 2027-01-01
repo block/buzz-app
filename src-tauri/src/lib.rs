@@ -1905,6 +1905,81 @@ mod tests {
         TitleBarFillFrame, TitleBarFrame,
     };
 
+    #[tokio::test]
+    async fn community_plugin_import_signs_discovery_and_hides_proxy_errors() {
+        use super::federated_identity::testing::{community, reply};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use serde_json::json;
+        use tauri::Manager as _;
+
+        let community = community(false).await;
+        let credentials = super::credential_service::CredentialService::test_fixture(
+            community.host.clone(),
+            community.fi.clone(),
+        );
+        let app = tauri::test::mock_builder()
+            .manage(super::Imports::default())
+            .manage(community.host.clone())
+            .manage(community.fi.clone())
+            .manage(credentials)
+            .manage(super::PluginManager(Err("No plugin storage".into())))
+            .build(super::app_context())
+            .unwrap();
+        let repository = community
+            .origin
+            .join(&format!("/git/{}/repo", "a".repeat(64)))
+            .unwrap();
+        let server = community.serve(vec![
+            reply(
+                "200 OK",
+                r#"{"supported_extensions":["buzz-git-exact-proof"]}"#,
+            ),
+            reply("401 Unauthorized", "{}"),
+        ]);
+        let error = super::plugin_import_git(
+            app.state(),
+            app.state(),
+            app.state(),
+            app.state(),
+            app.state(),
+            repository.to_string(),
+            String::new(),
+            None,
+            Some(true),
+            None,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .expect("the community refused the clone");
+        assert_eq!(error, "Git could not read the protected repository");
+
+        let heads = server.heads().await;
+        let request = &heads[1];
+        let suffix = "/info/refs?service=git-upload-pack";
+        assert!(request.starts_with(&format!("GET {}{suffix} ", repository.path())));
+        community.assert_carried(request);
+        let proof = request
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .unwrap()
+            .1
+            .trim()
+            .strip_prefix("Nostr ")
+            .unwrap();
+        let bytes = STANDARD.decode(proof).unwrap();
+        let event: nostr::event::Event = serde_json::from_slice(&bytes).unwrap();
+        event.verify().unwrap();
+        let proof = json!(event);
+        assert_eq!(proof["kind"], 27235);
+        assert_eq!(proof["pubkey"], community.host.viewer().await.unwrap());
+        let tags = proof["tags"].as_array().unwrap();
+        assert!(tags.contains(&json!(["method", "GET"])));
+        assert!(tags.contains(&json!(["u", format!("{repository}{suffix}")])));
+    }
+
     #[test]
     fn git_checks_never_acquire_or_replace_the_import_slot() {
         use tauri::Manager as _;

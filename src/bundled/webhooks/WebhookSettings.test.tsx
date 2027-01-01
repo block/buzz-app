@@ -122,6 +122,7 @@ async function setup({
   reads = {},
   origin = "wss://relay.example.org",
   creating = true,
+  savesPolicy = true,
 }: {
   status?: string;
   gateway?: boolean;
@@ -134,8 +135,10 @@ async function setup({
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
+  savesPolicy?: boolean | "fails" | "saves but fails";
 } = {}) {
   const requests: AuthenticatedRequest[] = [];
+  const addPolicies = new Map<string, string>();
   const replies: Record<string, object> = {
     [REGISTER]: { agent_pubkey: AGENT },
     [ATTEST]: { status: "ACTIVE" },
@@ -143,6 +146,13 @@ async function setup({
   const identity = {
     request: vi.fn(async (request: AuthenticatedRequest) => {
       requests.push(request);
+      const { agent_pubkey, channel_add_policy } = JSON.parse(
+        request.body ?? "{}",
+      );
+      if (channel_add_policy && savesPolicy && savesPolicy !== "fails")
+        addPolicies.set(agent_pubkey, channel_add_policy);
+      if (channel_add_policy && typeof savesPolicy === "string")
+        return { status: 500, headers: {}, body: "Relay didn't confirm it" };
       return {
         status: 200,
         headers: {},
@@ -286,7 +296,21 @@ async function setup({
     },
     memberAdministration,
     readRemote: vi.fn(async ([filter]: Record<string, unknown>[]) => {
-      const { kinds, artifact } = must(filter);
+      const { kinds, artifact, authors } = must(filter);
+      if ((kinds as number[])[0] === 10100)
+        return (authors as string[]).flatMap((pubkey) => {
+          const policy = addPolicies.get(pubkey);
+          return policy
+            ? [
+                {
+                  kind: 10100,
+                  pubkey,
+                  created_at: 1,
+                  content: JSON.stringify({ channel_add_policy: policy }),
+                },
+              ]
+            : [];
+        });
       if ((kinds as number[])[0] !== 0)
         return artifact === "current" ? subscriptions : [];
       if (!(await step("sources"))) throw new Error("Source read failed");
@@ -2191,4 +2215,120 @@ it("deletes the registration without archiving a shared source", async () => {
     expect(webhookGateway.deleteIntegration).toHaveBeenCalledTimes(1),
   );
   expect(session.archives.request).not.toHaveBeenCalled();
+});
+
+const reuse = () => screen.findByRole("switch", { name: "List for reuse" });
+const policiesSent = (requests: readonly AuthenticatedRequest[]) =>
+  requests
+    .filter((request) => request.path === ATTEST)
+    .map((request) => JSON.parse(request.body ?? "").channel_add_policy);
+const subscribing = {
+  revision: 1,
+  config: { ...savedConfig, delivery_mode: "channel_subscriptions" },
+};
+
+it.each([true, "saves but fails"] as const)(
+  "shares a new integration only when asked, and never one whose caller picks the channel (%s)",
+  async (savesPolicy) => {
+    const { requests } = await setup({ savesPolicy });
+    await ready();
+    const share = () =>
+      screen.queryByRole("checkbox", { name: /List for reuse/ });
+    fireEvent.click(must(share()));
+    toggleRouting();
+    expect(share()).toBeNull();
+    toggleRouting();
+    create();
+    await waitFor(() => expect(delivery()).toContain("Integration created"));
+    expect(policiesSent(requests)).toEqual([undefined, "anyone"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+it.each([
+  [false, /didn’t save it/],
+  ["fails", /HTTP 500: Relay didn't confirm it/],
+] as const)(
+  "creates the integration but says so when sharing it wasn't saved (%s)",
+  async (savesPolicy, reason) => {
+    await setup({ savesPolicy });
+    await ready();
+    fireEvent.click(screen.getByRole("checkbox", { name: /List for reuse/ }));
+    create();
+    await waitFor(() => expect(delivery()).toContain("Integration created"));
+    expect(screen.getByRole("alert").textContent).toMatch(reason);
+  },
+);
+
+it.each([true, "saves but fails"] as const)(
+  "lets the owner share an existing integration and stop sharing it (%s)",
+  async (savesPolicy) => {
+    const { requests } = await setup({
+      savesPolicy,
+      creating: false,
+      profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+      registrations: [
+        { ...registration("pagerduty", AGENT), settings: subscribing },
+      ],
+    });
+    const control = await reuse();
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(control);
+    await screen.findByText(/Everyone sees it/);
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(control);
+    await screen.findByText(/only you can add it to more channels/);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(policiesSent(requests)).toEqual(["anyone", "owner_only"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+it.each([
+  [false, /didn’t save it/],
+  ["fails", /HTTP 500: Relay didn't confirm it/],
+] as const)(
+  "doesn't claim an integration is shared when the sign-in server ignores or fails to save it (%s)",
+  async (savesPolicy, reason) => {
+    await setup({
+      creating: false,
+      savesPolicy,
+      profiles: [profile(AGENT, "PagerDuty prod", VIEWER)],
+      registrations: [
+        { ...registration("pagerduty", AGENT), settings: subscribing },
+      ],
+    });
+    const control = await reuse();
+    await waitFor(() => expect(disabled(control)).toBe(false));
+    fireEvent.click(control);
+    expect((await screen.findByRole("alert")).textContent).toMatch(reason);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+  },
+);
+
+it("doesn't offer sharing for someone else's sender or a caller-routed one", async () => {
+  await setup({
+    creating: false,
+    profiles: [
+      profile(AGENT, "Caller routed", VIEWER),
+      profile(SHARED, "Shared sender", OTHER_OWNER),
+    ],
+    registrations: [
+      {
+        ...registration("caller", AGENT),
+        settings: { revision: 1, config: savedConfig },
+      },
+      { ...registration("shared", SHARED), settings: subscribing },
+    ],
+  });
+  for (const name of [/Caller routed/, /Shared sender/]) {
+    fireEvent.click(
+      await within(integrations()).findByRole("button", { name }),
+    );
+    const detail = screen.getByRole("region", { name: "Integration detail" });
+    within(detail).getByRole("heading", { name });
+    expect(within(detail).queryByRole("switch")).toBeNull();
+  }
 });

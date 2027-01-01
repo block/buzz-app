@@ -2110,7 +2110,12 @@ it("keeps importing the rest after one fails, and clears the failure on a retry"
   ).not.toBeInTheDocument();
 });
 
-it("tells same-named agents to import apart by their last run, else their keys", async () => {
+it("tells same-named agents to import apart by their last run, else their keys", async ({
+  onTestFinished,
+}) => {
+  // Last-run labels include the year once the calendar year changes.
+  vi.setSystemTime(new Date(2026, 8, 1, 12));
+  onTestFinished(() => void vi.useRealTimers());
   const user = userEvent.setup();
   const { agents } = setup([]);
   agents.portable.mockResolvedValue({

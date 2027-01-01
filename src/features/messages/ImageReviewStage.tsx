@@ -229,7 +229,7 @@ export function ImageReviewStage({
         !(target instanceof Element) ||
         (!viewer.contains(target) && !modalHasBodyFocus) ||
         target.closest(
-          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"]',
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [data-panel-resize]',
         ) ||
         (target.closest('[role="dialog"]') &&
           target.closest('[role="dialog"]') !== viewer)

@@ -498,7 +498,8 @@ test("comment actions revealed while the drawer slides realign when it settles",
       const observer = new MutationObserver(() => {
         if (viewer.hasAttribute("data-comments-hidden")) return;
         observer.disconnect();
-        const slide = drawer
+        // The dock around the drawer is what slides.
+        const slide = drawer.parentElement
           .getAnimations()
           .find((animation) => animation.transitionProperty === "transform");
         slide.pause();
@@ -547,7 +548,9 @@ test("comment actions revealed while the drawer slides realign when it settles",
     return window.drawerSlide.finished.then(() => {});
   });
   await expect
-    .poll(() => drawer.evaluate((node) => getComputedStyle(node).transform))
+    .poll(() =>
+      drawer.evaluate((node) => getComputedStyle(node.parentElement).transform),
+    )
     .toBe("none");
   // The slot settled well left of where the toolbar was revealed; the toolbar
   // must follow it there without any further pointer, scroll or resize input.

@@ -6501,6 +6501,9 @@ function Composer({
                 </div>
                 {retimeable && (
                   <SchedulePopover
+                    conversation={
+                      host ? { session: host, channelId } : undefined
+                    }
                     anchor={replacingTime}
                     open={retiming}
                     onOpenChange={setRetiming}
@@ -7085,8 +7088,10 @@ function Composer({
                   // ends them once anything has left for it.
                   trailing={(formatting) => {
                     const schedule = (anchor?: Element | null) =>
-                      scheduled && (
+                      scheduled &&
+                      schedulingSession && (
                         <ScheduleSend
+                          session={schedulingSession}
                           {...(anchor !== undefined
                             ? { submenu: { anchor } }
                             : {})}

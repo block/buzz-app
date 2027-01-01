@@ -667,6 +667,19 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
   // Neither preview has been retained yet. Policy alone must refresh
   // subscribers, even though the same local items and relay rows remain.
   const seen: number[] = [];
+  const failure = new Error("inbox subscriber");
+  const report = vi.fn();
+  vi.stubGlobal("reportError", report);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const rowFailure = new Error("row inbox subscriber");
+  const stopRow = h.unread.subscribeRowInbox(() => {
+    throw rowFailure;
+  });
+  const stop = h.unread.subscribeInbox(() => {
+    throw failure;
+  });
   const seenThreads: number[] = [];
   onTestFinished(h.unread.subscribeInbox(() => seen.push(unread().length)));
   onTestFinished(
@@ -694,6 +707,11 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
   expect(unread()).toEqual([]);
   expect(h.unread.activity("room").items).toEqual([]);
   list.set([]);
+  stop();
+  stopRow();
+  expect(report).toHaveBeenCalledWith(rowFailure);
+  expect(report).toHaveBeenCalledWith(failure);
+  report.mockClear();
   expect(dot).toBe(true);
   expect(seen.at(-1)).toBe(2);
   expect(seenThreads.at(-1)).toBe(1);
@@ -705,6 +723,7 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
   ]);
   expect(dot).toBe(false);
   expect(seen.at(-1)).toBe(0);
+  expect(report).not.toHaveBeenCalled();
   expect(seenThreads.at(-1)).toBe(0);
   expect(h.unread.activity("room").items).toEqual([]);
   seen.length = 0;

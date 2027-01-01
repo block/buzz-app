@@ -100,6 +100,8 @@ export type AgentChoicesSnapshot = Omit<
   archives: IdentityArchiveSnapshot;
   /** Templates mirror Agents, including source readiness and errors. */
   templates: TemplateChoices;
+  /** A source is reading, even if another is ready. Idle sources do not count. */
+  reading?: true;
   /** Usable candidates do not imply complete evidence for automatic recipients. */
   complete: boolean;
   pending: boolean;
@@ -240,8 +242,13 @@ export function createAgentChoices({
             : local?.status === "loading",
         ...(templateSource.error ? { error: templateSource.error } : {}),
       };
+      const reading =
+        legacy.status === "loading" ||
+        legacy.revalidating ||
+        local?.status === "loading";
       base = {
         templates,
+        ...(reading ? { reading: true as const } : {}),
         status: ready
           ? "ready"
           : errors.length

@@ -29,6 +29,7 @@ import {
   type ActivityStore,
   type CapturedRowPreview,
 } from "./activity-store";
+import { isolateListener } from "./isolate-listener";
 import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import { hasUnread, type InboxItem, type InboxSnapshot } from "./inbox";
@@ -1969,8 +1970,12 @@ function rowViews(
       stopStore();
     };
   };
-  const withQuiet = (stop: () => void, listener: () => void) => {
-    const notify = () => listener();
+  const withQuiet = (
+    subscription: "subscribeInbox" | "subscribeRowInbox",
+    listener: () => void,
+  ) => {
+    const notify = isolateListener(listener);
+    const stop = both(base[subscription](notify), notify);
     listeners.add(notify);
     return () => {
       listeners.delete(notify);
@@ -2028,7 +2033,7 @@ function rowViews(
         : inbox;
     },
     subscribeInbox: (listener: () => void) =>
-      withQuiet(both(base.subscribeInbox(listener), listener), listener),
+      withQuiet("subscribeInbox", listener),
     rowInbox() {
       const inbox = base.rowInbox();
       return rows.loaded()
@@ -2042,7 +2047,7 @@ function rowViews(
         : inbox;
     },
     subscribeRowInbox: (listener: () => void) =>
-      withQuiet(both(base.subscribeRowInbox(listener), listener), listener),
+      withQuiet("subscribeRowInbox", listener),
     activity(channelId: string) {
       const activity = base.activity(channelId);
       if (!rows.loaded() || activity.items === null) return activity;

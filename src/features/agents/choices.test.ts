@@ -430,6 +430,10 @@ it("uses legacy roster choices only on hosts without local agents", async () => 
   });
   try {
     await library.queries.refresh();
+    expect(choices.snapshot()).toMatchObject({
+      status: "ready",
+      reading: true,
+    });
     // A loading local list is not evidence that the old library is the active inventory.
     expect(choices.snapshot().templates).toMatchObject({
       status: "loading",
@@ -642,6 +646,7 @@ it("keeps loaded rows visible during refresh while marking complete false and pe
     await Promise.resolve();
     const revalidating = choices.snapshot();
     expect(revalidating).toMatchObject({
+      reading: true,
       status: "ready",
       complete: false,
       pending: true,

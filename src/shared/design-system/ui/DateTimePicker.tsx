@@ -505,8 +505,10 @@ function TimeButton({
   useLayoutEffect(() => {
     if (!draft) return;
     if (draft.day === day && draft.zone === timeZone) {
-      if (!draft.error && input.current !== document.activeElement)
-        entry?.edit(undefined);
+      if (input.current !== document.activeElement) {
+        if (draft.deferError) entry?.edit({ ...draft, deferError: false });
+        else if (!draft.error) entry?.edit(undefined);
+      }
       return;
     }
     if (range.recovery) {
@@ -519,11 +521,13 @@ function TimeButton({
   if (!entry) return menu;
   function typeTime(text: string, normalize = false) {
     const next = { text, day, zone: timeZone };
+    // A complete-looking morning time can still gain a PM suffix.
+    const deferError = !normalize && input.current === document.activeElement;
     const minute = parseMinute(text);
     if (minute === undefined)
       return entry?.edit({
         ...next,
-        deferError: !normalize,
+        deferError,
         error: "Enter a time like 1620, 16:20 or 4:20 PM.",
       });
     const matches = slotsOf(value, step, timeZone, minute).filter(
@@ -533,18 +537,21 @@ function TimeButton({
     if (!first)
       return entry?.edit({
         ...next,
+        deferError,
         error: skippedTime,
       });
     const allowed = matches.filter((slot) => !outOfRange(slot));
     if (!allowed[0])
       return entry?.edit({
         ...next,
+        deferError,
         error: outsideWindow,
       });
     onChange(allowed[0], true);
     if (allowed.length > 1)
       return entry?.edit({
         ...next,
+        deferError,
         error: repeatedTime,
       });
     entry?.edit(normalize ? undefined : next);
@@ -568,6 +575,7 @@ function TimeButton({
           if (
             event.key === "Enter" &&
             !event.nativeEvent.isComposing &&
+            event.nativeEvent.keyCode !== 229 &&
             draft?.deferError
           ) {
             event.preventDefault();

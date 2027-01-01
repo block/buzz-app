@@ -167,7 +167,6 @@ export function useScheduleZones(conversation?: Conversation) {
           : "Some members’ time zones are unavailable.",
       );
   }
-  if (inventory?.status === "loading")
-    notes.push("Shared zones may include agents.");
+  if (inventory?.reading) notes.push("Shared zones may include agents.");
   return { zones, direct: roster.direct, note: notes.join(" ") || undefined };
 }

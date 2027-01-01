@@ -985,6 +985,8 @@ it.each([
         removeEventListener: noop,
       }));
     const user = atWednesday();
+    vi.setSystemTime(new Date("2026-06-10T00:00Z"));
+    const onSchedule = vi.fn();
     const listeners = new Set<() => void>();
     let snapshot = {
       status: "loading",
@@ -1014,7 +1016,9 @@ it.each([
         },
       },
     } as unknown as RelaySession;
-    render(<Schedule scheduled={scheduler()} session={dm} />);
+    render(
+      <Schedule scheduled={scheduler()} session={dm} onSchedule={onSchedule} />,
+    );
     await user.click(screen.getByRole("button", { name: "Schedule send" }));
     await user.click(
       await screen.findByRole("menuitem", { name: /Pick date/ }),
@@ -1042,6 +1046,10 @@ it.each([
     }
     expect(await within(picker).findByRole("combobox")).toHaveTextContent(
       "Asia/Tokyo",
+    );
+    await user.click(within(picker).getByRole("button", { name: "Schedule" }));
+    expect(onSchedule).toHaveBeenCalledWith(
+      Date.parse("2026-06-10T07:20Z") / 1000,
     );
   },
 );
@@ -1113,6 +1121,44 @@ it.each([
   },
 );
 
+it("keeps the morning range error quiet while typing a future afternoon time", async () => {
+  const { input, submit, picker } = await typedPicker(
+    "2027-03-10T15:00Z",
+    /March 10/,
+  );
+  input.focus();
+  fireEvent.change(input, { target: { value: "4:20" } });
+  expect(submit).toBeDisabled();
+  expect(within(picker).queryByRole("alert")).toBeNull();
+  fireEvent.change(input, { target: { value: "4:20 pm" } });
+  expect(submit).toBeEnabled();
+});
+
+it("reveals an unfinished time when resizing replaces the focused field", async () => {
+  const listeners = new Set<() => void>();
+  const media = {
+    matches: false,
+    addEventListener: (_: string, listener: () => void) =>
+      listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) =>
+      listeners.delete(listener),
+  };
+  vi.stubGlobal("matchMedia", () => media);
+  const { input, submit, picker } = await typedPicker(
+    "2027-03-10T12:00Z",
+    /March 14/,
+  );
+  input.focus();
+  fireEvent.change(input, { target: { value: "16:2" } });
+  expect(within(picker).queryByRole("alert")).toBeNull();
+  media.matches = true;
+  act(() => {
+    for (const notify of listeners) notify();
+  });
+  expect(within(picker).getByRole("alert")).toBeVisible();
+  expect(submit).toBeDisabled();
+});
+
 it("blocks partial, invalid and skipped times even after a valid edit", async () => {
   const { input, submit, onSchedule } = await typedPicker(
     "2027-03-10T12:00Z",
@@ -1130,14 +1176,20 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
     "4:20 p",
     "0220",
   ]) {
+    input.focus();
     fireEvent.change(input, { target: { value } });
     expect(submit).toBeDisabled();
     if (value !== "0220") {
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByRole("status", { name: "Send times" })).toBeVisible();
     }
-    if (value === "162") fireEvent.keyDown(input, { key: "Enter" });
-    else fireEvent.blur(input);
+    if (value === "162") {
+      expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(
+        true,
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.keyDown(input, { key: "Enter" });
+    } else fireEvent.blur(input);
     expect(screen.getByRole("alert")).toBeVisible();
     expect(submit).toBeDisabled();
     const form = submit.closest("form");
@@ -1266,7 +1318,8 @@ it.each([2, 18, 19, 20, 21, undefined])(
     );
     const reads: string[] = [];
     let inventory = {
-      status: count === 18 ? "idle" : "loading",
+      status: count === 18 ? "idle" : "ready",
+      reading: count !== 18,
       identities: [{ pubkey: "member3" }],
       pending: true,
     };
@@ -1371,6 +1424,7 @@ it.each([2, 18, 19, 20, 21, undefined])(
     act(() => {
       inventory = {
         status: "ready",
+        reading: false,
         identities: peers.slice(2).map((pubkey) => ({ pubkey })),
         pending: false,
       };

@@ -1068,7 +1068,8 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
 }) => {
   await page.clock.install();
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.setViewportSize({ width: 900, height: 700 });
+  // Keep the expanded tray and the two-item callout above the composer.
+  await page.setViewportSize({ width: 900, height: 900 });
   await page.goto(
     `/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark&live-arrivals`,
   );
@@ -1196,6 +1197,9 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
   // Expanding the earlier gutter run grows content above without scrolling.
   await earlierMark.evaluate((button) => button.click());
   await virtuaIdle(page, history);
+  expect(
+    await history.evaluate((pane) => pane.scrollHeight <= pane.clientHeight),
+  ).toBe(true);
 
   await expect
     .poll(async () => {

@@ -22966,6 +22966,112 @@ function holdListingReads(session: RelaySession) {
   return reads;
 }
 
+/** A service whose first read of the agent list fails with `error`, as do its
+ * later reads until `answer`, with timers faked from before that read. */
+async function unreadList(error = new Error("offline")) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let failing = true;
+  let count = 0;
+  // Held until setup is done, so its list refresh does not read alongside it.
+  let fail = () => {};
+  const first = new Promise<never>((_, reject) => {
+    fail = () => reject(error);
+  });
+  const f = await setup({
+    listed: [hosted("init-1", 100, "Sky")],
+    extend: ({ session }) => {
+      const read = vi.mocked(session.read);
+      const previous = read.getMockImplementation() as NonNullable<
+        ReturnType<typeof read.getMockImplementation>
+      >;
+      read.mockImplementation((filters, settings) => {
+        if (!filters[0]?.kinds?.includes(30177))
+          return previous(filters, settings);
+        if (++count === 1) return first;
+        return failing ? Promise.reject(error) : previous(filters, settings);
+      });
+    },
+  });
+  f.plugin.agents.register(cloud().type);
+  fail();
+  await vi.advanceTimersByTimeAsync(0);
+  return {
+    ...f,
+    reads: () => count,
+    answer: () => {
+      failing = false;
+    },
+    wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+  };
+}
+
+it.each([
+  new DOMException("Stale relay read", "AbortError"),
+  new Error("Timed out"),
+])(
+  "reads the agent list again after its first read fails with $name, without a reconnect",
+  async (error) => {
+    const f = await unreadList(error);
+    expect(f.reads()).toBe(1);
+    expect(f.service.snapshot().agentsRead).toBeFalsy();
+    // Heard live while the list is unread; the retried read does not return it.
+    f.emit({ events: [hosted("live-1", 200, "Far", sibling)] });
+    f.answer();
+    await f.wait(1_000);
+    expect(f.service.snapshot().agentsRead).toBe(true);
+    expect(f.service.find(hostedKey)).toMatchObject({ place: "hosted" });
+    expect(f.service.find(sibling)).toMatchObject({ name: "Far" });
+    await f.wait(60_000);
+    expect(f.reads()).toBe(2);
+  },
+);
+
+it("stops trying the agent list after five retries, until a reconnect", async () => {
+  const f = await unreadList();
+  // Waits of 1, 2, 4 and 8 seconds, then 16.
+  await f.wait(15_500);
+  expect(f.reads()).toBe(5);
+  await f.wait(16_000);
+  expect(f.reads()).toBe(6);
+  await f.wait(120_000);
+  expect(f.reads()).toBe(6);
+  f.answer();
+  f.live({ status: "retrying" });
+  f.live({ status: "connected" });
+  await f.wait(0);
+  expect(f.service.find(hostedKey)).toMatchObject({ name: "Sky" });
+});
+
+it("lets a reconnect's own read replace a waiting retry, and counts afresh", async () => {
+  const f = await unreadList();
+  // The second wait is two seconds long.
+  await f.wait(1_100);
+  expect(f.reads()).toBe(2);
+  f.live({ status: "retrying" });
+  f.live({ status: "connected" });
+  await f.wait(0);
+  expect(f.reads()).toBe(3);
+  // One second again, and the replaced two-second wait adds no read.
+  await f.wait(1_000);
+  expect(f.reads()).toBe(4);
+  await f.wait(1_000);
+  expect(f.reads()).toBe(4);
+});
+
+it("does not retry the agent list while disconnected", async () => {
+  const f = await unreadList();
+  f.live({ status: "retrying" });
+  await f.wait(120_000);
+  expect(f.reads()).toBe(1);
+});
+
+it("cancels a waiting retry when the community's session goes", async () => {
+  const f = await unreadList();
+  f.connect(false);
+  await f.wait(120_000);
+  expect(f.reads()).toBe(1);
+});
+
 it("adds and updates hosted agents from live kind 30177 records, ignoring older replays and other authors", async () => {
   const { service, plugin, emit } = await setup();
   plugin.agents.register(cloud().type);

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import postcss from "postcss";
 import { parseSync } from "rolldown/utils";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -244,6 +245,36 @@ export function checkIconSizes(component, tokens) {
         "The --icon-size-* and --icon-stroke-* tokens must match ICON_STROKES in createDecorativeIcon.tsx.",
       ];
 }
+/** CSS that sizes an icon uses a size token and its line-thickness pair. */
+export function checkIconStyles(source) {
+  const errors = [];
+  postcss.parse(source).walkRules((rule) => {
+    if (
+      !/(?:^|[\s>+~,])svg(?![\w-])[^\s>+~,]*(?=\s*(?:,|$))/.test(rule.selector)
+    )
+      return;
+    // The accent swatch's ring is heavier than an icon on purpose.
+    if (rule.selector.includes("[data-color-swatch]")) return;
+    const values = { size: [], stroke: undefined };
+    for (const node of rule.nodes) {
+      if (/^(?:width|height|inline-size|block-size)$/.test(node.prop))
+        values.size.push(node.value);
+      if (node.prop === "stroke-width") values.stroke = node.value;
+    }
+    for (const size of new Set(values.size)) {
+      const token = /^var\(--icon-size-(\d+)\)$/.exec(size)?.[1];
+      if (
+        token
+          ? values.stroke !== `var(--icon-stroke-${token})`
+          : /^[\d.]+(?:px|rem)$|--space-/.test(size)
+      )
+        errors.push(
+          `${rule.selector} sizes an icon at ${size}; pair an --icon-size-* token with its --icon-stroke-*.`,
+        );
+    }
+  });
+  return errors;
+}
 // Check the given repository-relative paths, or every tracked/untracked file.
 export function checkIcons(selected = []) {
   const paths = selected.length
@@ -263,6 +294,12 @@ export function checkIcons(selected = []) {
         ...checkIconManifest(
           JSON.parse(readFileSync(`${root}${path}`, "utf8")),
         ).map((error) => `${path}: ${error}`),
+      );
+    if (path.startsWith("src/") && path.endsWith(".css"))
+      errors.push(
+        ...checkIconStyles(readFileSync(`${root}${path}`, "utf8")).map(
+          (error) => `${path}: ${error}`,
+        ),
       );
     if (/\.[cm]?[jt]sx?$/.test(path))
       errors.push(

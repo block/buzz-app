@@ -280,12 +280,13 @@
   .buzz-value-chip-icon {
     display: inline-flex;
     flex: none;
-    width: 12px;
-    height: 12px;
+    width: var(--icon-size-12);
+    height: var(--icon-size-12);
   }
   .buzz-value-chip-icon > svg {
-    width: 100%;
-    height: 100%;
+    width: var(--icon-size-12);
+    height: var(--icon-size-12);
+    stroke-width: var(--icon-stroke-12);
   }
   /* "Uses [chip] (i)": the chip's -1px margin keeps the line at 18px, so a
    * result doesn't shift the row. */

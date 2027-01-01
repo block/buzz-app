@@ -12,7 +12,7 @@ export function ValueChip({
   title,
   children,
 }: {
-  /** A decorative 14px mark shown before the value. */
+  /** A decorative 12px mark shown before the value. */
   icon?: ReactNode;
   label?: string;
   /** The full value, shown on hover when it is cut short. */

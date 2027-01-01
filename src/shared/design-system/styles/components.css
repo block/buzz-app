@@ -4623,8 +4623,9 @@
     justify-content: flex-start;
   }
   .buzz-preference-row[data-variant="search"] .buzz-preference-row-icon > svg {
-    width: var(--space-5);
-    height: var(--space-5);
+    width: var(--icon-size-20);
+    height: var(--icon-size-20);
+    stroke-width: var(--icon-stroke-20);
   }
   .buzz-preference-row[data-variant="search"] .buzz-preference-row-content {
     gap: 0;

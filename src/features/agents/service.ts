@@ -1,6 +1,7 @@
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
+import { isTransientFailure, ReadError } from "../relay/errors";
 import { hasMember } from "../relay/membership";
 import { wakeGap } from "../relay/wake-gap";
 import { followUpQueue } from "../messages/follow-up-queue";
@@ -1195,7 +1196,7 @@ export class AgentsService extends Service implements Agents {
   /** By origin, the binding whose read of its records is under way. */
   private reading = new Map<string, Binding>();
   /** By origin, a first read of its records under way, settled when done. */
-  private firstReads = new Map<string, Promise<void>>();
+  private firstReads = new Map<string, Promise<boolean>>();
   /** Hosted agents whose setup, save or delete is running, so one waits for
    * the others. */
   private busy = new Set<string>();
@@ -8547,7 +8548,13 @@ export class AgentsService extends Service implements Agents {
     try {
       const events = await session.read(
         [{ kinds: [30177], authors: [viewer], limit: 500 }],
-        { signal: controller.signal, priority: "foreground", fresh: true },
+        {
+          signal: controller.signal,
+          priority: "foreground",
+          fresh: true,
+          // Until the list loads, `retryListings` is this read's one retry.
+          once: !this.listings.has(origin),
+        },
       );
       if (this.bound.get(origin)?.binding !== binding) return false;
       const edits = this.edits.get(origin);
@@ -8575,7 +8582,8 @@ export class AgentsService extends Service implements Agents {
         this.edits.delete(origin);
       if (!controller.signal.aborted) {
         console.warn("The agent list could not be read", error);
-        if (!this.listings.has(origin)) this.retryListings(origin, binding);
+        if (!this.listings.has(origin))
+          this.retryListings(origin, binding, error);
       }
       return false;
     } finally {
@@ -8588,31 +8596,31 @@ export class AgentsService extends Service implements Agents {
   /** Starts a community's first read of its agent records, which
    * `firstReads` holds until it settles. */
   private readFirst(origin: string, binding: Binding) {
-    const first = this.readListings(origin, binding).then(() => {
+    const first = this.readListings(origin, binding).then((ok) => {
       if (this.firstReads.get(origin) === first) this.firstReads.delete(origin);
+      return ok;
     });
     this.firstReads.set(origin, first);
+    return first;
   }
   /** Schedules another first read, so one failure does not leave agents
-   * hosted elsewhere missing until a reconnect or refresh. Disconnected, it
-   * reads nothing: the reconnect does. */
-  private retryListings(origin: string, binding: Binding) {
+   * hosted elsewhere missing until a reconnect or refresh. A refusal is left
+   * alone, and disconnected it reads nothing: the reconnect does. Only the
+   * reads it starts count, not a refresh's. */
+  private retryListings(origin: string, binding: Binding, error: unknown) {
     const tried = binding.listingRetries ?? 0;
-    if (tried >= LISTING_RETRIES) return;
-    binding.listingRetries = tried + 1;
-    const timer = setTimeout(
-      () => {
-        if (binding.session.live.snapshot().status === "connected")
-          this.readFirst(origin, binding);
-      },
-      LISTING_RETRY_MS * 2 ** tried,
+    if (tried >= LISTING_RETRIES || !isTransientFailure(error)) return;
+    const pause = error instanceof ReadError ? (error.retryAfterMs ?? 0) : 0;
+    // Jittered, so clients cut off together do not all return together.
+    const delay = Math.max(
+      LISTING_RETRY_MS * 2 ** tried * (0.5 + Math.random() / 2),
+      pause && pause + Math.random() * LISTING_RETRY_MS,
     );
-    binding.listingRetry = timer;
-    binding.controller.signal.addEventListener(
-      "abort",
-      () => clearTimeout(timer),
-      { once: true },
-    );
+    binding.listingRetry = setTimeout(() => {
+      if (binding.session.live.snapshot().status !== "connected") return;
+      binding.listingRetries = tried + 1;
+      void this.readFirst(origin, binding);
+    }, delay);
   }
   /** Merges live viewer-authored kind 30177 agent records into the community's
    * listings so agents created or renamed on another device or web console
@@ -10321,7 +10329,7 @@ export class AgentsService extends Service implements Agents {
       if (!binding) continue;
       if (this.listings.has(origin)) this.list(origin, binding);
       else if (this.reading.get(origin) !== binding)
-        this.readFirst(origin, binding);
+        void this.readFirst(origin, binding);
     }
     const native = this.native;
     for (const identity of this.identities) {
@@ -10484,6 +10492,7 @@ export class AgentsService extends Service implements Agents {
     entry?.binding?.attending?.stop();
     entry?.binding?.controlling?.stop();
     entry?.binding?.controller.abort();
+    clearTimeout(entry?.binding?.listingRetry);
     this.communityConfigs.get(origin)?.dispose();
     this.communityConfigs.delete(origin);
   }
@@ -10516,6 +10525,7 @@ export class AgentsService extends Service implements Agents {
       entry.binding?.attending?.stop();
       entry.binding?.controlling?.stop();
       entry.binding?.controller.abort();
+      clearTimeout(entry.binding?.listingRetry);
       this.listings.delete(origin);
       this.edits.delete(origin);
       this.communityConfigs.get(origin)?.dispose();
@@ -10735,9 +10745,17 @@ export class AgentsService extends Service implements Agents {
         // A read under way may predate this gap, so another follows it, unless
         // a later gap's read will cover both.
         listingsRead = listingsRead.then(async () => {
-          await first;
+          // A retry may have started another first read since.
+          let under = first;
+          while (under) {
+            await under;
+            under = this.firstReads.get(origin);
+          }
           if (epoch !== listingsEpoch) return;
-          const ok = await this.readListings(origin, binding);
+          // Still unloaded, this is a first read too: a later gap waits for it.
+          const ok = await (this.listings.has(origin)
+            ? this.readListings(origin, binding)
+            : this.readFirst(origin, binding));
           if (ok && epoch === listingsEpoch) listingsOwed = false;
         });
       }) ?? (() => {});

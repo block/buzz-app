@@ -1,3 +1,4 @@
+import { ReadError } from "../relay/errors";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -22968,10 +22969,14 @@ function holdListingReads(session: RelaySession) {
 
 /** A service whose first read of the agent list fails with `error`, as do its
  * later reads until `answer`, with timers faked from before that read. */
-async function unreadList(error = new Error("offline")) {
+async function unreadList(
+  error: Error = new ReadError("unavailable", "Relay read failed (503)", 503),
+) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let failing = true;
   let count = 0;
+  // The top of each jittered wait.
+  const jitter = vi.spyOn(Math, "random");
   // Held until setup is done, so its list refresh does not read alongside it.
   let fail = () => {};
   const first = new Promise<never>((_, reject) => {
@@ -22993,13 +22998,14 @@ async function unreadList(error = new Error("offline")) {
     },
   });
   f.plugin.agents.register(cloud().type);
+  jitter.mockReturnValue(1);
   fail();
   await vi.advanceTimersByTimeAsync(0);
   return {
     ...f,
     reads: () => count,
-    answer: () => {
-      failing = false;
+    answer: (ok = true) => {
+      failing = !ok;
     },
     wait: (ms: number) => vi.advanceTimersByTimeAsync(ms),
   };
@@ -23007,7 +23013,7 @@ async function unreadList(error = new Error("offline")) {
 
 it.each([
   new DOMException("Stale relay read", "AbortError"),
-  new Error("Timed out"),
+  new ReadError("unavailable", "Relay read timed out"),
 ])(
   "reads the agent list again after its first read fails with $name, without a reconnect",
   async (error) => {
@@ -23025,6 +23031,55 @@ it.each([
     expect(f.reads()).toBe(2);
   },
 );
+
+it("leaves a refused agent list read alone", async () => {
+  const f = await unreadList(new ReadError("denied", "Not allowed", 403));
+  await f.wait(60_000);
+  expect(f.reads()).toBe(1);
+});
+
+it("waits out the relay's pause before reading the agent list again", async () => {
+  const f = await unreadList(
+    new ReadError("unavailable", "Rate limited", 429, 60_000),
+  );
+  f.answer();
+  await f.wait(59_000);
+  expect(f.reads()).toBe(1);
+  await f.wait(3_000);
+  expect(f.service.snapshot().agentsRead).toBe(true);
+});
+
+it("does not retry a failed reread of a loaded agent list", async () => {
+  const f = await unreadList();
+  f.answer();
+  await f.wait(1_000);
+  expect(f.service.snapshot().agentsRead).toBe(true);
+  f.answer(false);
+  f.recover(false);
+  await f.wait(60_000);
+  expect(f.reads()).toBe(3);
+});
+
+it("reads the agent list again for a gap reported while a first read follows an earlier gap", async () => {
+  let reads: ReturnType<typeof holdListingReads> = [];
+  const f = await setup({
+    extend: ({ session }) => {
+      reads = holdListingReads(session);
+    },
+  });
+  // The first report, then a gap while the first read is under way.
+  f.resettleProfiles(false);
+  f.resettleProfiles(false);
+  reads[0]?.(Promise.reject(new DOMException("Stale", "AbortError")));
+  await settle();
+  expect(reads).toHaveLength(2);
+  // Another gap, which the read now under way may predate.
+  f.resettleProfiles(false);
+  await settle();
+  reads[1]?.([]);
+  await settle();
+  expect(reads).toHaveLength(3);
+});
 
 it("stops trying the agent list after five retries, until a reconnect", async () => {
   const f = await unreadList();

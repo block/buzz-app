@@ -105,7 +105,6 @@ it("keeps the matching mark stable across reactivation and falls back after refu
             session={owner.session}
             profiles={new Map([["author", { name: "Avery" }]])}
             agentPubkeys={new Set()}
-            viewer="viewer"
             expanded={false}
             onToggle={toggle}
             onOpenThread={fallback}
@@ -250,7 +249,6 @@ it("groups threads by author, previews unread replies and opens rows and titles 
             ])
           }
           agentPubkeys={new Set()}
-          viewer="viewer"
           expanded={expanded}
           onToggle={() => {}}
           onOpenThread={fallback}
@@ -395,7 +393,6 @@ it("expands a single mark on a plain click or Enter, even when its mark has a de
           session={owner.session}
           profiles={new Map([["author", { name: "Avery" }]])}
           agentPubkeys={new Set()}
-          viewer="viewer"
           expanded={false}
           onToggle={toggle}
           onOpenThread={fallback}
@@ -557,7 +554,6 @@ it("renders shared gutter marks for single, consecutive, and mixed verified rela
             session={session}
             profiles={profiles}
             agentPubkeys={agentPubkeys}
-            viewer="viewer"
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
             onOpenThread={() => {}}
@@ -742,7 +738,6 @@ it("bounds focus restoration after collapse when reveal stays unsettled", () => 
                 session={owner.session}
                 profiles={profiles}
                 agentPubkeys={agents}
-                viewer="viewer"
                 expanded={expanded}
                 onToggle={() => setExpanded((current) => !current)}
                 onReveal={() => {

@@ -200,44 +200,6 @@ it("discloses an automatic failure reply while keeping its original text availab
   }
 });
 
-it("keeps automatic failure explanations in the incoming agent frame for every request author", () => {
-  const request = { ...row, id: "request", authorId: "viewer" };
-  const props = {
-    row: { ...row, notice: "execution-failure" as const },
-    stoppedRequest: request,
-    viewer: "viewer",
-    profile: { name: "Spongebob", isAgent: true as const },
-    media: () => undefined,
-    onOpenLink: () => false,
-    day: false,
-    retry: undefined,
-  };
-  try {
-    const view = renderDom(<MessageRow {...props} />);
-    const caption = () =>
-      screen
-        .getByRole("button", {
-          name: "Show activity history: Spongebob: Couldn’t finish",
-        })
-        .closest("[data-message-notice]");
-    expect(caption()).not.toHaveAttribute("data-viewer-message");
-    expect(
-      caption()?.closest("[data-agent-response-preview]"),
-    ).toBeInTheDocument();
-    view.rerender(
-      <MessageRow
-        {...props}
-        stoppedRequest={{ ...request, authorId: "another-human" }}
-      />,
-    );
-    expect(caption()).not.toHaveAttribute("data-viewer-message");
-    view.rerender(<MessageRow {...props} stoppedRequest={undefined} />);
-    expect(caption()).not.toHaveAttribute("data-viewer-message");
-  } finally {
-    cleanup();
-  }
-});
-
 it("plays an agent's uploaded animation in the profile preview its message avatar opens", async () => {
   const owner = createRelaySession(null);
   const community = "https://community.test";
@@ -3396,9 +3358,6 @@ it.each(
         placement === "message" && thread,
         thread,
       );
-      expect(
-        !!screen.getByText("Brain working").closest("[data-viewer-message]"),
-      ).toBe(placement === "message");
       expect(screen.getByText("Brain working")).toBeInTheDocument();
       expect(!!screen.queryByRole("button", { name: /^View thread/ })).toBe(
         placement === "message" ? thread : replyCount > 0,
@@ -4796,7 +4755,6 @@ it("presents automation, links the owner and explains the message without keys",
       screen.getByText("Workflow").closest('button, [role="button"]'),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Wes" })).toBeNull();
-    expect(document.querySelector("[data-viewer-message]")).toBeNull();
     expect(document.querySelector("[data-own]")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "View workflow owner Wes profile" }),
@@ -5815,50 +5773,7 @@ it("keeps a menu action's popover and the row's other actions from closing or re
 });
 
 it.each(["timeline", "thread", "continuation"] as const)(
-  "right-aligns own %s rows and keeps only the first grouped avatar",
-  (layout) => {
-    const props = {
-      layout,
-      row: { ...row, authorId: "ab".repeat(32) },
-      viewer: "ab".repeat(32),
-      profile: { name: "author" },
-      media: () => undefined,
-      onOpenLink: () => true,
-      canOpenLink: () => true,
-      day: false,
-      retry: undefined,
-    };
-    try {
-      const { container, rerender } = renderDom(
-        <MessageRow {...props} stackPrevious={false} stackNext />,
-      );
-      expect(container.querySelector("[data-own]")).toHaveTextContent("Root");
-      expect(
-        container.querySelector("[data-viewer-message]"),
-      ).toHaveTextContent("Root");
-      expect(
-        screen.getByRole("button", { name: "View author profile" }),
-      ).toBeInTheDocument();
-      rerender(<MessageRow {...props} stackPrevious />);
-      expect(
-        screen.queryByRole("button", { name: "View author profile" }),
-      ).toBeNull();
-      expect(
-        container.querySelector("[data-viewer-message]"),
-      ).toHaveTextContent("Root");
-      rerender(<MessageRow {...props} viewer="someone-else" />);
-      expect(container.querySelector("[data-own]")).toBeNull();
-      expect(container.querySelector("[data-viewer-message]")).toBeNull();
-      rerender(<MessageRow {...props} viewer={undefined} />);
-      expect(container.querySelector("[data-viewer-message]")).toBeNull();
-    } finally {
-      cleanup();
-    }
-  },
-);
-
-it.each(["timeline", "thread", "continuation"] as const)(
-  "lists own %s rows unaligned in compact density, with the first grouped avatar",
+  "shows the first grouped avatar for own %s rows in compact density",
   async (layout) => {
     const props = {
       layout,
@@ -5880,7 +5795,6 @@ it.each(["timeline", "thread", "continuation"] as const)(
         <MessageRow {...props} stackPrevious={false} stackNext />,
       );
       expect(container.querySelector("[data-own]")).toBeNull();
-      expect(container.querySelector("[data-viewer-message]")).toBeNull();
       expect(container.querySelector(".buzz-avatar")).toHaveAttribute(
         "data-size",
         "default",
@@ -5902,11 +5816,8 @@ it.each(["timeline", "thread", "continuation"] as const)(
         root.dataset.messageDensity = "default";
       });
       await waitFor(() =>
-        expect(
-          container.querySelector("[data-viewer-message]"),
-        ).toHaveTextContent("Root"),
+        expect(container.querySelector("[data-own]")).toHaveTextContent("Root"),
       );
-      expect(container.querySelector("[data-own]")).toHaveTextContent("Root");
       expect(container.querySelector(".buzz-avatar")).toHaveAttribute(
         "data-size",
         "small",
@@ -6004,39 +5915,31 @@ it.each(["image", "file"] as const)(
   },
 );
 
-it.each([true, false])(
-  "aligns only own agent-audience entries and preserves expanded prose (own=%s)",
-  (own) => {
-    try {
-      const { container } = renderDom(
-        <MessageRow
-          row={{
-            ...row,
-            audience: "agents",
-            content: "A short preview\n\nMore details.",
-          }}
-          viewer={own ? row.authorId : "someone-else"}
-          profile={{ name: "author" }}
-          media={() => undefined}
-          onOpenLink={() => false}
-          day={false}
-          retry={undefined}
-        />,
-      );
-      const audience = container.querySelector('[data-audience="agents"]');
-      expect(audience?.hasAttribute("data-viewer-message")).toBe(own);
-      fireEvent.click(
-        screen.getByRole("button", { name: "author: A short preview…" }),
-      );
-      expect(screen.getByText("More details.")).toBeInTheDocument();
-      expect(audience?.querySelector("[data-layout]")).not.toHaveAttribute(
-        "data-viewer-message",
-      );
-    } finally {
-      cleanup();
-    }
-  },
-);
+it("expands an agent-audience entry to show the rest of its prose", () => {
+  try {
+    renderDom(
+      <MessageRow
+        row={{
+          ...row,
+          audience: "agents",
+          content: "A short preview\n\nMore details.",
+        }}
+        viewer={row.authorId}
+        profile={{ name: "author" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "author: A short preview…" }),
+    );
+    expect(screen.getByText("More details.")).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
 
 it.each(["", "Please review "])(
   "keeps chat links in their authored bubble with normal message interactions (caption=%s)",
@@ -6312,7 +6215,6 @@ it("shows a message for agents as one line from its author to whom it addresses"
       screen.queryByRole("button", { name: "View Morgarita profile" }),
     ).toBeNull();
     const expanded = screen.getByText("run").closest("[data-message-id]");
-    expect(expanded?.querySelector("[data-viewer-message]")).toBeNull();
     expect(expanded?.querySelector('[class*="messageBubble"]')).toBeNull();
     expect(expanded?.querySelector("[data-own]")).toBeNull();
 
@@ -8657,7 +8559,6 @@ it("draws a verified relayed message as its agent's quiet line, never the signer
     expect(screen.queryByText(/Relayed for/)).toBeNull();
     // The source chat stays a link on the line, above its button.
     expect(screen.getByRole("link", { name: /rebase/ })).toBeVisible();
-    expect(view.container.querySelector("[data-viewer-message]")).toBeNull();
     fireEvent.click(trigger);
     expect(screen.getByText("Sent as you · to Juno")).toBeVisible();
     expect(screen.getByText("Rebase on main")).toBeVisible();

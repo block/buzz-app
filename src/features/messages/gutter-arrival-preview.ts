@@ -27,7 +27,6 @@ export type GutterArrivalPhase = "enter" | "hold" | "exit" | "settling";
 export type GutterArrivalState = Readonly<{
   /** First row ID of the gutter run (`run.ids[0]`). */
   runId: string;
-  side: GutterArrivalSide;
   /** Newly arrived row IDs coalesced into this callout, in chronological order. */
   rowIds: readonly string[];
   phase: GutterArrivalPhase;

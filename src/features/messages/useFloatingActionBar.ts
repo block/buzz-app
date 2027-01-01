@@ -533,14 +533,12 @@ export function useFloatingActionBar(
           ? whole.left - overlap
           : whole.right - width + overlap;
       // Over a short message the bar would cover the name, so it clears the
-      // name on the side with room. A mirrored row keeps its place: its bar
-      // already ends at the avatar.
+      // name on the side with room.
       const cleared =
         !compact &&
         author?.width &&
         author.bottom > paintedTop &&
-        author.top < top &&
-        !row.hasAttribute("data-viewer-message")
+        author.top < top
           ? rtl
             ? Math.min(left, author.left - gap - width)
             : Math.max(left, author.right + gap)

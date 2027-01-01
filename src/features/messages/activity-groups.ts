@@ -104,16 +104,3 @@ export function relayedRuns(
     .filter((relayed) => relayed.length > 1)
     .map((relayed) => ({ ids: relayed.map((row) => row.id), relayed }));
 }
-
-/** Gutter seam side for a row inside a gutter run: compact density places all
- * runs on the right, any run containing a verified relay shares one left mark
- * in Bubbles density, and title-only Bubbles runs split by effective author. */
-export function gutterRunRowSide(
-  runRows: readonly ChannelMessage[],
-  row: ChannelMessage,
-  options: { compact: boolean; viewer?: string | undefined },
-): "left" | "right" {
-  if (options.compact) return "right";
-  if (runRows.some(isVerifiedRelay)) return "left";
-  return effectiveMessageAuthor(row) === options.viewer ? "right" : "left";
-}

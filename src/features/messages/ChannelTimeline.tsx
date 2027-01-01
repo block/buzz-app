@@ -5,7 +5,6 @@ import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { afterIdle } from "../../shared/after-idle";
-import { useMessageDensity } from "../../shared/theme/message-density";
 import { isThreadTitleLine } from "./thread-title-line";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import type { DetailsState } from "./DetailsMessage";
@@ -1601,12 +1600,10 @@ function Timeline({
         (activityTail.current?.getBoundingClientRect().height ?? 0) -
         restSpaceHeight() -
         roomFollowOffset(element, roomGap.current);
-      // Its marks straddle the seam above the tray.
+      const mark = run.querySelector("[data-gutter-side]");
       const top = Math.min(
         bounds.top,
-        ...[...run.querySelectorAll("[data-gutter-side]")].map(
-          (mark) => mark.getBoundingClientRect().top,
-        ),
+        mark?.getBoundingClientRect().top ?? bounds.top,
       );
       if (index >= 0 && bounds.bottom - top > room) {
         stopFollowing(tray.first);
@@ -1682,15 +1679,12 @@ function Timeline({
   // bottom a reader follows, until the head read that replaces it.
   const detached = useRef(false);
   detached.current = !!window.hasNewer && !window.refreshing;
-  const messageDensity = useMessageDensity();
   useMinimizationFocus({
     scroller,
     kept,
     focusedMessageId,
     runs: titleRuns,
     expandedActivity,
-    compact: messageDensity === "compact",
-    viewer: viewer ?? queries.viewer,
   });
   const gutterArrival = useGutterArrivalPreview({
     enabled: titlePresentation === "gutter",
@@ -1704,8 +1698,6 @@ function Timeline({
     scrollerRef: scroller,
     // The list can grow before Virtua applies the pending bottom scroll.
     isAtBottom: () => follow.current && !showJumpToLatest && !detached.current,
-    viewer: viewer ?? queries.viewer,
-    compact: messageDensity === "compact",
     expandedIds: expandedRunIds,
   });
   const dismissGutterArrival = gutterArrival.dismiss;
@@ -3819,11 +3811,9 @@ function Timeline({
                                   disclosure.ids[0]
                                     ? (gutterArrival.exiting ?? undefined)
                                     : undefined,
-                                pulseSide:
+                                pulse:
                                   gutterArrival.pulse?.runId ===
-                                  disclosure.ids[0]
-                                    ? gutterArrival.pulse?.side
-                                    : undefined,
+                                  disclosure.ids[0],
                                 reducedMotion: gutterArrival.reducedMotion,
                                 getProgress: gutterArrival.getProgress,
                                 subscribeProgress:
@@ -3837,7 +3827,6 @@ function Timeline({
                         session={queries}
                         profiles={profiles}
                         agentPubkeys={agentPubkeys}
-                        viewer={viewer ?? queries.viewer}
                         expanded={disclosure.expanded}
                         onToggle={toggleDisclosure}
                         unreadAfter={

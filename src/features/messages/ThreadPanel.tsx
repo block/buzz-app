@@ -86,7 +86,6 @@ import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
-import { useMessageDensity } from "../../shared/theme/message-density";
 import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
@@ -1623,15 +1622,12 @@ function ThreadMessages({
         : [],
     [titlePresentation, tree, isThreadGutterMessage, lineRow],
   );
-  const density = useMessageDensity();
   useMinimizationFocus({
     scroller,
     kept,
     focusedMessageId,
     runs: topLevelGutterRuns,
     expandedActivity,
-    compact: density === "compact",
-    viewer: session.viewer,
   });
   const topLevelGutterIds = useMemo(
     () => new Set(topLevelGutterRuns.flatMap((run) => run.ids)),
@@ -1948,8 +1944,6 @@ function ThreadMessages({
     isAtBottom: () =>
       controller.positioned &&
       (controller.following || controller.nearBottom()),
-    viewer: session.viewer,
-    compact: density === "compact",
     expandedIds: expandedActivity,
   });
   // Only observe scrolling while a card is visible. Keep virtual list
@@ -1968,12 +1962,12 @@ function ThreadMessages({
       const active = activeArrival?.runId === runId ? activeArrival : undefined;
       const exiting =
         exitingArrival?.runId === runId ? exitingArrival : undefined;
-      const pulseSide = pulse?.runId === runId ? pulse.side : undefined;
-      if (!active && !exiting && !pulseSide) return;
+      const shouldPulse = pulse?.runId === runId;
+      if (!active && !exiting && !shouldPulse) return;
       return {
         active,
         exiting,
-        pulseSide,
+        pulse: shouldPulse,
         reducedMotion,
         getProgress,
         subscribeProgress,

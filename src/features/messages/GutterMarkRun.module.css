@@ -82,16 +82,6 @@
   width: 100%;
   height: 100%;
 }
-.mark[data-gutter-side="right"] .badge {
-  right: auto;
-  left: calc(-1 * var(--space-half));
-}
-:where(html[data-message-density="compact"])
-  .mark[data-gutter-side="right"]
-  .badge {
-  left: auto;
-  right: calc(-1 * var(--space-half));
-}
 /* Round for one digit, a capsule for more; the caption's cap height is
  * centered in the chip rather than its line box. */
 .count {
@@ -111,16 +101,6 @@
   font-variant-numeric: tabular-nums;
   text-box: trim-both cap alphabetic;
   box-shadow: 0 0 0 1.5px var(--surface-panel);
-}
-.mark[data-gutter-side="right"] .count {
-  right: auto;
-  left: calc(-1 * var(--space-1h));
-}
-:where(html[data-message-density="compact"])
-  .mark[data-gutter-side="right"]
-  .count {
-  left: auto;
-  right: calc(-1 * var(--space-1h));
 }
 .mark[aria-expanded="true"] {
   box-shadow: 0 0 0 var(--space-half) var(--border-accent);
@@ -185,12 +165,10 @@
   margin-inline: calc(var(--size-message-avatar) + var(--space-2));
 }
 @container messages (max-width: 20rem) {
-  .run:has(> [data-gutter-side="left"]):not(:has(> [data-gutter-side="right"]))
-    > .tray {
+  .run:has(> [data-gutter-side="left"]) > .tray {
     margin-inline-end: var(--space-2);
   }
-  .run:has(> [data-gutter-side="right"]):not(:has(> [data-gutter-side="left"]))
-    > .tray {
+  .run:has(> [data-gutter-side="right"]) > .tray {
     margin-inline-start: var(--space-2);
   }
 }

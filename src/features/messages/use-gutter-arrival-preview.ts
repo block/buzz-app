@@ -13,7 +13,6 @@ import {
 } from "../../shared/design-system/overlayLayer";
 import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
-import { gutterRunRowSide } from "./activity-groups";
 import {
   ARRIVAL_BURST_EXTEND_MS,
   ARRIVAL_ENTER_MS,
@@ -25,7 +24,6 @@ import {
   ARRIVAL_RESUME_FLOOR_MS,
   ARRIVAL_SETTLE_PULSE_MS,
   describeArrivalPreview,
-  type GutterArrivalSide,
   type GutterArrivalState,
 } from "./gutter-arrival-preview";
 
@@ -45,7 +43,6 @@ export type GutterArrivalController = Readonly<{
   exiting: GutterArrivalState | null;
   pulse: Readonly<{
     runId: string;
-    side: GutterArrivalSide;
     version: number;
   }> | null;
   reducedMotion: boolean;
@@ -87,7 +84,6 @@ export function isGutterPaneVisible(
 
 type MutableArrival = {
   runId: string;
-  side: GutterArrivalSide;
   rowIds: string[];
   phase: GutterArrivalState["phase"];
   holdMs: number;
@@ -100,7 +96,6 @@ type MutableArrival = {
 function snapshot(state: MutableArrival): GutterArrivalState {
   return {
     runId: state.runId,
-    side: state.side,
     rowIds: [...state.rowIds],
     phase: state.phase,
     holdMs: state.holdMs,
@@ -125,8 +120,6 @@ export function useGutterArrivalPreview({
   detached,
   scrollerRef,
   isAtBottom,
-  viewer,
-  compact,
   expandedIds,
 }: {
   enabled: boolean;
@@ -139,8 +132,6 @@ export function useGutterArrivalPreview({
   detached: boolean;
   scrollerRef: RefObject<HTMLElement | null>;
   isAtBottom(): boolean;
-  viewer?: string | undefined;
-  compact: boolean;
   expandedIds: ReadonlySet<string>;
 }): GutterArrivalController {
   const reducedMotion = usePrefersReducedMotion();
@@ -237,7 +228,6 @@ export function useGutterArrivalPreview({
     current.remainingMs = 0;
     emitProgress(current);
     const settlingRunId = current.runId;
-    const settlingSide = current.side;
     const settlingVersion = current.version;
     setActive(snapshot(current));
     const exitMs = reducedMotionRef.current
@@ -258,7 +248,6 @@ export function useGutterArrivalPreview({
         if (pulseTimer.current !== undefined) clearTimeout(pulseTimer.current);
         setPulse({
           runId: settlingRunId,
-          side: settlingSide,
           version: settlingVersion,
         });
         pulseTimer.current = setTimeout(() => {
@@ -294,11 +283,7 @@ export function useGutterArrivalPreview({
   }, [beginExit, emitProgress, stopLoop]);
 
   const enqueue = useCallback(
-    (
-      runId: string,
-      side: GutterArrivalSide,
-      arrivedRows: readonly ChannelMessage[],
-    ) => {
+    (runId: string, arrivedRows: readonly ChannelMessage[]) => {
       if (!arrivedRows.length) return;
       const baseHold = Math.max(
         ...arrivedRows.map(
@@ -309,7 +294,7 @@ export function useGutterArrivalPreview({
       const current = activeRef.current;
       const now = performance.now();
 
-      if (current && current.runId === runId && current.side === side) {
+      if (current && current.runId === runId) {
         const added = arrivedRows
           .map((row) => row.id)
           .filter((id) => !current.rowIds.includes(id));
@@ -366,7 +351,6 @@ export function useGutterArrivalPreview({
       const version = ++versionRef.current;
       const next: MutableArrival = {
         runId,
-        side,
         rowIds: arrivedRows.map((row) => row.id),
         phase: "enter",
         holdMs: baseHold,
@@ -537,12 +521,7 @@ export function useGutterArrivalPreview({
 
     recordCurrentWindow();
 
-    const sideOfRunRow = (
-      runRows: readonly ChannelMessage[],
-      row: ChannelMessage,
-    ): GutterArrivalSide => gutterRunRowSide(runRows, row, { compact, viewer });
-
-    // Reconcile an existing active preview if its run or seam side changed or disappeared.
+    // Keep the preview attached if the first row of its run changes.
     if (activeRef.current) {
       const current = activeRef.current;
       const matchingRun = runs.find((run) =>
@@ -552,18 +531,8 @@ export function useGutterArrivalPreview({
         dismiss();
       } else {
         const nextRunId = matchingRun.ids[0];
-        const matchedRow = [...matchingRun.gutter]
-          .reverse()
-          .find((row) => current.rowIds.includes(row.id));
-        const nextSide = matchedRow
-          ? sideOfRunRow(matchingRun.gutter, matchedRow)
-          : current.side;
-        if (
-          (nextRunId && nextRunId !== current.runId) ||
-          nextSide !== current.side
-        ) {
-          if (nextRunId) current.runId = nextRunId;
-          current.side = nextSide;
+        if (nextRunId && nextRunId !== current.runId) {
+          current.runId = nextRunId;
           setActive(snapshot(current));
         }
       }
@@ -583,13 +552,7 @@ export function useGutterArrivalPreview({
       if (!run || !runId || expandedIds.has(runId)) continue;
       const arrivedInRun = run.gutter.filter((row) => newRowIds.has(row.id));
       if (!arrivedInRun.length) continue;
-      const newestRow = arrivedInRun.at(-1);
-      if (!newestRow) continue;
-      const newestSide = sideOfRunRow(run.gutter, newestRow);
-      const winnerRows = arrivedInRun.filter(
-        (row) => sideOfRunRow(run.gutter, row) === newestSide,
-      );
-      enqueue(runId, newestSide, winnerRows);
+      enqueue(runId, arrivedInRun);
       break;
     }
   }, [
@@ -600,8 +563,6 @@ export function useGutterArrivalPreview({
     loadingOlder,
     detached,
     enabled,
-    viewer,
-    compact,
     expandedIds,
     scrollerRef,
     enqueue,

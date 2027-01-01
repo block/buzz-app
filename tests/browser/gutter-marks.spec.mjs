@@ -55,7 +55,7 @@ for (const density of ["default", "compact"]) {
       name: "Channel message history",
     });
     const marks = history.locator("[data-gutter-side]");
-    await expect(marks).toHaveCount(density === "compact" ? 1 : 2);
+    await expect(marks).toHaveCount(1);
     await expect(
       history.getByRole("button", { name: /^Thread by/ }),
     ).toHaveCount(0);
@@ -67,14 +67,11 @@ for (const density of ["default", "compact"]) {
       if (width === 420) await hoverNeighborToolbar(page, history);
       await hoverRow(page, mark, history);
       const previewRows = page.getByRole("button", { name: /^Open thread:/ });
-      const previewRow =
-        density === "compact"
-          ? page.getByRole("button", {
-              name: /^Open thread: Second thread title by /,
-            })
-          : previewRows.first();
+      const previewRow = page.getByRole("button", {
+        name: /^Open thread: Second thread title by /,
+      });
       await expect(previewRow).toBeVisible();
-      await expect(previewRows).toHaveCount(density === "compact" ? 3 : 1);
+      await expect(previewRows).toHaveCount(3);
       // Crossing from the mark into the card must keep the row actionable.
       await previewRow.hover();
       if (width === 860) {
@@ -84,7 +81,7 @@ for (const density of ["default", "compact"]) {
         await previewRow.click();
         await expect(mark).toBeFocused();
         await expect(page.locator("output")).toHaveText(
-          `Opened thread ${density === "compact" ? "2".repeat(64) : "activity-3"}`,
+          `Opened thread ${"2".repeat(64)}`,
         );
         await page.mouse.move(0, 0);
         // The fixture records the open but never returns focus. A user can
@@ -170,30 +167,6 @@ for (const density of ["default", "compact"]) {
         await expect(previewRows).toHaveCount(0);
       }
     }
-    if (density === "default") {
-      // After collapse, returning by keyboard works without moving the mouse.
-      // Crossing from one preview to the next must keep the new one open.
-      await page.keyboard.press(`Shift+${tab}`);
-      await page.keyboard.press(tab);
-      const left = page.getByRole("button", {
-        name: /^Open thread: Third title/,
-      });
-      await expect(left).toBeVisible();
-      await page.keyboard.press(tab);
-      await expect(left).toBeFocused();
-      await page.keyboard.press(tab);
-      await expect(marks.last()).toBeFocused();
-      await expect(left).toHaveCount(0);
-      await page.keyboard.press(tab);
-      await expect(
-        page.getByRole("button", {
-          name: /^Open thread: Thread title fixture/,
-        }),
-      ).toBeFocused();
-      await page.keyboard.press("Escape");
-      await marks.first().click({ modifiers: ["Meta"] });
-      await expect(page.getByText("Opened thread activity-3")).toBeVisible();
-    }
     await page.getByRole("button", { name: "Surround with history" }).click();
     await history.evaluate((element) => {
       element.scrollTop = 0;
@@ -220,7 +193,6 @@ for (const density of ["default", "compact"]) {
     const firstTitle = history.getByRole("button", {
       name: /^Thread by .*: Thread title fixture\./,
     });
-    if (density === "default") await page.keyboard.press(tab);
     await page.keyboard.press(tab);
     await expect(firstTitle).toBeFocused();
     await page.keyboard.press("Enter");
@@ -358,7 +330,7 @@ test("a single mark whose plugin mark has a destination expands on click and Ent
 }) => {
   await page.setViewportSize({ width: 860, height: 700 });
   await page.goto(
-    `/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark`,
+    `/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark&split-days`,
   );
   await page.getByRole("button", { name: "Bubbles", exact: true }).click();
   await page.getByRole("button", { name: "Channel actions" }).click();
@@ -874,22 +846,16 @@ test("keyboard focus follows the gutter mark when an arrival replaces its previe
       : "Tab";
   await page.keyboard.press(tab);
   await mark.focus();
-  await expect(mark).toHaveAttribute("data-gutter-side", "right");
   await expect(title).toBeVisible();
 
-  // Deliver without moving focus to the fixture controls. The first arrival
-  // keeps the mark on the right. A verified relay moves the group left.
-  for (const [name, side] of [
-    ["Arrive own", "right"],
-    ["Arrive relay", "left"],
-  ]) {
+  // Deliver without moving focus to the fixture controls.
+  for (const name of ["Arrive own", "Arrive relay"]) {
     await page.keyboard.press(tab);
     await expect(title).toBeFocused();
     await page
       .getByRole("button", { name })
       .evaluate((button) => button.click());
     await expect(arrival).toBeVisible();
-    await expect(mark).toHaveAttribute("data-gutter-side", side);
     await expect(mark).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(arrival).toHaveCount(0);
@@ -1127,21 +1093,18 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
   await page.clock.runFor(4200);
   await expect(activeCallout).toHaveCount(0);
 
-  // Right-side arrival under reduced motion stays stationary in place (no
+  // Reduced motion keeps the callout stationary (no
   // spatial slide/scale across entry) and omits the rim sweep.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Arrive own" }).click();
-  const rightCallout = page.locator(
-    '[data-gutter-arrival="active"][data-side="right"]',
-  );
-  await expect(rightCallout).toBeVisible();
-  const enterBox = await rightCallout.boundingBox();
-  await expect(rightCallout.locator("[data-gutter-arrival-rim]")).toHaveCount(
+  await expect(activeCallout).toBeVisible();
+  const enterBox = await activeCallout.boundingBox();
+  await expect(activeCallout.locator("[data-gutter-arrival-rim]")).toHaveCount(
     0,
   );
   await page.clock.runFor(200);
-  await expect(rightCallout).toHaveAttribute("data-phase", "hold");
-  const holdBox = await rightCallout.boundingBox();
+  await expect(activeCallout).toHaveAttribute("data-phase", "hold");
+  const holdBox = await activeCallout.boundingBox();
   expect(enterBox).not.toBeNull();
   expect(holdBox).not.toBeNull();
   expect(enterBox.x).toBe(holdBox.x);
@@ -1149,7 +1112,7 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
 
   // A details sheet leaves this short history usable until the surface
   // grows over the mark. It can shrink again while the callout is paused.
-  await rightCallout.hover();
+  await activeCallout.hover();
   await page.locator("[data-overlay-boundary]").evaluate((pane) => {
     const sheet = document.createElement("div");
     sheet.setAttribute("data-base-ui-portal", "");
@@ -1161,15 +1124,15 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
   });
   const sheet = page.locator("[data-details-sheet-surface]");
   await expect(sheet).toBeVisible();
-  await expect(rightCallout).toBeVisible();
+  await expect(activeCallout).toBeVisible();
   await sheet.evaluate((surface) => {
     surface.style.height = "100vh";
   });
-  await expect(rightCallout).toBeHidden();
+  await expect(activeCallout).toBeHidden();
   await sheet.evaluate((surface) => {
     surface.style.height = "10vh";
   });
-  await expect(rightCallout).toBeVisible();
+  await expect(activeCallout).toBeVisible();
   await page
     .locator("[data-details-sheet]")
     .evaluate((portal) => portal.remove());
@@ -1276,7 +1239,7 @@ for (const density of ["default", "compact"]) {
     const notice = history.locator("[data-membership-row]");
     const marks = history.locator("[data-gutter-side]");
     await expect(history.locator("[data-gutter-run]")).toHaveCount(1);
-    await expect(marks).toHaveCount(density === "compact" ? 1 : 2);
+    await expect(marks).toHaveCount(1);
     await expect(notice).toHaveText(/Avery.*Morgan Longfellow/);
     for (const width of [860, 420]) {
       await page.setViewportSize({ width, height: 800 });
@@ -1379,7 +1342,7 @@ test("live membership changes move the gutter mark with its title callout and ne
   const shared = history
     .locator("[data-gutter-run]")
     .filter({ has: page.locator("[data-membership-row]") });
-  await expect(shared.locator("[data-gutter-side]")).toHaveCount(2);
+  await expect(shared.locator("[data-gutter-side]")).toHaveCount(1);
   const callout = page.locator('[data-gutter-arrival="active"]');
   const remove = page.getByRole("button", { name: "Remove member" });
   const arrive = page.getByRole("button", { name: "Arrive short" });

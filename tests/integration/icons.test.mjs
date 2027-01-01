@@ -203,3 +203,20 @@ test("gateway permits asset modules and type-only barrel imports, not runtime ca
   ])
     assert.ok(checkIconSource(path, source).length, source);
 });
+
+test("only the icon gateway sets line thickness", () => {
+  const probe = "const icon = <PlusIcon size={16} strokeWidth={2.5} />;";
+  assert.equal(checkIconSource("src/probe.tsx", probe).length, 1);
+  assert.deepEqual(
+    checkIconSource("src/shared/design-system/icons/Probe.tsx", probe),
+    [],
+  );
+  // A drawing that isn't an icon keeps its own line.
+  assert.deepEqual(
+    checkIconSource(
+      "src/probe.tsx",
+      'const ring = <circle stroke="currentColor" strokeWidth="3" />;',
+    ),
+    [],
+  );
+});

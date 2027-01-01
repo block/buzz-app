@@ -86,7 +86,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.accountActions.register({
     id: "focus",
     title: "Focus",
-    icon: <TelescopeIcon size={17} />,
+    icon: <TelescopeIcon size={16} />,
     component: (props) => (
       <FocusDialog {...props} focus={focus} preferences={preferences} />
     ),

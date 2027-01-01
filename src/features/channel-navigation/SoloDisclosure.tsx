@@ -34,7 +34,7 @@ export function SoloDisclosure(
           props.onToggle();
         }}
       >
-        <CaretDownIcon size={14} aria-hidden="true" />
+        <CaretDownIcon size={12} aria-hidden="true" />
         {props.summary && (
           <span className={styles.summary}>{props.summary}</span>
         )}

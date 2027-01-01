@@ -117,13 +117,13 @@ export function ShareModelPicker({
         <dl className={styles.deviceTiles}>
           <div className={styles.deviceTile}>
             <dt>
-              <MonitorIcon size={18} /> Hardware
+              <MonitorIcon size={20} /> Hardware
             </dt>
             <dd>{catalog?.gpuName ?? "—"}</dd>
           </div>
           <div className={styles.deviceTile}>
             <dt>
-              <CpuIcon size={18} /> AI memory{" "}
+              <CpuIcon size={20} /> AI memory{" "}
             </dt>
             <dd className={styles.memoryValue}>
               <span
@@ -145,7 +145,7 @@ export function ShareModelPicker({
           </div>
           <div className={`${styles.deviceTile} ${styles.modelTile}`}>
             <dt>
-              <RobotIcon size={18} /> Model{" "}
+              <RobotIcon size={20} /> Model{" "}
               <span className={styles.headerStatus}>
                 {entry && (
                   <span>
@@ -158,9 +158,9 @@ export function ShareModelPicker({
                       }
                     >
                       {entry.installed ? (
-                        <CheckIcon size={14} />
+                        <CheckIcon size={12} />
                       ) : (
-                        <DownloadIcon size={14} />
+                        <DownloadIcon size={12} />
                       )}
                       {entry.installed
                         ? "Cached"

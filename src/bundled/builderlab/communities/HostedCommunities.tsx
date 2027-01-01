@@ -805,7 +805,7 @@ export function HostedCommunities({
                       })
                     }
                   >
-                    <ArrowSquareOutIcon size={18} aria-hidden="true" /> Sign in
+                    <ArrowSquareOutIcon size={24} aria-hidden="true" /> Sign in
                     with Builderlab
                   </Button>
                   {action === "login" && (
@@ -920,7 +920,7 @@ export function HostedCommunities({
                                               size="sm"
                                               shape="row-end"
                                               aria-label={`More actions for ${name}`}
-                                              icon={<DotsThreeIcon size={18} />}
+                                              icon={<DotsThreeIcon size={16} />}
                                             />
                                           }
                                         />

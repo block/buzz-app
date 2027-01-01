@@ -492,7 +492,7 @@ export function MemberRow({
                 shape="row-end"
                 aria-label={label}
                 data-member={pubkey}
-                icon={<DotsThreeIcon size={18} aria-hidden="true" />}
+                icon={<DotsThreeIcon size={16} aria-hidden="true" />}
               />
             }
           />

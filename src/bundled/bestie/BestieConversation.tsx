@@ -575,7 +575,7 @@ export function BestieConversation({
           {
             id: "settings",
             label: "Channel settings",
-            icon: <GearIcon size="1rem" />,
+            icon: <GearIcon size={16} />,
             close: closeSettings,
             content: (
               <ChannelSettingsPanel
@@ -656,7 +656,7 @@ export function BestieConversation({
       variant="ghost"
       aria-label="Close all tabs in side pane"
       title="Close all tabs in side pane"
-      icon={<XIcon size="1rem" />}
+      icon={<XIcon size={16} />}
       onClick={secondary.closeSidePane}
     />
   );
@@ -668,7 +668,7 @@ export function BestieConversation({
       aria-label="Toggle tab pane"
       title="Open tab pane"
       aria-expanded={false}
-      icon={<SidebarRightIcon size="1rem" />}
+      icon={<SidebarRightIcon size={16} />}
       onClick={() => state.setPaneOpen(true)}
     />
   );

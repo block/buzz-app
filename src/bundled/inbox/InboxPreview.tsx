@@ -469,7 +469,7 @@ function Card({
       <footer className={styles.footer}>
         <NavigationItem
           label="Open Activity"
-          trailing={<ArrowRightIcon size="1rem" aria-hidden="true" />}
+          trailing={<ArrowRightIcon size={16} aria-hidden="true" />}
           onClick={() => {
             close();
             void navigator.open(inboxTarget);

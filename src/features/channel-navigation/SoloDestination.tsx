@@ -435,7 +435,7 @@ function ConversationActions() {
             variant="bare"
             size="compact"
             aria-label={`Actions for ${state.channel.name}`}
-            icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            icon={<DotsThreeIcon size={16} />}
           />
         )}
       />

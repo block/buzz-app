@@ -733,7 +733,7 @@ function Turn({
               className={`text-caption ${styles.filePill}`}
               title={file.path}
             >
-              <FileCodeIcon size={13} aria-hidden="true" />
+              <FileCodeIcon size={12} aria-hidden="true" />
               <span className={styles.filePillName}>{file.file}</span>
               <DiffCounts added={file.added} removed={file.removed} />
             </li>
@@ -855,7 +855,7 @@ function StatusIndicator({
   const quiet = status === "completed";
   return (
     <span className={`text-caption ${styles.statusDot}`} data-status={status}>
-      <Icon size={14} aria-hidden="true" />
+      <Icon size={12} aria-hidden="true" />
       <span className={quiet ? "sr-only" : undefined}>{label}</span>
       {durationMs !== undefined && durationMs > 0 && (
         <span>
@@ -978,7 +978,7 @@ function PromptOriginHeader({
           : BellIcon;
   return (
     <span className={styles.originBadge}>
-      <Icon size={14} aria-hidden="true" />
+      <Icon size={12} aria-hidden="true" />
       <Badge tone="neutral">{origin.label}</Badge>
     </span>
   );
@@ -1054,7 +1054,7 @@ function Sections({
       summary={
         <>
           <Caret />
-          <FileTextIcon size={14} aria-hidden="true" />
+          <FileTextIcon size={16} aria-hidden="true" />
           <span>
             {title} · {sections.length} sections
           </span>
@@ -1224,7 +1224,7 @@ function ItemViewInner({
           summary={(open) => (
             <>
               <Caret />
-              <BulbIcon size={15} aria-label="Thought" />
+              <BulbIcon size={16} aria-label="Thought" />
               <span className={`text-secondary ${styles.stepText}`}>
                 {open ? "Thought" : preview}
               </span>
@@ -1269,7 +1269,7 @@ function ItemViewInner({
           summary={
             <>
               <Caret />
-              <ListChecksIcon size={15} aria-hidden="true" />
+              <ListChecksIcon size={16} aria-hidden="true" />
               <span className="text-primary">Plan</span>
               <span className="text-caption text-subtle">
                 {done}/{item.entries.length} completed
@@ -1389,7 +1389,7 @@ function ItemViewInner({
           data-type="status"
           data-entry={`item:${item.id}`}
         >
-          <DotsThreeIcon size={14} aria-hidden="true" />
+          <DotsThreeIcon size={16} aria-hidden="true" />
           <span>{item.text}</span>
         </div>
       );

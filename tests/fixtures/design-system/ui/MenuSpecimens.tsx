@@ -618,7 +618,7 @@ export function PopoverSpecimen() {
           render={
             <NavigationItem
               label="Settings"
-              icon={<GearIcon size={17} aria-hidden="true" />}
+              icon={<GearIcon size={16} aria-hidden="true" />}
               onClick={() => setAction("Settings selected.")}
             />
           }
@@ -652,7 +652,7 @@ export function PopoverSpecimen() {
                   render={
                     <NavigationItem
                       label="Settings"
-                      icon={<GearIcon size={17} aria-hidden="true" />}
+                      icon={<GearIcon size={16} aria-hidden="true" />}
                       onClick={() => setAction("Settings selected.")}
                     />
                   }

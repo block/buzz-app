@@ -974,7 +974,7 @@ function TabsSpecimen() {
         label === "Profile" ? (
           <Avatar alt="" fallback="Ada" size="fill" />
         ) : (
-          <ChatCircleIcon size={18} />
+          <ChatCircleIcon size={16} />
         ),
       onClose: () => {
         const next = closable.filter((item) => item !== label);
@@ -1013,7 +1013,7 @@ function TabsSpecimen() {
                 label === "Profile" ? (
                   <Avatar alt="" fallback="Ada" size="fill" />
                 ) : (
-                  <ChatCircleIcon size={18} />
+                  <ChatCircleIcon size={16} />
                 ),
               onClose: () => {
                 const next = closable.filter((item) => item !== label);
@@ -1203,7 +1203,7 @@ function PanelHeaderSpecimen() {
     <IconButton
       size="toolbar"
       aria-label="Back to thread"
-      icon={<ArrowLeftIcon size={18} aria-hidden="true" />}
+      icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
     />
   }
   actions={actions}
@@ -1215,7 +1215,7 @@ function PanelHeaderSpecimen() {
             <IconButton
               size="toolbar"
               aria-label="Back to thread"
-              icon={<ArrowLeftIcon size={18} aria-hidden="true" />}
+              icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
             />
           }
           actions={actions}
@@ -1227,7 +1227,7 @@ function PanelHeaderSpecimen() {
   title={
     <PanelHeaderLabel
       title="Conversation"
-      icon={<ChatCircleIcon size="1rem" />}
+      icon={<ChatCircleIcon size={16} />}
     />
   }
   actions={actions}
@@ -1237,7 +1237,7 @@ function PanelHeaderSpecimen() {
           title={
             <PanelHeaderLabel
               title="Conversation"
-              icon={<ChatCircleIcon size="1rem" />}
+              icon={<ChatCircleIcon size={16} />}
             />
           }
           actions={actions}
@@ -1420,7 +1420,7 @@ function SidebarNavigationSpecimen() {
               <NavigationItem
                 label="community.example"
                 aria-label="Copy community URL, community.example"
-                icon={<GlobeIcon size={18} aria-hidden="true" />}
+                icon={<GlobeIcon size={16} aria-hidden="true" />}
               />
             </NavigationSection>
             <NavigationSection label="Community">
@@ -2780,7 +2780,7 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   "value-chip": () => (
     <p className="m-0 flex flex-wrap items-center gap-2 text-body-sm text-secondary">
       Uses
-      <ValueChip icon={<SparklesIcon size={14} />} label="Example harness">
+      <ValueChip icon={<SparklesIcon size={12} />} label="Example harness">
         Model A · High
       </ValueChip>
       <ValueChip>

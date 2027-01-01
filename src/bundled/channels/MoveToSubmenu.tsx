@@ -76,7 +76,7 @@ export function MoveToSubmenu({
     <MenuSubmenu>
       <MenuSubmenuTrigger disabled={!preferences.starWritable || !data}>
         <MenuIcon>
-          <Cube3dSphereIcon size={14} />
+          <Cube3dSphereIcon size={16} />
         </MenuIcon>
         Move to
       </MenuSubmenuTrigger>
@@ -119,7 +119,7 @@ export function MoveToSubmenu({
                 {group.icon ? (
                   <SidebarGroupIcon icon={group.icon} session={session} />
                 ) : (
-                  <Cube3dSphereIcon size={14} />
+                  <Cube3dSphereIcon size={16} />
                 )}
               </MenuIcon>
               {group.name}
@@ -132,7 +132,7 @@ export function MoveToSubmenu({
           onClick={onCreate}
         >
           <MenuIcon>
-            <PlusIcon size={14} />
+            <PlusIcon size={16} />
           </MenuIcon>
           Create new…
         </MenuItem>
@@ -153,7 +153,7 @@ export function MoveToSubmenu({
             }
           >
             <MenuIcon>
-              <MinusIcon size={14} />
+              <MinusIcon size={16} />
             </MenuIcon>
             Remove from {starred ? "Favorites" : current?.name}
           </MenuItem>

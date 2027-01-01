@@ -213,7 +213,7 @@ export function IdentityBadge({
                             tabIndex={0}
                             className={`${styles.backupPill} text-label-sm`}
                           >
-                            <CheckIcon size={14} aria-hidden="true" />
+                            <CheckIcon size={16} aria-hidden="true" />
                             Backed up
                           </span>
                         </Tooltip>
@@ -256,7 +256,7 @@ export function IdentityBadge({
                           className={styles.backupPill}
                         >
                           <CircleNotchIcon
-                            size={14}
+                            size={16}
                             className="animate-spin motion-reduce:animate-none"
                             aria-hidden="true"
                           />

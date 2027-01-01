@@ -160,7 +160,7 @@ export function ChannelHeaderMenu({
               aria-label={label}
               title={label}
               data-highlight-expanded="false"
-              icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+              icon={<DotsThreeIcon size={16} aria-hidden="true" />}
             />
           }
         />

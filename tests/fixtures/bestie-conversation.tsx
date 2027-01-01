@@ -236,7 +236,7 @@ function Fixture() {
           scope={scope}
           channel={verifiedChannel}
           agent={{ pubkey: agent.pubkey, name: "Bestie" }}
-          icon={<RobotIcon size="1rem" />}
+          icon={<RobotIcon size={16} />}
           host={{ relay, panels, navigation: navigator }}
           extensions={{ tools: contribution, inline: contribution }}
           navigator={navigator}

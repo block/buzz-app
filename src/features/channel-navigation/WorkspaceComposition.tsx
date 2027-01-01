@@ -192,7 +192,7 @@ function renderWorkspaceHeading({
       {leading && disclosure}
       <NavigationItem
         label={title}
-        icon={leading && <Cube3dSphereIcon size={14} aria-hidden="true" />}
+        icon={leading && <Cube3dSphereIcon size={16} aria-hidden="true" />}
         selected={!!selected}
         data-solo-workspace-id={id}
         onClick={() => onSelect?.()}
@@ -249,7 +249,7 @@ function WorkspaceCreateButton({
       data-solo-workspace-create-action=""
       aria-label={`${action.label} in ${title}`}
       title={action.label}
-      icon={<PlusIcon size={15} strokeWidth={2.5} />}
+      icon={<PlusIcon size={16} />}
       onClick={() => action.onActivate()}
     />
   );
@@ -665,7 +665,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         onClick={() => moveWorkspace(-1)}
       >
         <MenuIcon>
-          <ArrowUpIcon size={14} />
+          <ArrowUpIcon size={16} />
         </MenuIcon>
         Move up
       </MenuItem>
@@ -674,7 +674,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         onClick={() => moveWorkspace(1)}
       >
         <MenuIcon>
-          <ArrowDownIcon size={14} />
+          <ArrowDownIcon size={16} />
         </MenuIcon>
         Move down
       </MenuItem>
@@ -699,7 +699,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         }}
       >
         <MenuIcon>
-          <TrashIcon size={14} />
+          <TrashIcon size={16} />
         </MenuIcon>
         Remove workspace
       </MenuItem>
@@ -722,7 +722,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
             variant="bare"
             size="compact"
             aria-label={`Actions for ${title}`}
-            icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            icon={<DotsThreeIcon size={16} />}
           />
         )}
       />

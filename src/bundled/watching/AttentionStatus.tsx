@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
-import { CircleIcon } from "../../shared/design-system/icons";
+import { CircleFilledIcon } from "../../shared/design-system/icons";
 import {
   MenuRoot,
   MenuTrigger,
@@ -46,12 +46,10 @@ export function AttentionStatus({
             size="xs"
             aria-label={label}
           >
-            <CircleIcon
+            <CircleFilledIcon
               data-accent={active ? "citrus" : undefined}
               data-color-mode={active ? "light" : undefined}
               size={12}
-              fill="currentColor"
-              strokeWidth={0}
               aria-hidden="true"
               style={{
                 color: active
@@ -105,12 +103,10 @@ export function AttentionStatus({
 export function StaticStatus({ active }: { active: boolean }) {
   return (
     <span className="attention-static-status text-body-sm">
-      <CircleIcon
+      <CircleFilledIcon
         data-accent={active ? "citrus" : undefined}
         data-color-mode={active ? "light" : undefined}
         size={12}
-        fill="currentColor"
-        strokeWidth={0}
         aria-hidden="true"
         style={{
           color: active

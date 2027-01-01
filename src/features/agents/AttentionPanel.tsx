@@ -11,9 +11,9 @@ import type { Agent } from "./service";
 
 const watchIcon = (watch: Watch) =>
   watch.type === "timer" ? (
-    <TimerIcon size={14} aria-hidden="true" />
+    <TimerIcon size={16} aria-hidden="true" />
   ) : (
-    <EyeIcon size={14} aria-hidden="true" />
+    <EyeIcon size={16} aria-hidden="true" />
   );
 
 /** Read-only: what wakes the agent, one line each. For glances like the peek. */
@@ -30,7 +30,7 @@ export function AttentionSummary({
   return (
     <ul className="m-0 grid list-none gap-1.5 p-0 text-body-sm">
       <li className="flex items-center gap-2">
-        <AtIcon size={14} aria-hidden="true" /> Mentions
+        <AtIcon size={16} aria-hidden="true" /> Mentions
       </li>
       {on.map((object) => (
         <li key={object.slug} className="flex min-w-0 items-center gap-2">

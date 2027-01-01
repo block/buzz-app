@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { Context } from "@deepseek-ai/cordis";
+import { VerifiedFilledIcon } from "../../shared/design-system/icons";
 import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
@@ -61,28 +62,14 @@ export const VERIFIED_LABEL = "Verified plugin: Buzz reviewed this version";
 
 // Sits on the plugin's name, so the mark reads as the plugin's and not its author's.
 const Verified = () => (
-  <svg
+  <VerifiedFilledIcon
     className="bm-verified"
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
+    size={16}
     role="img"
+    aria-hidden={false}
     aria-label={VERIFIED_LABEL}
-  >
-    <title>{VERIFIED_LABEL}</title>
-    <path
-      fill="currentColor"
-      d="M12 1.5 14.6 4l3.5-.5.9 3.4 3.2 1.6-1.3 3.3 1.3 3.3-3.2 1.6-.9 3.4-3.5-.5L12 22.1 9.4 19.6l-3.5.5-.9-3.4-3.2-1.6 1.3-3.3-1.3-3.3L5 6.9l.9-3.4 3.5.5z"
-    />
-    <path
-      fill="none"
-      stroke="var(--bg-app, #fff)"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      d="m8 12.2 2.7 2.7L16 9.4"
-    />
-  </svg>
+    title={VERIFIED_LABEL}
+  />
 );
 
 const https = (url: string | undefined) =>

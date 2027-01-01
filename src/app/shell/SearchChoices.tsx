@@ -907,7 +907,7 @@ export function SearchChoices({
                   <PageIcon
                     icon={icon}
                     image={image}
-                    size={peek && !image ? 15 : 21}
+                    size={peek && !image ? 16 : 20}
                   />
                 )}
               </span>
@@ -1438,7 +1438,7 @@ export function SearchChoices({
                                   >
                                     Show all
                                     <ArrowRightIcon
-                                      size={14}
+                                      size={16}
                                       aria-hidden="true"
                                     />
                                   </Button>

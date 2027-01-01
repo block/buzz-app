@@ -293,7 +293,7 @@ export function Tabs<Value extends string>({
                   aria-label={`Close ${item.label} tab`}
                   title="Close tab"
                   onClick={item.onClose}
-                  icon={<XIcon size="1rem" aria-hidden="true" />}
+                  icon={<XIcon size={16} aria-hidden="true" />}
                 />
               )}
               {item.onRename && renaming === item.value && (

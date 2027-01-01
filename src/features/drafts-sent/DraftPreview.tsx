@@ -182,7 +182,7 @@ export function DraftPreview({
               ref={back}
               size="sm"
               aria-label={mode === "draft" ? "Back to drafts" : "Back to sent"}
-              icon={<ArrowLeftIcon size="1rem" />}
+              icon={<ArrowLeftIcon size={16} />}
               onClick={onClose}
             />
           </span>
@@ -198,7 +198,7 @@ export function DraftPreview({
               size="sm"
               aria-label="Open conversation"
               title="Open conversation"
-              icon={<ArrowSquareOutIcon size="1rem" />}
+              icon={<ArrowSquareOutIcon size={16} />}
               onClick={onOpen}
               disabled={!channel || channel.cached || channel.pending}
             />
@@ -211,7 +211,7 @@ export function DraftPreview({
                     ? "Close draft preview"
                     : "Close sent preview"
                 }
-                icon={<XIcon size="1rem" />}
+                icon={<XIcon size={16} />}
                 onClick={onClose}
               />
             </span>

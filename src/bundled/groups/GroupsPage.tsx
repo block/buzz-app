@@ -174,10 +174,7 @@ export function GroupsPage({
         <div data-buzz-ui="" className={styles.page}>
           <PanelHeader
             title={
-              <PanelHeaderLabel
-                title="Groups"
-                icon={<UsersIcon size="1rem" />}
-              />
+              <PanelHeaderLabel title="Groups" icon={<UsersIcon size={16} />} />
             }
             actions={
               listing ? (
@@ -187,7 +184,7 @@ export function GroupsPage({
                   aria-haspopup="dialog"
                   onClick={() => setCreating(true)}
                 >
-                  <PlusIcon size={14} aria-hidden="true" /> New group
+                  <PlusIcon size={16} aria-hidden="true" /> New group
                 </Button>
               ) : undefined
             }
@@ -359,7 +356,7 @@ function GroupList({
   };
   const newGroup = (
     <Button onClick={() => setCreating(true)}>
-      <PlusIcon size={14} aria-hidden="true" /> New group
+      <PlusIcon size={16} aria-hidden="true" /> New group
     </Button>
   );
   return (
@@ -801,7 +798,7 @@ function GroupDetail({
       <div className={styles.pageHeader}>
         <div>
           <Button variant="ghost" size="sm" onClick={onBack}>
-            <CaretLeftIcon size={14} aria-hidden="true" /> All groups
+            <CaretLeftIcon size={16} aria-hidden="true" /> All groups
           </Button>
         </div>
         <Header
@@ -899,7 +896,7 @@ function GroupDetail({
               actions={
                 authority.canManage ? (
                   <Button size="sm" onClick={() => setAdding(true)}>
-                    <UsersPlusIcon size={14} aria-hidden="true" /> Add people
+                    <UsersPlusIcon size={16} aria-hidden="true" /> Add people
                   </Button>
                 ) : undefined
               }

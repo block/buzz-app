@@ -1111,7 +1111,7 @@ function SoloDraftEditor({
               size="toolbar"
               aria-label={settingsLabel}
               title={settingsLabel}
-              icon={<GearIcon size="1rem" aria-hidden="true" />}
+              icon={<GearIcon size={16} aria-hidden="true" />}
               disabled={locked}
               onClick={() => {
                 setSettingsLifetime(draftLifetime(scope, draftSettings));

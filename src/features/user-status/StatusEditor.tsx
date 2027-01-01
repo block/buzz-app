@@ -262,7 +262,7 @@ export function StatusEditor({
                         session={session}
                       />
                     ) : (
-                      <SmileyIcon size={22} />
+                      <SmileyIcon size={20} />
                     )
                   }
                 />

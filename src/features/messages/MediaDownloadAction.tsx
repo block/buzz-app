@@ -99,11 +99,11 @@ function NativeMediaDownload({
         }}
         icon={
           state === "failed" ? (
-            <ArrowsClockwiseIcon size={17} aria-hidden="true" />
+            <ArrowsClockwiseIcon size={16} aria-hidden="true" />
           ) : state === "saved" ? (
-            <CheckIcon size={17} aria-hidden="true" />
+            <CheckIcon size={16} aria-hidden="true" />
           ) : (
-            <DownloadIcon size={17} aria-hidden="true" />
+            <DownloadIcon size={16} aria-hidden="true" />
           )
         }
       />

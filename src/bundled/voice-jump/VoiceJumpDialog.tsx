@@ -591,7 +591,7 @@ function VoiceJumpRow({
               <PageIcon
                 icon={presented?.icon ?? BrowserIcon}
                 image={presented?.image}
-                size={15}
+                size={16}
               />
             </span>
           )
@@ -635,7 +635,7 @@ function VoiceJumpRow({
           data-tone={kind === "dm" ? "person" : kind}
           aria-hidden="true"
         >
-          <Icon size={15} />
+          <Icon size={16} />
         </span>
       }
       label={

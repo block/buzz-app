@@ -35,7 +35,7 @@ export function HuddleAudioSettings({
             title="Audio settings"
             icon={
               <GearIcon
-                size={compact ? 16 : 22}
+                size={compact ? 16 : 20}
                 className={quiet ? "text-secondary" : undefined}
               />
             }

@@ -77,7 +77,7 @@ export function SidebarSectionEmojiInput({
                   <SidebarGroupIcon icon={icon} session={session} />
                 </span>
               ) : (
-                <SmileyIcon size={18} aria-hidden="true" />
+                <SmileyIcon size={16} aria-hidden="true" />
               )
             }
           />

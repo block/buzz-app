@@ -1138,7 +1138,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           undelivered ? `Routed to ${name}, not delivered` : `Routed to ${name}`
         }
       >
-        <ArrowRightIcon size={13} className={styles.arrow} />
+        <ArrowRightIcon size={16} className={styles.arrow} />
         <span className={styles.avatar} aria-hidden="true">
           <Avatar
             src={src}

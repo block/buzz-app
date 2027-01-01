@@ -481,7 +481,7 @@ function RepliesButton({
       <IconButton
         aria-label={label}
         title={label}
-        icon={<Icon size="1rem" aria-hidden="true" />}
+        icon={<Icon size={16} aria-hidden="true" />}
         onClick={() => {
           onShow(!allOpen);
           setSaid(allOpen ? "Replies folded" : "All replies shown");
@@ -581,7 +581,7 @@ export function TranscriptPanel<T extends Transcript>({
                 aria-label="Refresh transcript"
                 title="Refresh transcript"
                 onClick={refresh}
-                icon={<ArrowsClockwiseIcon size="1rem" aria-hidden="true" />}
+                icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
               />
             </>
           }

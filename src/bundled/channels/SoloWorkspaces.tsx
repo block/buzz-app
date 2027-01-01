@@ -660,7 +660,7 @@ export function SoloWorkspaces({
               onClick={() => moveProject(project.id, groupIndex - 1)}
             >
               <MenuIcon>
-                <ArrowUpIcon size={14} />
+                <ArrowUpIcon size={16} />
               </MenuIcon>
               Move up
             </MenuItem>
@@ -669,7 +669,7 @@ export function SoloWorkspaces({
               onClick={() => moveProject(project.id, groupIndex + 1)}
             >
               <MenuIcon>
-                <ArrowDownIcon size={14} />
+                <ArrowDownIcon size={16} />
               </MenuIcon>
               Move down
             </MenuItem>
@@ -747,7 +747,7 @@ export function SoloWorkspaces({
                             size="compact"
                             aria-label={`New chat in ${project.name}`}
                             title="New chat"
-                            icon={<PlusIcon size={15} strokeWidth={2.5} />}
+                            icon={<PlusIcon size={16} />}
                             onClick={() => onNew(project.id || undefined)}
                           />
                         )}
@@ -886,7 +886,7 @@ export function SoloWorkspaces({
               title={`New chat in ${project.name}`}
               icon={
                 <span className={styles.conversationIcon}>
-                  <PlusIcon size={16} strokeWidth={2.5} />
+                  <PlusIcon size={16} />
                 </span>
               }
               onClick={() => onNew(project.id)}
@@ -925,7 +925,7 @@ export function SoloWorkspaces({
               aria-hidden="true"
               data-navigation-reveal=""
             >
-              <CaretDownIcon size={15} strokeWidth={2.5} />
+              <CaretDownIcon size={16} />
             </span>
           </Collapsible.Trigger>,
         )}
@@ -1495,7 +1495,7 @@ function ChatActionsMenu({
             variant="bare"
             size="compact"
             aria-label={`Actions for ${title}`}
-            icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+            icon={<DotsThreeIcon size={16} />}
           />
         )}
       />

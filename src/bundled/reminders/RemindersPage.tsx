@@ -189,7 +189,7 @@ export function RemindersPage({
             title={
               <PanelHeaderLabel
                 title="Saved"
-                icon={<BookmarkIcon size="1rem" />}
+                icon={<BookmarkIcon size={16} />}
               />
             }
           />
@@ -483,7 +483,7 @@ function ReminderSections({
               size="fill"
               alt=""
               fallback="Reminder"
-              fallbackContent={<AlarmIcon size={18} />}
+              fallbackContent={<AlarmIcon size={16} />}
               shape="squircle"
             />
           )
@@ -859,7 +859,7 @@ function ReminderRow({
               disabled={busy}
               aria-label={`Mark done: ${sender}`}
               title="Mark done"
-              icon={<CircleCheckBigIcon stroke="1.5" />}
+              icon={<CircleCheckBigIcon />}
               onClick={() => update(() => reminders.complete(reminder.id))}
             />
           ) : (
@@ -869,7 +869,7 @@ function ReminderRow({
               disabled={busy}
               aria-label={`Restore: ${sender}`}
               title="Restore"
-              icon={<ArrowCounterClockwiseIcon stroke="1.5" />}
+              icon={<ArrowCounterClockwiseIcon />}
               onClick={() => update(() => reminders.restore(reminder.id))}
             />
           )}

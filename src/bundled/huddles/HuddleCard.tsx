@@ -127,9 +127,9 @@ export function HuddleCard({
             <i />
           </span>
         ) : finished ? (
-          <PhoneEndIcon size={22} />
+          <PhoneEndIcon size={20} />
         ) : (
-          <HeadphonesIcon size={22} />
+          <HeadphonesIcon size={20} />
         )}
       </div>
       <div className={styles.details}>

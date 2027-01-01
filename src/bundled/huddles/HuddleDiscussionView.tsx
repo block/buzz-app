@@ -115,7 +115,7 @@ export function HuddleDiscussionView({
                 size="toolbar"
                 aria-label="Back to Huddle chat"
                 onClick={closeThread}
-                icon={<ArrowLeftIcon size={18} aria-hidden="true" />}
+                icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
               />
             }
           />

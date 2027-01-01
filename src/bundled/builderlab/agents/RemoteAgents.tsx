@@ -343,7 +343,7 @@ function AgentRow({
                   size="sm"
                   shape="row-end"
                   aria-label={`More actions for ${agent.name}`}
-                  icon={<DotsThreeIcon size={18} />}
+                  icon={<DotsThreeIcon size={16} />}
                 />
               }
             />

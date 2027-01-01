@@ -240,7 +240,7 @@ function BestieTab({
       <SettingsGroup>
         {former ? (
           <PreferenceRow
-            icon={<BestieIcon size="1rem" />}
+            icon={<BestieIcon size={16} />}
             title={`${name} is no longer your Bestie. These are still on.`}
             trailing={
               <Button
@@ -258,7 +258,7 @@ function BestieTab({
           />
         ) : (
           <PreferenceRow
-            icon={<BestieIcon size="1rem" />}
+            icon={<BestieIcon size={16} />}
             title="This is your Bestie"
             subtitle="It's pinned at the top of Buzz, with your DM as its home."
             trailing={

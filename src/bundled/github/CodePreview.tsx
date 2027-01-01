@@ -108,7 +108,7 @@ function OnGitHub({ href, label }: { href: string; label: string }) {
       role="link"
       render={<a href={href} target="_blank" rel="noreferrer" />}
     >
-      {label} <ArrowSquareOutIcon size={14} aria-hidden="true" />
+      {label} <ArrowSquareOutIcon size={16} aria-hidden="true" />
     </Button>
   );
 }

@@ -300,7 +300,6 @@ export function AppearanceSettings({
                         icon={
                           <CircleIcon
                             size={24}
-                            strokeWidth={3}
                             aria-hidden="true"
                             className={
                               accent === color ? "opacity-100" : "opacity-0"

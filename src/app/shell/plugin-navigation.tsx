@@ -88,9 +88,7 @@ export function usePluginNavigation({
           key: page.key,
           pluginId: page.pluginId,
           label,
-          icon: (
-            <PageIcon icon={icon} image={image} size={16} strokeWidth={2.5} />
-          ),
+          icon: <PageIcon icon={icon} image={image} size={16} matchIcons />,
           pinned: pinned.has(page.pluginId),
           active: page.key === selected,
         };

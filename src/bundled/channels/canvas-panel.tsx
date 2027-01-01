@@ -101,7 +101,7 @@ function CanvasLauncher({
       aria-label="View canvas"
       title="View canvas"
       aria-expanded={pressed}
-      icon={<FileTextIcon size="1rem" aria-hidden="true" />}
+      icon={<FileTextIcon size={16} aria-hidden="true" />}
       onClick={(event) => {
         event.currentTarget.focus();
         toggle(channelId);
@@ -111,7 +111,7 @@ function CanvasLauncher({
 }
 
 // One element keeps the tab identity stable across renders.
-const tabIcon = <FileTextIcon size="1rem" />;
+const tabIcon = <FileTextIcon size={16} />;
 
 export function registerCanvas(ctx: Context) {
   function Panel({ channelContext }: PanelProps) {

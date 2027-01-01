@@ -448,7 +448,7 @@ export function AgentConnectionForm({
                       variant="ghost"
                       disabled={pending}
                       aria-label={`Dismiss connection setup for ${candidate.name}`}
-                      icon={<XIcon size={18} aria-hidden="true" />}
+                      icon={<XIcon size={16} aria-hidden="true" />}
                       onClick={onDismiss}
                     />
                   )}

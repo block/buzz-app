@@ -549,7 +549,7 @@ export function ChannelMembersButton({
             owner ? (
               <SoloOwnerAvatar owner={owner} />
             ) : (
-              <UsersIcon size="1rem" aria-hidden="true" />
+              <UsersIcon size={16} aria-hidden="true" />
             )
           }
         />

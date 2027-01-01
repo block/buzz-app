@@ -1272,7 +1272,7 @@ export function createTabs({
             appearance={modelAppearance ?? "outlined"}
             // A card names its harness before the model, as Pi's does.
             {...(modelAppearance === "glass-ghost" && {
-              leading: <GooseLogoIcon size={18} />,
+              leading: <GooseLogoIcon size={20} />,
             })}
             models={choices}
             value={current.model}

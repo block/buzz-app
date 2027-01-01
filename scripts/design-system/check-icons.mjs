@@ -150,6 +150,21 @@ export function checkIconSource(path, source) {
       node.forEach(visit);
       return;
     }
+    // An icon's size sets its line thickness, so no screen picks its own.
+    if (
+      !inside &&
+      node.type === "JSXOpeningElement" &&
+      node.name.type === "JSXIdentifier" &&
+      /^[A-Z]/.test(node.name.name)
+    )
+      for (const { name } of node.attributes)
+        if (
+          name?.name === "strokeWidth" ||
+          (name?.name === "stroke" && node.name.name.endsWith("Icon"))
+        )
+          errors.push(
+            `Remove ${name.name} from ${node.name.name}; an icon's size sets its line thickness.`,
+          );
     if (inside && node.type === "ExportAllDeclaration")
       errors.push("Use explicit named icon exports, not wildcard exports.");
     let target;
@@ -211,6 +226,24 @@ export function checkIconSource(path, source) {
   visit(parsed.program);
   return errors;
 }
+/** Each icon size pairs with one line thickness, in the component and in CSS. */
+export function checkIconSizes(component, tokens) {
+  const table = /ICON_STROKES = \{([^}]*)\}/.exec(component)?.[1] ?? "";
+  const expected = [...table.matchAll(/(\d+): ([\d.]+)/g)].flatMap(
+    ([, size, stroke]) => [
+      `--icon-size-${size}: ${size / 16}rem`,
+      `--icon-stroke-${size}: ${stroke}`,
+    ],
+  );
+  const actual = [
+    ...tokens.matchAll(/--icon-(?:size|stroke)-\d+: [\d.]+(?:rem)?(?=;)/g),
+  ].map(([declaration]) => declaration);
+  return expected.length && expected.sort().join() === actual.sort().join()
+    ? []
+    : [
+        "The --icon-size-* and --icon-stroke-* tokens must match ICON_STROKES in createDecorativeIcon.tsx.",
+      ];
+}
 // Check the given repository-relative paths, or every tracked/untracked file.
 export function checkIcons(selected = []) {
   const paths = selected.length
@@ -238,6 +271,12 @@ export function checkIcons(selected = []) {
         ),
       );
   }
+  errors.push(
+    ...checkIconSizes(
+      readFileSync(`${root}${gateway}createDecorativeIcon.tsx`, "utf8"),
+      readFileSync(`${root}src/shared/design-system/styles/tokens.css`, "utf8"),
+    ),
+  );
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("Icon dependencies and source import boundary checked.");
 }

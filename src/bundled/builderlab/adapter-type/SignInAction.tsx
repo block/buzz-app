@@ -58,7 +58,7 @@ export function SignInAction({
       }}
     >
       {busy ? (
-        <CircleNotchIcon size={18} className="motion-safe:animate-spin" />
+        <CircleNotchIcon size={16} className="motion-safe:animate-spin" />
       ) : retry ? (
         "Retry"
       ) : (

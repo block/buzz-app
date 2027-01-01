@@ -66,7 +66,7 @@ export function ChannelLifecycleMenu({
         {separator && <MenuSeparator />}
         <MenuItem disabled>
           <MenuIcon>
-            <WarningCircleIcon size={14} />
+            <WarningCircleIcon size={16} />
           </MenuIcon>
           Channel actions unavailable on this connection
         </MenuItem>
@@ -87,7 +87,7 @@ export function ChannelLifecycleMenu({
       {shows("canHide") ? (
         <MenuItem disabled={blocked("canHide")} onClick={() => choose("hide")}>
           <MenuIcon>
-            <EyeSlashIcon size={14} />
+            <EyeSlashIcon size={16} />
           </MenuIcon>
           Hide conversation
         </MenuItem>
@@ -99,7 +99,7 @@ export function ChannelLifecycleMenu({
               onClick={() => choose("leave")}
             >
               <MenuIcon>
-                <SignOutIcon size={14} />
+                <SignOutIcon size={16} />
               </MenuIcon>
               Leave {noun}
             </MenuItem>
@@ -112,7 +112,7 @@ export function ChannelLifecycleMenu({
               }
             >
               <MenuIcon>
-                <ArchiveIcon size={14} />
+                <ArchiveIcon size={16} />
               </MenuIcon>
               {archive === "canUnarchive"
                 ? `Unarchive ${noun}`
@@ -126,7 +126,7 @@ export function ChannelLifecycleMenu({
               onClick={() => choose("delete")}
             >
               <MenuIcon>
-                <TrashIcon size={14} />
+                <TrashIcon size={16} />
               </MenuIcon>
               Delete {noun}
             </MenuItem>

@@ -118,7 +118,7 @@ export function CanvasRevisionMenu({
             <span className={styles.revisionByline}>
               {head ? <RevisionTime event={head} /> : "Version history"}
             </span>
-            <CaretDownIcon size="1rem" aria-hidden="true" />
+            <CaretDownIcon size={16} aria-hidden="true" />
           </Button>
         }
       />

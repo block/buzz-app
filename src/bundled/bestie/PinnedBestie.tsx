@@ -75,7 +75,7 @@ export function PinnedBestie({
       community={connection.origin}
     />
   ) : (
-    <RobotIcon size="1rem" />
+    <RobotIcon size={16} />
   );
   const header = (
     <PanelHeader title={<PanelHeaderLabel title={name} icon={icon} />} />

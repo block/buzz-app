@@ -304,14 +304,14 @@ export function PanelWorkspace({
         ...item,
         label: label || item.label,
         labelContent: label ? undefined : item.labelContent,
-        icon: title?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
+        icon: title?.icon ?? item.icon ?? <BrowserIcon size={16} />,
         actions: title?.actions
           ? [...title.actions, ...(item.actions ?? [])]
           : item.actions,
       },
       ...owned
         .filter((tab) => tab.owner === item.id)
-        .map((tab) => ({ ...tab, icon: <TerminalWindowIcon size="1rem" /> })),
+        .map((tab) => ({ ...tab, icon: <TerminalWindowIcon size={16} /> })),
     ];
   });
   const active = tabs.find((tab) => tab.id === selected);

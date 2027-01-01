@@ -260,7 +260,7 @@ export function useSearchSettings({
                   {plugin.manifest.id === "buzz.channels" ? (
                     <PreferenceRow
                       variant="search"
-                      icon={<SquaresFourIcon size={21} />}
+                      icon={<SquaresFourIcon size={20} />}
                       title={plugin.manifest.name}
                       subtitle={category}
                       trailing={
@@ -272,7 +272,7 @@ export function useSearchSettings({
                   ) : (
                     <SwitchPreferenceRow
                       variant="search"
-                      icon={<SquaresFourIcon size={21} />}
+                      icon={<SquaresFourIcon size={20} />}
                       label={plugin.manifest.name}
                       description={category}
                       aria-label={`Enable ${plugin.manifest.name}`}
@@ -345,7 +345,7 @@ function ColorMode({ appearance }: { appearance: AppServices["appearance"] }) {
     <>
       <PreferenceRow
         variant="search"
-        icon={<GearIcon size={21} />}
+        icon={<GearIcon size={20} />}
         title="Color mode"
         subtitle="Appearance"
         trailing={
@@ -403,7 +403,7 @@ function NotificationPreference({
        * the switch is disabled; a disabled row would dim text that navigates. */}
       <PreferenceRow
         variant="search"
-        icon={<GearIcon size={21} />}
+        icon={<GearIcon size={20} />}
         title={entry.label}
         subtitle={
           state.developmentPaused

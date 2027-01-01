@@ -343,7 +343,7 @@ export function AllPlugins({
             variant="row"
             icon={
               <span className="shell-page-icon">
-                <PuzzleIcon size={16} strokeWidth={2.5} />
+                <PuzzleIcon size={16} />
               </span>
             }
             trailing={<CaretRightIcon size={16} aria-hidden="true" />}

@@ -479,8 +479,9 @@
   .shell-header
     .buzz-button[data-icon-variant]:not([data-icon-variant="prominent"])
     svg {
-    width: 1rem;
-    height: 1rem;
+    width: var(--icon-size-16);
+    height: var(--icon-size-16);
+    stroke-width: var(--icon-stroke-16);
   }
   .shell-search-shortcut {
     display: flex;

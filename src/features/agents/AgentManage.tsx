@@ -178,7 +178,7 @@ export function AgentDelete({
           variant="ghost"
           onClick={() => setConfirming(true)}
         >
-          <TrashIcon size={14} aria-hidden="true" /> Delete agent
+          <TrashIcon size={16} aria-hidden="true" /> Delete agent
         </Button>
       )}
       <Dialog

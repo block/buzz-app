@@ -25,8 +25,9 @@
     color: var(--text-subtle);
   }
   .buzz-empty-state-icon svg {
-    inline-size: var(--space-8);
-    block-size: var(--space-8);
+    inline-size: var(--icon-size-32);
+    block-size: var(--icon-size-32);
+    stroke-width: var(--icon-stroke-32);
   }
   .buzz-empty-state-copy {
     display: grid;

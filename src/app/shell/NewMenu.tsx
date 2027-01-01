@@ -151,7 +151,7 @@ function ReadyNewMenu({
           title="New options"
           shape="round"
           size="md"
-          icon={<PlusIcon strokeWidth={2.5} size={18} />}
+          icon={<PlusIcon size={24} />}
         />
       }
     />

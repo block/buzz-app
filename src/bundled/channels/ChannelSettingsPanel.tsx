@@ -227,7 +227,7 @@ export function ChannelSettingsPanel({
                     {
                       value: "settings",
                       label: "Channel settings",
-                      icon: <GearIcon size="1rem" />,
+                      icon: <GearIcon size={16} />,
                       panelId,
                       onClose: close,
                     },
@@ -632,7 +632,7 @@ function AccessRow({
       value={label}
       valueIcon={
         access === "private" ? (
-          <LockIcon size={14} aria-hidden="true" />
+          <LockIcon size={16} aria-hidden="true" />
         ) : undefined
       }
       actionLabel="Change"
@@ -664,7 +664,7 @@ function SettingsRow({
       {onOpen && (
         <span className={styles.settingsRowChevron} aria-hidden="true">
           {loading ? (
-            <CircleNotchIcon size={14} className="motion-safe:animate-spin" />
+            <CircleNotchIcon size={16} className="motion-safe:animate-spin" />
           ) : (
             <CaretRightIcon size={16} />
           )}
@@ -720,7 +720,7 @@ function ChannelIdFooter({ id }: { id: string }) {
             <span className={styles.settingsFooterValue}>{id}</span>
           </span>
           <span className={styles.settingsDetailIcon} aria-hidden="true">
-            {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+            {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
           </span>
         </span>
       </Button>

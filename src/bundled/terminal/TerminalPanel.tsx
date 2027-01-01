@@ -88,7 +88,7 @@ function Content({
         title={
           <PanelHeaderLabel
             title="BuzzTerm"
-            icon={<TerminalWindowIcon size="1rem" />}
+            icon={<TerminalWindowIcon size={16} />}
           >
             <div className={styles.identity}>
               <span

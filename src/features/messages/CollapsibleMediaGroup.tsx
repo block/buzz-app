@@ -264,7 +264,7 @@ export function CollapsibleMediaGroup({
             setMediaCollapsed(scope, groupKey, !collapsed);
           }}
         >
-          <Caret size={14} aria-hidden="true" />
+          <Caret size={12} aria-hidden="true" />
           <span className="truncate" data-disclosure-label="">
             {collapsed ? label : `Hide ${label.toLowerCase()}`}
           </span>

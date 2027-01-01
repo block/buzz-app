@@ -221,7 +221,7 @@ function ProfilePeekContent({
           </PackedAvatarsTogether>
           <div id={identityId} className={styles.identity}>
             <div className={`${styles.name} text-label-sm`}>
-              {agent && <RobotIcon aria-label="Agent" size={14} />}
+              {agent && <RobotIcon aria-label="Agent" size={16} />}
               {session ? (
                 <ActualName session={session} pubkey={pubkey} fallback={name} />
               ) : (

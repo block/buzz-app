@@ -92,7 +92,7 @@ function BestieStatus({ children }: { children: ReactNode }) {
             title={
               <PanelHeaderLabel
                 title="Bestie"
-                icon={<BestieIcon size="1rem" />}
+                icon={<BestieIcon size={16} />}
               />
             }
           />

@@ -372,7 +372,7 @@ const TimelineEntry = memo(function TimelineEntry({
     return (
       <li tabIndex={-1} className={styles.timelineEvent}>
         {item.kind === "commit" && (
-          <GitCommitIcon size={14} aria-hidden="true" />
+          <GitCommitIcon size={16} aria-hidden="true" />
         )}
         <span>
           <Name actor={who} />{" "}

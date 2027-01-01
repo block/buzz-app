@@ -115,7 +115,7 @@ export function SoloTitle({
   return (
     <PanelHeader
       title={
-        <PanelHeaderLabel title={channel.name} icon={<Icon size="1rem" />} />
+        <PanelHeaderLabel title={channel.name} icon={<Icon size={16} />} />
       }
       actions={children}
     />

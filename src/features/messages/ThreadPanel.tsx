@@ -340,7 +340,7 @@ function ThreadHeader({
             size="toolbar"
             aria-label="Close thread"
             onClick={close}
-            icon={<XIcon size={18} aria-hidden="true" />}
+            icon={<XIcon size={16} aria-hidden="true" />}
           />
         </>
       }

@@ -262,7 +262,7 @@ function ChannelSidebarItemCore({
               data-solo-row-action={channelActions ? undefined : ""}
               data-row-action-channel={channel.id}
               data-row-action-section={sectionKey}
-              icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+              icon={<DotsThreeIcon size={16} />}
             />
           )}
         />

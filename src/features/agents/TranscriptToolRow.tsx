@@ -285,7 +285,7 @@ export const ToolRow = memo(function ToolRow({
     <>
       <Caret />
       <Icon
-        size={15}
+        size={16}
         aria-hidden="true"
         className={
           ownFailed ? "text-danger" : running ? "text-accent" : "text-secondary"
@@ -336,7 +336,7 @@ export const ToolRow = memo(function ToolRow({
           className="text-caption text-secondary"
           title={`Permission options: ${item.permission.options.join(", ")}`}
         >
-          <ShieldIcon size={13} aria-hidden="true" />{" "}
+          <ShieldIcon size={12} aria-hidden="true" />{" "}
           {item.permission.outcome ?? "Permission requested"}
         </span>
       )}

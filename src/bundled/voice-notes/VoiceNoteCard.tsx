@@ -218,11 +218,11 @@ function Player({
           onClick={() => void toggle()}
           icon={
             error ? (
-              <AlertCircle size={18} aria-hidden="true" />
+              <AlertCircle size={16} aria-hidden="true" />
             ) : loading ? (
               <LoaderCircle
                 className={styles.spinner}
-                size={18}
+                size={16}
                 aria-hidden="true"
               />
             ) : (

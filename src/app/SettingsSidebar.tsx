@@ -29,7 +29,7 @@ const SettingsSidebarItem = memo(function SettingsSidebarItem({
   return (
     <NavigationItem
       label={label}
-      icon={<Icon aria-hidden="true" size={18} />}
+      icon={<Icon aria-hidden="true" size={16} />}
       selected={selected}
       {...(recommendations > 0
         ? { trailing: <RecommendationCount count={recommendations} /> }

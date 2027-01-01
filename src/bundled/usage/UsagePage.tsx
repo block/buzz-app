@@ -850,7 +850,7 @@ export function UsagePage({
   if (snapshot.status === "unavailable")
     body = (
       <EmptyState
-        icon={<ChartBarIcon size="1.5rem" />}
+        icon={<ChartBarIcon size={24} />}
         title="Usage runs in the desktop app"
         description="It reads the sessions your agents run on your computer."
       />
@@ -858,7 +858,7 @@ export function UsagePage({
   else if (snapshot.status === "error")
     body = (
       <EmptyState
-        icon={<ChartBarIcon size="1.5rem" />}
+        icon={<ChartBarIcon size={24} />}
         title="Agents aren’t available"
         description={snapshot.error || "Try again in a moment."}
       />
@@ -871,7 +871,7 @@ export function UsagePage({
   else if (!targets.length || !result)
     body = (
       <EmptyState
-        icon={<ChartBarIcon size="1.5rem" />}
+        icon={<ChartBarIcon size={24} />}
         title="No agent usage to show"
         description="Usage reads the sessions your Claude Code, Codex and goose agents run on this computer. Add one from Agents to see what it spends."
         action={
@@ -1027,7 +1027,7 @@ export function UsagePage({
               ref={refresh}
               size="sm"
               variant="ghost"
-              icon={<ArrowsClockwiseIcon size="1rem" aria-hidden="true" />}
+              icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
               aria-label="Refresh usage"
               title="Refresh usage"
               loading={loading}
@@ -1165,13 +1165,13 @@ function Dashboard({
         <p className={styles.status}>Reading your agents’ sessions…</p>
       ) : !result.sessions && !progress && unread ? (
         <EmptyState
-          icon={<ChartBarIcon size="1.5rem" />}
+          icon={<ChartBarIcon size={24} />}
           title="No sessions read"
           description="The sessions that couldn’t be read may include some from this period. Try again to read them."
         />
       ) : !result.sessions && !progress ? (
         <EmptyState
-          icon={<ChartBarIcon size="1.5rem" />}
+          icon={<ChartBarIcon size={24} />}
           title="No sessions in this period"
           description="Your agents ran no sessions here in the selected period. Choose a longer period or another agent."
         />
@@ -1239,9 +1239,9 @@ function Dashboard({
               ) : (
                 <span className={styles.delta}>
                   {change > 0 ? (
-                    <ArrowUpIcon size="0.875rem" aria-hidden="true" />
+                    <ArrowUpIcon size={16} aria-hidden="true" />
                   ) : (
-                    <ArrowDownIcon size="0.875rem" aria-hidden="true" />
+                    <ArrowDownIcon size={16} aria-hidden="true" />
                   )}
                   {percent(Math.abs(change))} {change > 0 ? "more" : "less"}{" "}
                   than {previous}
@@ -1253,7 +1253,7 @@ function Dashboard({
               {!progress && result.cost.partial && <span>Partial</span>}
             </p>
             <p className={styles.footnote} role="note">
-              <InfoIcon size="0.875rem" aria-hidden="true" />
+              <InfoIcon size={12} aria-hidden="true" />
               Best-effort estimate from local session files at published API
               prices, not your bill.
             </p>
@@ -1466,7 +1466,7 @@ function Dashboard({
                 )}
               </ul>
               <p className={styles.footnote} role="note">
-                <InfoIcon size="0.875rem" aria-hidden="true" />
+                <InfoIcon size={12} aria-hidden="true" />
                 Other includes Claude Code, goose and Pi turns run while Usage
                 was off, and the timers and watches of an agent with one session
                 per community.

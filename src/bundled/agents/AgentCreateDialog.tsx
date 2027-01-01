@@ -53,7 +53,11 @@ import {
   applySettingsProposal,
   type AgentSettingsProposal,
 } from "../../features/agents/settings-proposal";
-import { PlugIcon, RobotIcon } from "../../shared/design-system/icons";
+import {
+  type IconSize,
+  PlugIcon,
+  RobotIcon,
+} from "../../shared/design-system/icons";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -166,7 +170,7 @@ export function TypeIcon({
   size = 16,
 }: {
   type: RegisteredAgentType | undefined;
-  size?: number;
+  size?: IconSize;
 }) {
   const Icon = type?.icon ?? RobotIcon;
   return <Icon size={size} aria-hidden="true" />;

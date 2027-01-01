@@ -173,7 +173,7 @@ export function WorkspaceFields({
                 {folders.map((folder, index) => (
                   <PreferenceRow
                     key={folder}
-                    icon={<FolderSimpleIcon size={18} />}
+                    icon={<FolderSimpleIcon size={20} />}
                     title={folderName(folder)}
                     subtitle={folder}
                     trailing={

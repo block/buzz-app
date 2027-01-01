@@ -419,7 +419,7 @@ export function InboxPage({
               title={
                 <PanelHeaderLabel
                   title="Activity"
-                  icon={<BellIcon size="1rem" />}
+                  icon={<BellIcon size={16} />}
                 />
               }
             />
@@ -477,7 +477,7 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
       session={props.session}
       scope={props.session.scope}
       label="Activity"
-      icon={<BellIcon size="1rem" />}
+      icon={<BellIcon size={16} />}
       navigation={props.navigation}
       // Opening reveals a conversation; reading is earned as it is seen.
       visits={false}
@@ -1882,9 +1882,9 @@ function InboxList({
                 >
                   <MenuIcon>
                     {shown.unread ? (
-                      <EnvelopeOpenIcon size={14} />
+                      <EnvelopeOpenIcon size={16} />
                     ) : (
-                      <EnvelopeIcon size={14} />
+                      <EnvelopeIcon size={16} />
                     )}
                   </MenuIcon>
                   {shown.unread ? "Mark as read" : "Mark as unread"}
@@ -1902,9 +1902,9 @@ function InboxList({
                 >
                   <MenuIcon>
                     {shownFollow.following ? (
-                      <BellMinusIcon size={14} />
+                      <BellMinusIcon size={16} />
                     ) : (
-                      <BellPlusIcon size={14} />
+                      <BellPlusIcon size={16} />
                     )}
                   </MenuIcon>
                   {shownFollow.following ? "Unfollow thread" : "Follow thread"}

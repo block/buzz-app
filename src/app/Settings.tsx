@@ -104,6 +104,7 @@ import {
   SquaresFourIcon,
   PuzzleIcon,
   SidebarRightIcon,
+  type IconSize,
 } from "../shared/design-system/icons/index";
 import {
   sharedPluginUpdateChecks,
@@ -325,7 +326,7 @@ function isEssential(plugin: PluginInfo) {
 function EssentialIcon() {
   return (
     <SparklesIcon
-      size={14}
+      size={12}
       role="img"
       aria-label="Essential"
       aria-hidden={false}
@@ -395,7 +396,7 @@ function PluginIcon({
 }: {
   plugin: PluginInfo;
   category?: string;
-  size?: number;
+  size?: IconSize;
 }) {
   const url =
     plugin.source === "bundled"
@@ -730,7 +731,7 @@ function PluginDetails({
       </span>
       {isEssential(plugin) && (
         <span className={styles.pluginInstallBadge}>
-          <SparklesIcon size={14} aria-hidden="true" />
+          <SparklesIcon size={12} aria-hidden="true" />
           Essentials
         </span>
       )}
@@ -803,7 +804,7 @@ function PluginDetails({
   const installedBadges = plugin.source === "external" && (
     <>
       <span className={styles.pluginInstallBadge}>
-        <CheckCircleIcon size={14} aria-hidden="true" />
+        <CheckCircleIcon size={12} aria-hidden="true" />
         Installed
       </span>
       {managed && (
@@ -996,7 +997,7 @@ function PluginDetails({
       {core ? (
         <PluginOverview
           bundled
-          icon={<PluginIcon plugin={plugin} size={40} />}
+          icon={<PluginIcon plugin={plugin} size={32} />}
           listing={{
             name: plugin.manifest.name,
             tagline: plugin.manifest.description ?? "",
@@ -1041,7 +1042,7 @@ function PluginDetails({
                   <PluginIcon
                     key={plugin.manifest.id}
                     plugin={plugin}
-                    size={48}
+                    size={32}
                   />
                 )
               }
@@ -2509,11 +2510,7 @@ export function Settings({
           titleAccessory={
             plugin.source === "bundled" && (
               <>
-                <CheckCircleIcon
-                  size={14}
-                  strokeWidth={2.5}
-                  aria-hidden="true"
-                />
+                <CheckCircleIcon size={16} aria-hidden="true" />
                 {titleAccessory}
               </>
             )
@@ -2671,7 +2668,7 @@ export function Settings({
               sortingCore ||
               installedView ||
               group.id === "core" ? undefined : (
-                <CategoryIcon size={18} />
+                <CategoryIcon size={20} />
               )
             }
             title={
@@ -3773,7 +3770,7 @@ export function Settings({
                     {group.sections.map(({ id, label, icon: Icon }) => (
                       <NavigationItem
                         label={label}
-                        icon={Icon && <Icon aria-hidden="true" size={18} />}
+                        icon={Icon && <Icon aria-hidden="true" size={16} />}
                         selected={selected === id}
                         {...(id === "plugins" && pendingCount > 0
                           ? {

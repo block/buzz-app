@@ -83,7 +83,7 @@ export function InboxFilters({
               title={fromLabel}
             >
               From
-              <CaretDownIcon size="1rem" />
+              <CaretDownIcon size={16} />
             </Button>
           }
         />

@@ -122,7 +122,7 @@ export function Button({
       {loading && (
         <CircleNotchIcon
           className="buzz-button-spinner"
-          size={18}
+          size={24}
           aria-hidden="true"
         />
       )}

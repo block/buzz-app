@@ -14,7 +14,7 @@ const fox = "data:image/png;base64,iVBORfox";
 
 it("renders a declared image as a decorative, non-draggable img", () => {
   const { container } = render(
-    <PageIcon icon={BrowserIcon} image={owl} size={17} />,
+    <PageIcon icon={BrowserIcon} image={owl} size={16} />,
   );
   const image = container.querySelector("img");
   expect(image).toBeInstanceOf(HTMLImageElement);
@@ -27,7 +27,7 @@ it("renders a declared image as a decorative, non-draggable img", () => {
 
 it("swaps in the component icon when the image fails to load", () => {
   const { container } = render(
-    <PageIcon icon={BrowserIcon} image={owl} size={17} />,
+    <PageIcon icon={BrowserIcon} image={owl} size={16} />,
   );
   const image = container.querySelector("img");
   expect(image).toBeInstanceOf(HTMLImageElement);
@@ -41,26 +41,26 @@ it("swaps in the component icon when the image fails to load", () => {
 
 it("stays on the fallback when rerendered with the source that failed", () => {
   const { container, rerender } = render(
-    <PageIcon icon={BrowserIcon} image={owl} size={17} />,
+    <PageIcon icon={BrowserIcon} image={owl} size={16} />,
   );
   const image = container.querySelector("img");
   expect(image).toBeInstanceOf(HTMLImageElement);
   expect(image).toHaveAttribute("src", owl);
   fireEvent.error(image as Element);
-  rerender(<PageIcon icon={BrowserIcon} image={owl} size={17} />);
+  rerender(<PageIcon icon={BrowserIcon} image={owl} size={16} />);
   expect(container.querySelector("img")).toBeNull();
   expect(container.querySelector("svg")).toBeInstanceOf(SVGSVGElement);
 });
 
 it("tries a new source once after an earlier source failed", () => {
   const { container, rerender } = render(
-    <PageIcon icon={BrowserIcon} image={owl} size={17} />,
+    <PageIcon icon={BrowserIcon} image={owl} size={16} />,
   );
   const image = container.querySelector("img");
   expect(image).toBeInstanceOf(HTMLImageElement);
   expect(image).toHaveAttribute("src", owl);
   fireEvent.error(image as Element);
-  rerender(<PageIcon icon={BrowserIcon} image={fox} size={17} />);
+  rerender(<PageIcon icon={BrowserIcon} image={fox} size={16} />);
   const retried = container.querySelector("img");
   expect(retried).toBeInstanceOf(HTMLImageElement);
   expect(retried).toHaveAttribute("src", fox);

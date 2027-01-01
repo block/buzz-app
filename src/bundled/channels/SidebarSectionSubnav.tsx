@@ -189,7 +189,7 @@ function CardPage({
           aria-label={`Back from ${title}`}
           onClick={back}
         >
-          <CaretLeftIcon strokeWidth={2.5} size={15} aria-hidden="true" />
+          <CaretLeftIcon size={16} aria-hidden="true" />
           {editor ? null : label}
         </button>
         {editor}

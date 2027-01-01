@@ -303,7 +303,7 @@ it("copies the exact channel ID with keyboard access and reports success", async
     "aria-hidden",
     "true",
   );
-  expect(copy.querySelector("svg")).toHaveAttribute("width", "0.875rem");
+  expect(copy.querySelector("svg")).toHaveAttribute("width", "1rem");
   await user.hover(copy);
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   copy.focus();

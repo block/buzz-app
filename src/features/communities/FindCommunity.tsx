@@ -275,7 +275,7 @@ export function FindCommunity({
           className="flex items-center gap-2 text-body text-subtle"
         >
           <CircleNotchIcon
-            size={18}
+            size={16}
             aria-hidden="true"
             className="motion-safe:animate-spin"
           />

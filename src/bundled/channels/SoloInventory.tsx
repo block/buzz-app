@@ -357,11 +357,7 @@ export function SoloInventory({
               }
               title={composing ? "Workspace actions" : "New chat or workspace"}
               icon={
-                composing ? (
-                  <DotsThreeIcon size={15} strokeWidth={2.5} />
-                ) : (
-                  <PlusIcon size={15} strokeWidth={2.5} />
-                )
+                composing ? <DotsThreeIcon size={16} /> : <PlusIcon size={16} />
               }
             />
           }

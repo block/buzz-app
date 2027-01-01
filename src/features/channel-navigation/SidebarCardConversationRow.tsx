@@ -346,9 +346,9 @@ function ThreadReadMenuItem({
     >
       <MenuIcon>
         {hasUnread ? (
-          <EnvelopeOpenIcon size={14} />
+          <EnvelopeOpenIcon size={16} />
         ) : (
-          <EnvelopeIcon size={14} />
+          <EnvelopeIcon size={16} />
         )}
       </MenuIcon>
       {hasUnread ? "Mark as read" : "Mark as unread"}
@@ -385,7 +385,7 @@ function ThreadCopyLinkMenuItem({
       }
     >
       <MenuIcon>
-        <LinkIcon size={14} />
+        <LinkIcon size={16} />
       </MenuIcon>
       Copy link
     </MenuItem>
@@ -779,7 +779,7 @@ export function SidebarCardConversationRow({
     return [
       <MenuItem key="open-channel" onClick={() => open(wholeChannelTarget)}>
         <MenuIcon>
-          <Icon size={14} />
+          <Icon size={16} />
         </MenuIcon>
         Open channel
       </MenuItem>,
@@ -829,7 +829,7 @@ export function SidebarCardConversationRow({
                 size="sm"
                 aria-label={`Actions for ${label ?? channel.name}`}
                 data-card-row-overflow=""
-                icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
+                icon={<DotsThreeIcon size={16} />}
               />
             )}
           />

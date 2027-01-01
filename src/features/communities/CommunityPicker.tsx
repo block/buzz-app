@@ -332,7 +332,7 @@ export function CommunityPicker({
                         src={active.publishedIcon ?? active.icon}
                       />
                     ) : (
-                      <GlobeIcon size={22} aria-hidden="true" />
+                      <GlobeIcon size={20} aria-hidden="true" />
                     )}
                     {elsewhere && (
                       <span className={styles.triggerDot} aria-hidden="true" />

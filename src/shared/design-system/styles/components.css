@@ -100,8 +100,9 @@
   }
   .buzz-button-label > svg,
   .buzz-button-spinner {
-    width: var(--space-6);
-    height: var(--space-6);
+    width: var(--icon-size-24);
+    height: var(--icon-size-24);
+    stroke-width: var(--icon-stroke-24);
     flex-shrink: 0;
   }
   .buzz-button-spinner {
@@ -120,8 +121,9 @@
   }
   .buzz-button[data-size="xs"] .buzz-button-label > svg,
   .buzz-button[data-size="xs"] .buzz-button-spinner {
-    width: var(--space-4);
-    height: var(--space-4);
+    width: var(--icon-size-16);
+    height: var(--icon-size-16);
+    stroke-width: var(--icon-stroke-16);
   }
   .buzz-button[data-size="caption"] {
     @apply text-caption;
@@ -145,6 +147,7 @@
   .buzz-button[data-size="text"] .buzz-button-label > svg {
     width: 1em;
     height: 1em;
+    stroke-width: var(--icon-stroke-16);
   }
   /* Inline caption choices, such as the composer's model label. */
   .buzz-button[data-size="inline"] {
@@ -157,8 +160,9 @@
   }
   .buzz-button[data-size="inline"] .buzz-button-label > svg,
   .buzz-button[data-size="inline"] .buzz-button-spinner {
-    width: var(--space-3);
-    height: var(--space-3);
+    width: var(--icon-size-12);
+    height: var(--icon-size-12);
+    stroke-width: var(--icon-stroke-12);
   }
   /* Medium labelled actions with a leading icon use optical side insets. */
   .buzz-button[data-size="md"]:not([data-icon-variant]):has(
@@ -174,8 +178,9 @@
   }
   .buzz-button[data-size="sm"] .buzz-button-label > svg,
   .buzz-button[data-size="sm"] .buzz-button-spinner {
-    width: var(--space-4);
-    height: var(--space-4);
+    width: var(--icon-size-16);
+    height: var(--icon-size-16);
+    stroke-width: var(--icon-stroke-16);
   }
   /* Small identity buttons: leading avatars sit as close to the leading
      edge as to the top and bottom, and a trailing icon tucks in to match.
@@ -633,8 +638,9 @@
     min-height: var(--space-5);
   }
   .buzz-button[data-icon-size="xs"] .buzz-button-label svg {
-    width: var(--space-3);
-    height: var(--space-3);
+    width: var(--icon-size-12);
+    height: var(--icon-size-12);
+    stroke-width: var(--icon-stroke-12);
   }
   .buzz-button[data-icon-variant][data-size="lg"] {
     width: var(--size-control-lg);
@@ -802,9 +808,11 @@
     color: var(--text-primary);
   }
 
+  /* The selected swatch's ring, heavier than an icon so it reads on any color. */
   .buzz-button[data-color-swatch] .buzz-button-label > svg {
     width: var(--space-6);
     height: var(--space-6);
+    stroke-width: 3;
   }
 
   /* Avatar edit badges reuse the artwork curve. Mask only the fill so the
@@ -892,8 +900,9 @@
     )
     .buzz-button-label
     > svg {
-    width: var(--space-5);
-    height: var(--space-5);
+    width: var(--icon-size-20);
+    height: var(--icon-size-20);
+    stroke-width: var(--icon-stroke-20);
   }
 
   /* Glyph controls never fill: the icon carries the state, quiet at rest and
@@ -1546,8 +1555,9 @@
   }
   /* Match header artwork without changing compact tab-close hit areas. */
   .buzz-tabs-item > .buzz-button[data-icon-size="xs"] .buzz-button-label svg {
-    width: var(--space-4);
-    height: var(--space-4);
+    width: var(--icon-size-16);
+    height: var(--icon-size-16);
+    stroke-width: var(--icon-stroke-16);
   }
   .buzz-tabs-item[data-closable] {
     position: relative;
@@ -4131,7 +4141,7 @@
   .buzz-accordion[data-variant="section"] .buzz-accordion-trigger > svg {
     /* Match the center of a trailing small IconButton. */
     flex-shrink: 0;
-    margin-inline-end: calc((var(--size-control-sm) - 14px) / 2);
+    margin-inline-end: calc((var(--size-control-sm) - var(--icon-size-16)) / 2);
   }
   .buzz-accordion[data-variant="section"] .buzz-accordion-panel {
     padding: var(--space-4) 0 0;
@@ -4333,6 +4343,7 @@
   .buzz-preference-row-icon > svg {
     width: 100%;
     height: 100%;
+    stroke-width: var(--icon-stroke-20);
   }
   .buzz-preference-row-trailing {
     display: flex;
@@ -4612,8 +4623,8 @@
     justify-content: flex-start;
   }
   .buzz-preference-row[data-variant="search"] .buzz-preference-row-icon > svg {
-    width: calc(var(--space-5) + 1px);
-    height: calc(var(--space-5) + 1px);
+    width: var(--space-5);
+    height: var(--space-5);
   }
   .buzz-preference-row[data-variant="search"] .buzz-preference-row-content {
     gap: 0;

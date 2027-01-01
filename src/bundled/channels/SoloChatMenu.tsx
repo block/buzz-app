@@ -95,7 +95,7 @@ export function SoloChatMenuItems({
       {onRename && (
         <MenuItem onClick={onRename}>
           <MenuIcon>
-            <PencilSimpleIcon size={14} />
+            <PencilSimpleIcon size={16} />
           </MenuIcon>
           Rename
         </MenuItem>
@@ -108,7 +108,7 @@ export function SoloChatMenuItems({
         onClick={onSettings}
       >
         <MenuIcon>
-          <GearIcon size={14} />
+          <GearIcon size={16} />
         </MenuIcon>
         Chat settings
       </MenuItem>
@@ -134,7 +134,7 @@ export function SoloChatMenuItems({
           onClick={onShare}
         >
           <MenuIcon>
-            <ShareIcon size={14} />
+            <ShareIcon size={16} />
           </MenuIcon>
           Share access
         </MenuItem>
@@ -151,7 +151,7 @@ export function SoloChatMenuItems({
         canConvertToChannel(session, channel) && (
           <MenuItem onClick={onConvert}>
             <MenuIcon>
-              <HashArrowInIcon size={14} />
+              <HashArrowInIcon size={16} />
             </MenuIcon>
             {conversionLabel(session, channel.id)}
           </MenuItem>

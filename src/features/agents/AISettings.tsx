@@ -3,7 +3,10 @@
 // settings share it. The recommendation names its source when supplied.
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import styles from "./AISettings.module.css";
-import { SettingsAiIcon } from "../../shared/design-system/icons";
+import {
+  type IconSize,
+  SettingsAiIcon,
+} from "../../shared/design-system/icons";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { Select } from "../../shared/design-system/ui/Select";
 import { SettingsGroupExpand } from "../../shared/design-system/ui/SettingsGroup";
@@ -15,7 +18,7 @@ const effortLabel = (effort: string) =>
     ? "Extra high"
     : `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`;
 
-type Mark = ComponentType<{ size?: number | string }> | undefined;
+type Mark = ComponentType<{ size?: IconSize }> | undefined;
 
 /** Shared decorative mode/harness mark for settings and agent cards. */
 export function AISettingsIcon({
@@ -35,19 +38,19 @@ export function AISettingsIcon({
   }, []);
   return HarnessIcon ? (
     <span
-      className={`inline-grid shrink-0 ${compact ? "size-4.5" : "size-5"} ${styles.mark}`}
+      className={`inline-grid shrink-0 ${compact ? "size-4" : "size-5"} ${styles.mark}`}
       data-cycling={automatic && visible}
       aria-hidden="true"
     >
       <span className={styles.ai}>
-        <SettingsAiIcon size={compact ? 18 : 20} />
+        <SettingsAiIcon size={compact ? 16 : 20} />
       </span>
       <span className={styles.harness}>
-        <HarnessIcon size={compact ? 18 : 20} />
+        <HarnessIcon size={compact ? 16 : 20} />
       </span>
     </span>
   ) : (
-    <SettingsAiIcon size={compact ? 18 : 20} aria-hidden="true" />
+    <SettingsAiIcon size={compact ? 16 : 20} aria-hidden="true" />
   );
 }
 

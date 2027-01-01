@@ -366,7 +366,7 @@ export function ChannelsPage({
           {session.status === "disconnected" ? (
             <div className={styles.connect}>
               <div className={styles.connectIcon}>
-                <PlugIcon size={30} />
+                <PlugIcon size={32} />
               </div>
               <h1>Your channels, one conversation.</h1>
               <p>
@@ -4426,7 +4426,7 @@ function ChannelWorkspace({
                           aria-label="Toggle tab pane"
                           title="Open tab pane"
                           aria-expanded={false}
-                          icon={<SidebarRightIcon size="1rem" />}
+                          icon={<SidebarRightIcon size={16} />}
                           onClick={() => tabState.setPaneOpen(true)}
                         />
                       </span>
@@ -4491,7 +4491,7 @@ function ChannelWorkspace({
                                   onClick={() => tabState.setPaneOpen(true)}
                                   icon={
                                     <SidebarRightIcon
-                                      size="1rem"
+                                      size={16}
                                       aria-hidden="true"
                                     />
                                   }
@@ -4504,7 +4504,7 @@ function ChannelWorkspace({
                         {
                           id: "conversation",
                           label: current?.name ?? "Channels",
-                          icon: <CurrentChannelIcon size="1rem" />,
+                          icon: <CurrentChannelIcon size={16} />,
                           content: (
                             <div
                               ref={channelConversation}
@@ -4581,7 +4581,7 @@ function ChannelWorkspace({
                           aria-label="Close all tabs in side pane"
                           title="Close all tabs in side pane"
                           onClick={secondary.closeSidePane}
-                          icon={<XIcon size="1rem" aria-hidden="true" />}
+                          icon={<XIcon size={16} aria-hidden="true" />}
                         />
                       }
                       tabMenu={tabMenu}
@@ -4604,7 +4604,7 @@ function ChannelWorkspace({
                               {
                                 id: "settings",
                                 label: "Channel settings",
-                                icon: <GearIcon size="1rem" />,
+                                icon: <GearIcon size={16} />,
                                 close: closeSettings,
                                 content: settingsContent,
                               },
@@ -4747,7 +4747,7 @@ export function ConversationIcon({
       />
     </span>
   ) : (
-    <Icon size="1rem" />
+    <Icon size={16} />
   );
 }
 

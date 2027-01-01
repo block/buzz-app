@@ -674,7 +674,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       data-solo-channel-create-action=""
       aria-label={`${createAction.label} in ${channel.name}`}
       title={createAction.label}
-      icon={<PlusIcon size={15} strokeWidth={2.5} />}
+      icon={<PlusIcon size={16} />}
       onClick={() => createAction.onActivate()}
     />
   );
@@ -872,7 +872,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
               ref={headingRef}
               label={channel.name}
               title={channel.name}
-              icon={<Icon size={14} />}
+              icon={<Icon size={16} />}
               selected={!!props.selected}
               onClick={select}
               onSpring={select}

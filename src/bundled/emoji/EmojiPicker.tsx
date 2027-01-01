@@ -417,12 +417,12 @@ export function EmojiPicker({
             aria-label="Add emoji"
             title="Add emoji"
             hint="familiar"
-            icon={<PlusIcon size="1rem" aria-hidden="true" />}
+            icon={<PlusIcon size={16} aria-hidden="true" />}
             onClick={addCustomEmoji}
           />
         ) : (
           <Button size="sm" variant="ghost" onClick={addCustomEmoji}>
-            <PlusIcon size="1rem" aria-hidden="true" />
+            <PlusIcon size={16} aria-hidden="true" />
             Add emoji
           </Button>
         )}
@@ -568,7 +568,7 @@ export function EmojiPicker({
       onFocus={preparePicker}
       icon={
         reaction ? (
-          <SmileyPlusIcon size={18} aria-hidden="true" />
+          <SmileyPlusIcon size={16} aria-hidden="true" />
         ) : (
           <SmileyIcon size={20} aria-hidden="true" />
         )

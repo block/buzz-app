@@ -87,7 +87,7 @@ export function Accordion({
               aria-description={item.triggerDescription}
             >
               <span>{item.title}</span>
-              <CaretDownIcon size={14} aria-hidden="true" />
+              <CaretDownIcon size={16} aria-hidden="true" />
             </BaseAccordion.Trigger>
           </BaseAccordion.Header>
           <BaseAccordion.Panel

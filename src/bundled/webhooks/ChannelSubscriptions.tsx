@@ -753,7 +753,7 @@ function ChannelSubscriptions(channel: Channel) {
       ) : inventory && !syncError ? (
         <EmptyState
           frame="none"
-          icon={<WebhooksLogoIcon size={28} />}
+          icon={<WebhooksLogoIcon size={32} />}
           title="No integrations yet"
           description={
             manager

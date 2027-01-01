@@ -1742,7 +1742,7 @@ function Webhooks({
       </section>
       {!current && !creating && loaded && (
         <EmptyState
-          icon={<WebhooksLogoIcon size={28} />}
+          icon={<WebhooksLogoIcon size={32} />}
           title="Bring updates into a channel"
           description="To reuse an integration, open Integrations in the channel header. To connect a new service, choose New integration here."
         />

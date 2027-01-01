@@ -68,9 +68,9 @@ export function Checkbox({
       >
         <BaseCheckbox.Indicator>
           {indeterminate ? (
-            <MinusIcon size={size === "sm" ? 12 : 14} aria-hidden="true" />
+            <MinusIcon size={size === "sm" ? 12 : 16} aria-hidden="true" />
           ) : (
-            <CheckIcon size={size === "sm" ? 12 : 14} aria-hidden="true" />
+            <CheckIcon size={size === "sm" ? 12 : 16} aria-hidden="true" />
           )}
         </BaseCheckbox.Indicator>
       </BaseCheckbox.Root>

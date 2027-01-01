@@ -5,8 +5,8 @@ import { forwardRef, type SVGProps } from "react";
  * icons. */
 export const CircleCheckBigArtwork = forwardRef<
   SVGSVGElement,
-  SVGProps<SVGSVGElement> & { size?: number | string; stroke?: number | string }
->(function CircleCheckBigArtwork({ size = "1em", stroke = 2, ...props }, ref) {
+  SVGProps<SVGSVGElement> & { size?: number | string }
+>(function CircleCheckBigArtwork({ size = "1em", ...props }, ref) {
   return (
     // biome-ignore lint/a11y/noSvgWithoutTitle: the public gateway supplies accessibility semantics.
     <svg
@@ -16,7 +16,7 @@ export const CircleCheckBigArtwork = forwardRef<
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={stroke}
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
       xmlns="http://www.w3.org/2000/svg"

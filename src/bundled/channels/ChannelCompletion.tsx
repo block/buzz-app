@@ -168,7 +168,7 @@ export function ChannelCompletion({
           id: channel.id,
           label: channel.name,
           ...(detail ? { detail } : {}),
-          preview: <Icon size={22} />,
+          preview: <Icon size={20} />,
           edit: { text: `[${label}](buzz://channel/${id})` },
           canSelect: () => {
             const current = member
@@ -211,7 +211,7 @@ export function ChannelCompletion({
               id: `workspace:${section.id}`,
               label: section.name,
               detail: "Workspace",
-              preview: <Cube3dSphereIcon size={22} />,
+              preview: <Cube3dSphereIcon size={20} />,
               edit: workspaceEdit(section.id),
               canSelect: () =>
                 !!preferences

@@ -295,7 +295,7 @@ export const InboxRowButton = memo(function InboxRowButton({
                   ? undefined
                   : avatarMedia(profile?.picture, session.media),
                 ...(workflow && {
-                  fallbackContent: <LightningIcon size={9} />,
+                  fallbackContent: <LightningIcon size={12} />,
                 }),
                 shape: workflow || profile?.isAgent ? "squircle" : "circle",
               }))}

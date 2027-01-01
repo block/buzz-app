@@ -298,9 +298,19 @@ Tabler is the only icon family. Import named icons from `icons/index.ts`. If
 one is missing, add a named `defineIcon("tabler", …)` export there from its
 single Tabler module; no approval is needed. Other icon libraries, and Tabler
 imports anywhere else, fail the checks.
-Plugin icons take their host surface's stroke so each set reads as one: a
-one-colour or `currentColor` SVG page image draws as a text-colour mask at the
-page navigation's 2.5, and inline SVG icons in installed plugins' channel launchers use 2.
+
+Every icon takes one of five sizes, and the size sets its line thickness: 12
+beside captions and in small badges, 16 for most controls, rows and menus, 20
+and 24 for larger controls and tiles, and 32 for empty states. Leave `size` out
+to match the surrounding text. Don't set `strokeWidth`; the types and checks
+reject it. A button sizes its own icon. Shared CSS that sizes an icon uses an
+`--icon-size-*` token with its `--icon-stroke-*` pair. Use a
+filled icon, not a filled-in outline, for a solid mark such as a status dot.
+
+Installed plugins' icons follow the same rule so each set reads as one: page
+navigation draws a one-colour or `currentColor` SVG page image as a text-colour
+mask at the system's thickness, and channel launchers give inline SVG icons the
+same thickness as Buzz's own.
 
 ## Checks
 

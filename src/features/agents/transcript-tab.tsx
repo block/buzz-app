@@ -54,7 +54,7 @@ export function TranscriptSubview(props: ComponentProps<typeof PanelSubview>) {
   );
 }
 
-const icon = <TerminalWindowIcon size="1rem" />;
+const icon = <TerminalWindowIcon size={16} />;
 function TabContent({ title, children }: ComponentProps<"section">) {
   usePanelTabTitle(title ?? "", icon);
   // The transcript has its own padding.

@@ -132,7 +132,7 @@ export function ChannelMemberAvatars({
         shape="circle"
         alt=""
         fallback={solo ? "Agents" : "Members"}
-        fallbackContent={<Icon size="1rem" aria-hidden="true" />}
+        fallbackContent={<Icon size={16} aria-hidden="true" />}
       />
     );
   }

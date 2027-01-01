@@ -413,7 +413,7 @@ export function WorkflowChannel({
             onCancel={() => select("close")}
             scope={
               <span className="workflow-channel-label text-label">
-                <ChannelIcon size={18} aria-hidden="true" />
+                <ChannelIcon size={16} aria-hidden="true" />
                 {channel.name}
               </span>
             }
@@ -454,7 +454,7 @@ export function WorkflowChannel({
                     onClick={() => setConfirmDelete(true)}
                   >
                     <MenuIcon>
-                      <TrashIcon size={14} />
+                      <TrashIcon size={16} />
                     </MenuIcon>
                     Delete workflow
                   </MenuItem>

@@ -1,12 +1,17 @@
 import { decodeBase64 } from "../../shared/base64";
-import { useMemo, useState, type ComponentProps } from "react";
-import type { BrowserIcon } from "../../shared/design-system/icons/index";
+import { useMemo, useState } from "react";
+import { ICON_STROKES } from "../../shared/design-system/icons/createDecorativeIcon";
+import type {
+  BrowserIcon,
+  IconSize,
+} from "../../shared/design-system/icons/index";
 
 type PageIconProps = {
   icon: typeof BrowserIcon;
   image?: string | undefined;
-  size: number;
-  strokeWidth?: ComponentProps<typeof BrowserIcon>["strokeWidth"];
+  size: IconSize;
+  /** Draw any one-colour SVG as an icon, at the host icons' line thickness. */
+  matchIcons?: boolean;
 };
 
 const pixelsPerRem = 16;
@@ -130,20 +135,23 @@ const cssUrl = (image: string) =>
 /**
  * Shows a page's declared image, or `icon` when there is none or the image
  * fails to load. A failed source stays on `icon`; a new source gets one attempt.
- * An SVG glyph (see `glyphMask`) is drawn as a mask in the text colour with
- * `strokeWidth`, so it follows the theme, the row's hover and selected states
- * and the weight of `icon`.
+ * An SVG glyph (see `glyphMask`) is drawn as a mask in the text colour, so it
+ * follows the theme and the row's hover and selected states. With `matchIcons`
+ * it also takes the weight of `icon`.
  */
 export function PageIcon({
   icon: Icon,
   image,
   size,
-  strokeWidth,
+  matchIcons = false,
 }: PageIconProps) {
   const [failedImage, setFailedImage] = useState<string>();
   const glyph = useMemo(
-    () => (image === undefined ? undefined : glyphMask(image, strokeWidth)),
-    [image, strokeWidth],
+    () =>
+      image === undefined
+        ? undefined
+        : glyphMask(image, matchIcons ? ICON_STROKES[size] : undefined),
+    [image, size, matchIcons],
   );
   if (image !== undefined && image !== failedImage) {
     const length = `${size / pixelsPerRem}rem`;
@@ -188,11 +196,5 @@ export function PageIcon({
       />
     );
   }
-  return (
-    <Icon
-      size={size}
-      aria-hidden="true"
-      {...(strokeWidth === undefined ? {} : { strokeWidth })}
-    />
-  );
+  return <Icon size={size} aria-hidden="true" />;
 }

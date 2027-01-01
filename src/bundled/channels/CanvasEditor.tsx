@@ -400,7 +400,7 @@ export function CanvasEditor({
           title="Markdown source"
           aria-pressed={sourceEditing}
           disabled={draft.length > MAX_MARKDOWN_LENGTH}
-          icon={<CodeIcon size="1rem" />}
+          icon={<CodeIcon size={16} />}
           onClick={() => setSource((selected) => !selected)}
         />
       )}

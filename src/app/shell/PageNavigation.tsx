@@ -70,16 +70,10 @@ export function PageNavigation({
       />
     ) : page.key === ACTIVITY_PAGE ? (
       <ActivityNavigationIcon key={page.key}>
-        <PageIcon icon={icon} image={image} size={16} strokeWidth={2.5} />
+        <PageIcon icon={icon} image={image} size={16} matchIcons />
       </ActivityNavigationIcon>
     ) : (
-      <PageIcon
-        key={page.key}
-        icon={icon}
-        image={image}
-        size={16}
-        strokeWidth={2.5}
-      />
+      <PageIcon key={page.key} icon={icon} image={image} size={16} matchIcons />
     );
     const item = (
       <NavigationItem

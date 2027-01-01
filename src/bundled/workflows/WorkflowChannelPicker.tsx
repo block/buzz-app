@@ -90,7 +90,7 @@ export function WorkflowChannelPicker({
               return (
                 <Combobox.Item key={channel.id} value={channel}>
                   <span className="workflow-channel-label">
-                    <Icon size={18} aria-hidden="true" />
+                    <Icon size={16} aria-hidden="true" />
                     {channel.name}
                   </span>
                 </Combobox.Item>

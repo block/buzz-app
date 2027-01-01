@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Toaster, toast } from "sonner";
+import { useLingui } from "@lingui/react/macro";
 import { XIcon } from "../icons";
 import { focusWithKeyboard } from "../useKeyboardFocusVisibility";
 import { Button } from "./Button";
@@ -111,6 +112,7 @@ export function ToastProvider({
   portalContainer?: HTMLElement | undefined;
 }) {
   const id = useId();
+  const { t } = useLingui();
   // WebKitGTK can crash while compositing an animated blur on a toast.
   const skipBlur =
     globalThis.navigator?.platform?.startsWith("Linux") &&
@@ -218,7 +220,7 @@ export function ToastProvider({
           expand={false}
           visibleToasts={Infinity}
           hotkey={["F6"]}
-          customAriaLabel="App notifications"
+          customAriaLabel={t`App notifications`}
           className={
             skipBlur
               ? "buzz-toast-viewport buzz-toast-no-blur"
@@ -241,8 +243,12 @@ type ToastCardProps = {
   details?: ReactNode;
   children?: ReactNode;
   tone: Tone;
-  closeLabel?: string;
+  closeLabel?: string | undefined;
   onClose?: (() => void) | undefined;
+  /** Language of host copy rendered outside the originating region. */
+  lang?: string | undefined;
+  /** Source language of an untranslated description under a translated host. */
+  descriptionLang?: string | undefined;
   navigation?: { label: string; open(): void } | undefined;
 };
 
@@ -254,10 +260,14 @@ function ToastCard({
   details,
   children,
   tone,
-  closeLabel = "Dismiss notification",
+  closeLabel,
   onClose,
+  lang,
+  descriptionLang,
   navigation,
 }: ToastCardProps) {
+  const { t, i18n } = useLingui();
+  const dismissLabel = closeLabel ?? t`Dismiss notification`;
   const titleId = useId();
   const descriptionId = useId();
   const card = useRef<HTMLDivElement>(null);
@@ -272,6 +282,7 @@ function ToastCard({
       inert={exiting}
       aria-hidden={exiting}
       role="dialog"
+      lang={lang}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       data-buzz-ui=""
@@ -297,18 +308,28 @@ function ToastCard({
             {title}
           </div>
           {description && (
-            <p id={descriptionId} className="text-body-sm">
+            <p
+              id={descriptionId}
+              className="text-body-sm"
+              lang={descriptionLang}
+            >
               {description}
             </p>
           )}
         </div>
         {onClose && (
-          <div className="buzz-toast-dismiss">
+          // The translated default control speaks the current app locale even
+          // in a caller-English dialog; a caller-provided label follows the
+          // caller's region language.
+          <div
+            className="buzz-toast-dismiss"
+            lang={closeLabel ? lang : i18n.locale}
+          >
             <IconButton
               size="xs"
               shape="round"
               variant="outline-subtle"
-              aria-label={closeLabel}
+              aria-label={dismissLabel}
               icon={<XIcon size={12} strokeWidth={1.5} aria-hidden="true" />}
               onClick={onClose}
             />
@@ -358,9 +379,11 @@ export function ToastNotice({
   details,
   children,
   onDismiss,
-  closeLabel = "Dismiss notification",
+  closeLabel,
   timeout = 0,
   tone = "error",
+  lang,
+  descriptionLang,
   navigation,
   reachableOverModal,
 }: {
@@ -373,13 +396,24 @@ export function ToastNotice({
   /** Zero keeps recovery visible until its source resolves or explicitly dismisses. */
   timeout?: number;
   tone?: Tone;
+  lang?: string;
+  /** Source language of an untranslated description under a translated host. */
+  descriptionLang?: string;
   navigation?: ToastCardProps["navigation"];
   reachableOverModal?: boolean;
 }) {
   const id = useId();
   const toasterId = useContext(ToastHost);
   const [source] = useState(() =>
-    noticeContent({ title, description, details, tone, children }),
+    noticeContent({
+      title,
+      description,
+      details,
+      tone,
+      children,
+      lang,
+      descriptionLang,
+    }),
   );
   const dismissed = useEffectEvent(() => onDismiss?.());
   const dismissible = timeout > 0 || !!onDismiss;
@@ -424,6 +458,8 @@ export function ToastNotice({
       tone,
       children,
       closeLabel,
+      lang,
+      descriptionLang,
       navigation,
       reachableOverModal,
       onClose: dismissible
@@ -442,6 +478,8 @@ export function ToastNotice({
     tone,
     children,
     closeLabel,
+    lang,
+    descriptionLang,
     dismissible,
     navigation,
     reachableOverModal,

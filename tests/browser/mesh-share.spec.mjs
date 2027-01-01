@@ -3,15 +3,22 @@ import { createServer } from "./vite-server.mjs";
 import config from "../fixtures/agent-control.vite.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 
+// The standalone config's plugin stack belongs to its CLI dev server; fixture
+// servers own theirs (react + Lingui come from fixtureConfig).
+const serverOptions = {
+  ...config,
+  plugins: [],
+  configFile: false,
+  logLevel: "error",
+};
+
 // Browser-only boundary: the real sharing page, model Select popup and narrow
 // geometry. Synthetic IPC does not certify SDK serving or live agent replies.
 test("sharing page presents the ladder and supports share/stop at desktop and narrow widths", async ({
   page,
 }) => {
   const server = await createServer({
-    ...config,
-    configFile: false,
-    logLevel: "error",
+    ...serverOptions,
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();
@@ -97,9 +104,7 @@ test("main Shared compute tools disclose authority and create a preset directly"
   page,
 }) => {
   const server = await createServer({
-    ...config,
-    configFile: false,
-    logLevel: "error",
+    ...serverOptions,
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
   await server.listen();

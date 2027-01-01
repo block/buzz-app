@@ -2,15 +2,19 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 export function NavigationSection({
   label,
+  lang,
   action,
   children,
 }: {
   label?: string;
+  /** Language of the label when it differs from the surrounding content. */
+  lang?: string | undefined;
   action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section
+      lang={lang}
       data-buzz-ui=""
       className="navigation-section"
       data-headingless={!label || undefined}

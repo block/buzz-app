@@ -22,12 +22,13 @@ export const lifecycleNoun = (
 
 /** Where focus goes when a lifecycle trigger is retired. Settings actions can
  * remount after an archive-state or role change; the tab header lives outside
- * the settings aside. */
+ * the settings aside. The tab's close label is translated, so the settings tab
+ * is addressed by its value, not its accessible name. */
 export const lifecycleFocusFallback = (trigger: HTMLElement) =>
   trigger
     .closest("[data-panel-workspace]")
     ?.querySelector<HTMLElement>(
-      'button[aria-label="Close Channel settings tab"]',
+      '[data-tab-value="settings"] ~ [data-tab-close]',
     ) ??
   trigger.closest("aside")?.querySelector<HTMLElement>("button") ??
   undefined;

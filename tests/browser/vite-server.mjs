@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { diffHighlighterAliases } from "../../scripts/diff-highlighter-aliases.mjs";
 import { fileURLToPath } from "node:url";
+import { linguiPlugin } from "../lingui-plugin.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const seedVariable = "BUZZ_FIXTURE_VITE_DEPS";
@@ -49,6 +50,8 @@ function fixtureConfig({ plugins = [], optimizeDeps: custom, css, ...config }) {
     root,
     plugins: [
       ...(framework.length ? framework : react()),
+      // Host source uses Lingui macros and imports .po catalogs.
+      linguiPlugin(),
       fixturePlugin(flat.filter((plugin) => !isReact(plugin))),
     ],
     optimizeDeps: fixtureOptimizeDeps,
@@ -129,7 +132,22 @@ function keepIdleConnections(httpServer) {
   httpServer.keepAliveTimeout = 0;
 }
 
-export const build = (config) => keepNodeEnv(() => viteBuild(config));
+// Fixture builds transform Lingui macros. Journeys that build directly pass
+// their own plugin list, so the transform is added here unless the config
+// already carries it (fixtureConfig and the app fixture build do).
+const hasLinguiPlugin = (plugins) =>
+  plugins.some((plugin) => plugin?.name?.startsWith("vite-plugin-lingui"));
+
+export const build = (config) =>
+  keepNodeEnv(() => {
+    const plugins = (config.plugins ?? []).flat(Infinity).filter(Boolean);
+    return viteBuild({
+      ...config,
+      plugins: hasLinguiPlugin(plugins)
+        ? plugins
+        : [...plugins, linguiPlugin()],
+    });
+  });
 export const preview = (config) =>
   keepNodeEnv(() =>
     vitePreview({
@@ -162,7 +180,7 @@ export async function previewFixtures(pages, { production = false } = {}) {
       configFile: false,
       envDir: false,
       logLevel: "error",
-      plugins: [react()],
+      plugins: [react(), linguiPlugin()],
       // As in the app build, so diff fixtures load the grammars that ship.
       resolve: { alias: diffHighlighterAliases },
       // As in vite.config.ts, for the diff highlighting worker.

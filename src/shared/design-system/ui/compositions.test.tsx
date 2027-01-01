@@ -494,6 +494,7 @@ test("navigation tabs retain keyboard selection and separate close buttons", asy
   expect(profile).toHaveAttribute("data-selected");
   expect(screen.getByRole("tabpanel")).toHaveAccessibleName("Ada");
   const dismiss = screen.getByRole("button", { name: "Close Ada tab" });
+  expect(dismiss).toHaveAttribute("lang", "en-US");
   expect(profile).not.toContainElement(dismiss);
   await user.click(dismiss);
   expect(close).toHaveBeenCalledOnce();

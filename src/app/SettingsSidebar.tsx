@@ -8,12 +8,14 @@ import type { Communities } from "../features/communities/service";
 import type { SettingsCards } from "../features/settings/service";
 import { RecommendationCount } from "./RecommendationCount";
 import { settingsSections, type SettingsSection } from "./settings-sections";
+import { useLingui } from "@lingui/react/macro";
 
 const MemoCommunityAddress = memo(CommunityAddress);
 
 const SettingsSidebarItem = memo(function SettingsSidebarItem({
   id,
   label,
+  lang,
   icon: Icon = ChatCircleIcon,
   selected,
   recommendations,
@@ -21,6 +23,7 @@ const SettingsSidebarItem = memo(function SettingsSidebarItem({
 }: {
   id: string;
   label: string;
+  lang?: string | undefined;
   icon?: SettingsSection["icon"];
   selected: boolean;
   recommendations: number;
@@ -29,6 +32,7 @@ const SettingsSidebarItem = memo(function SettingsSidebarItem({
   return (
     <NavigationItem
       label={label}
+      lang={lang}
       icon={<Icon aria-hidden="true" size={18} />}
       selected={selected}
       {...(recommendations > 0
@@ -62,9 +66,12 @@ export function SettingsSidebar({
   const selectedCommunity = client.memberships.find(
     (membership) => membership.id === client.selected,
   );
+  const { i18n } = useLingui();
+  const lang = i18n.locale;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The shared i18n object is stable; its locale identifies the translation.
   const { groups, defaultSection } = useMemo(
-    () => settingsSections(contributed, selectedCommunity),
-    [contributed, selectedCommunity],
+    () => settingsSections(contributed, selectedCommunity, i18n),
+    [contributed, selectedCommunity, i18n, lang],
   );
   const current = selected ?? defaultSection;
 
@@ -79,12 +86,13 @@ export function SettingsSidebar({
         </NavigationSection>
       )}
       {groups.map((group) => (
-        <NavigationSection key={group.id} label={group.label}>
-          {group.sections.map(({ id, label, icon }) => (
+        <NavigationSection key={group.id} label={group.label} lang={group.lang}>
+          {group.sections.map(({ id, label, icon, lang: sectionLang }) => (
             <SettingsSidebarItem
               key={id}
               id={id}
               label={label}
+              lang={sectionLang}
               icon={icon}
               selected={current === id}
               recommendations={id === "plugins" ? recommendations : 0}

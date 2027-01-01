@@ -94,6 +94,7 @@ test("composer enables submission only for an available non-empty draft", async 
   render(<Example />);
   const input = screen.getByRole("textbox", { name: "New message" });
   const send = screen.getByRole("button", { name: "Send message" });
+  expect(send).toHaveAttribute("lang", "en-US");
   expect(send).toBeDisabled();
   await user.type(input, "Hello");
   expect(send).toBeEnabled();
@@ -650,6 +651,7 @@ test("search connects errors and disables clear in read-only mode", async () => 
   expect(input).toHaveAccessibleDescription("Search is unavailable.");
   expect(input).toHaveAttribute("aria-invalid", "true");
   const clear = screen.getByRole("button", { name: "Clear search records" });
+  expect(clear).toHaveAttribute("lang", "en-US");
   expect(clear).toBeDisabled();
   await user.click(clear);
   await user.type(input, "changed");

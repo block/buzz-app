@@ -202,6 +202,8 @@ import {
   type SettingsSection,
 } from "./settings-sections";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
+import { LanguageSettings } from "./LanguageSettings";
+import { useLingui } from "@lingui/react/macro";
 
 import {
   pluginCategory,
@@ -1247,6 +1249,8 @@ export function Settings({
   credentials?: SavedCredentials | undefined;
 }) {
   useEffect(() => cards.retainVisibility(), [cards]);
+  const { t, i18n } = useLingui();
+  const lang = i18n.locale;
   useEffect(() => adminAccess?.ensure(), [adminAccess]);
   const installRequest = useSyncExternalStore(
     installRequests?.subscribe ?? noAccessSubscription,
@@ -1322,9 +1326,10 @@ export function Settings({
     () => builderlabIdentity && builderlabPhone(builderlabIdentity, identity),
     [builderlabIdentity, identity],
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The shared i18n object is stable; its locale identifies the translation.
   const { groups, sections, defaultSection } = useMemo(
-    () => settingsSections(contributed, departureCommunity),
-    [contributed, departureCommunity],
+    () => settingsSections(contributed, departureCommunity, i18n),
+    [contributed, departureCommunity, i18n, lang],
   );
   const requestedSection =
     navigation?.target.kind === "settings"
@@ -2868,6 +2873,9 @@ export function Settings({
             />
           )}
         </div>
+        <div hidden={selected !== "language"}>
+          <LanguageSettings active={selected === "language"} />
+        </div>
         <div hidden={selected !== "shortcuts"}>
           {visited.has("shortcuts") && (
             <MemoShortcutSettings
@@ -3754,11 +3762,14 @@ export function Settings({
         >
           <aside className={styles.sidebar}>
             <div className={styles.sidebarHeader}>
-              <h1 id="settings-title" className="m-0 text-label">
-                Settings
+              <h1 id="settings-title" lang={lang} className="m-0 text-label">
+                {t`Settings`}
               </h1>
             </div>
-            <nav aria-label="Settings sections" className={styles.navigation}>
+            <nav
+              aria-label={t`Settings sections`}
+              className={styles.navigation}
+            >
               <SidebarNavigation wrapSections>
                 {departureCommunity && (
                   <NavigationSection>
@@ -3769,29 +3780,36 @@ export function Settings({
                   </NavigationSection>
                 )}
                 {groups.map((group) => (
-                  <NavigationSection key={group.id} label={group.label}>
-                    {group.sections.map(({ id, label, icon: Icon }) => (
-                      <NavigationItem
-                        label={label}
-                        icon={Icon && <Icon aria-hidden="true" size={18} />}
-                        selected={selected === id}
-                        {...(id === "plugins" && pendingCount > 0
-                          ? {
-                              trailing: (
-                                <RecommendationCount count={pendingCount} />
-                              ),
-                            }
-                          : {})}
-                        type="button"
-                        key={id}
-                        aria-current={selected === id ? "page" : undefined}
-                        onClick={(event) => {
-                          event.currentTarget.focus();
-                          if (onSection) onSection(id);
-                          else selectLocal(id);
-                        }}
-                      />
-                    ))}
+                  <NavigationSection
+                    key={group.id}
+                    label={group.label}
+                    lang={group.lang}
+                  >
+                    {group.sections.map(
+                      ({ id, label, icon: Icon, lang: sectionLang }) => (
+                        <NavigationItem
+                          lang={sectionLang}
+                          label={label}
+                          icon={Icon && <Icon aria-hidden="true" size={18} />}
+                          selected={selected === id}
+                          {...(id === "plugins" && pendingCount > 0
+                            ? {
+                                trailing: (
+                                  <RecommendationCount count={pendingCount} />
+                                ),
+                              }
+                            : {})}
+                          type="button"
+                          key={id}
+                          aria-current={selected === id ? "page" : undefined}
+                          onClick={(event) => {
+                            event.currentTarget.focus();
+                            if (onSection) onSection(id);
+                            else selectLocal(id);
+                          }}
+                        />
+                      ),
+                    )}
                   </NavigationSection>
                 ))}
               </SidebarNavigation>

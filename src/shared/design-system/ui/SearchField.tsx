@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import "../styles/search-field.css";
 import { Field } from "./Field";
 import { InputGroup } from "./InputGroup";
@@ -10,8 +11,8 @@ import { bool, node, oneOf, pluginProps, str, valueFn } from "../plugin-props";
 export function SearchField({
   value,
   onValueChange,
-  label = "Search",
-  placeholder = "Search",
+  label,
+  placeholder,
   inputRef,
   variant = "default",
   description,
@@ -35,6 +36,10 @@ export function SearchField({
   ComponentProps<typeof Input>,
   "value" | "onValueChange" | "className" | "ref" | "render" | "type" | "prefix"
 >) {
+  const { t, i18n } = useLingui();
+  const fieldLabel = label ?? t`Search`;
+  const fieldPlaceholder = placeholder ?? t`Search`;
+  const clearLabel = fieldLabel.toLowerCase();
   const localRef = useRef<HTMLElement | null>(null);
   const clear =
     value || variant === "palette" ? (
@@ -43,7 +48,8 @@ export function SearchField({
         data-empty={!value ? "" : undefined}
         tabIndex={!value ? -1 : 0}
         aria-hidden={!value || undefined}
-        aria-label={`Clear ${label.toLowerCase()}`}
+        lang={i18n.locale}
+        aria-label={t`Clear ${clearLabel}`}
         icon={<XIcon size={16} aria-hidden="true" />}
         size="sm"
         disabled={inputProps.disabled || inputProps.readOnly}
@@ -69,7 +75,7 @@ export function SearchField({
       type="search"
       value={value}
       onValueChange={onValueChange}
-      placeholder={placeholder}
+      placeholder={fieldPlaceholder}
     />
   );
   const icon =
@@ -78,7 +84,9 @@ export function SearchField({
     );
   return (
     <Field
-      label={label}
+      // The default label is host copy; a caller-provided label keeps the
+      // caller's language.
+      label={label ?? <span lang={i18n.locale}>{fieldLabel}</span>}
       labelVisibility="hidden"
       description={description}
       error={error}

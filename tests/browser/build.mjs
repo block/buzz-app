@@ -1,4 +1,5 @@
 import { fixtureAliases } from "../relay-config.ts";
+import { linguiPlugin } from "../lingui-plugin.mjs";
 import { run } from "./run-command.mjs";
 import { build } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
@@ -149,6 +150,7 @@ function createBuildConfig(normalized, outDir) {
     logLevel: "error",
     plugins: [
       react(),
+      linguiPlugin(),
       ...(pairingFixture
         ? [
             {

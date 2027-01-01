@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "include": [
     "src/shared/design-system",
+    "src/features/localization/po.d.ts",
     "tests/fixtures/design-system",
     "tests/fixtures/message-gallery",
     "vite.message-gallery.config.ts",

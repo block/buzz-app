@@ -66,6 +66,40 @@ test("Settings opens over the retained workspace and closing restores the prior 
   await expect(button(page, "Your profile")).toBeFocused();
 });
 
+test("an unsaved language leaves Settings closable and can be retried after reopening", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await openSettings(page);
+  await selectSettingsSection(page, "Language");
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "buzz-language.v1") {
+        Storage.prototype.setItem = write;
+        throw new DOMException("denied", "QuotaExceededError");
+      }
+      return write.call(this, key, value);
+    };
+  });
+  await page.getByRole("combobox", { name: "App language" }).click();
+  await page.getByRole("option", { name: "Русский", exact: true }).click();
+  const retry = button(page, "Повторить сохранение языка");
+  await expect(retry).toBeVisible();
+  // Use a pointer: a persistent toast used to cover the close button.
+  await button(page, "Close Settings").click();
+  await expect(retry).toBeHidden();
+  await button(page, "Your profile").click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await button(page, "Язык").click();
+  await retry.click();
+  await expect(retry).toBeHidden();
+  expect(
+    await page.evaluate(() => localStorage.getItem("buzz-language.v1")),
+  ).toBe("ru-RU");
+});
+
 for (const action of ["Remove from this device", "Leave community"]) {
   test(`${action} hands keyboard focus to Personal Profile`, async ({
     page,
@@ -485,6 +519,7 @@ confirmedPresence(
         "Leave or remove",
         "Identity",
         "Appearance",
+        "Language",
       ]) {
         await tab();
         await expect(
@@ -521,6 +556,7 @@ confirmedPresence(
         "Leave or remove",
         "Identity",
         "Appearance",
+        "Language",
         "Notifications",
         "Shortcuts",
         "Agent setup",

@@ -4,8 +4,13 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { TimeZoneField } from "./TimeZoneField";
+import { localization } from "../localization/service";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localization.setLocale("en-US");
+  localStorage.clear();
+});
 
 // Engines list one spelling of a renamed zone: V8 (these tests) lists only
 // Asia/Calcutta and Europe/Kiev, and none list UTC by that name.
@@ -57,4 +62,13 @@ it("reads the current device time zone when re-enabling sharing without a rerend
   } finally {
     spy.mockRestore();
   }
+});
+
+it("marks the translated popup search input with its locale", async () => {
+  localization.setLocale("ru-RU");
+  const user = userEvent.setup();
+  render(<TimeZoneField value="America/Los_Angeles" onChange={vi.fn()} />);
+  await user.click(screen.getByRole("combobox", { name: "Time zone" }));
+  const search = await screen.findByRole("combobox", { name: "Поиск" });
+  expect(search).toHaveAttribute("lang", "ru-RU");
 });

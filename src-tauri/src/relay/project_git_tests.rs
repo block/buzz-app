@@ -33,11 +33,24 @@ fn production_git(directory: &Path) -> Git {
     static STOP: OnceLock<watch::Sender<bool>> = OnceLock::new();
     Git::new(
         directory,
-        "Authorization: Nostr test",
-        "https://example.test/repo.git",
+        Vec::new(),
+        None,
         Instant::now() + DEADLINE,
         STOP.get_or_init(|| watch::channel(false).0).subscribe(),
     )
+}
+
+fn fixture_transport(url: String, assertion: Option<&Authorization>) -> ReadTransport {
+    let key = format!("http.{url}.extraHeader");
+    let mut config = vec![(key.clone(), "Authorization: Nostr fixture-proof".into())];
+    if let Some(header) = assertion.and_then(Authorization::header) {
+        config.push((key, format!("{}: {header}", super::super::HEADER)));
+    }
+    ReadTransport {
+        url,
+        config,
+        proxy: None,
+    }
 }
 
 /// Production configuration with only file transport re-enabled, so the full read runs offline.
@@ -416,15 +429,9 @@ async fn git_read_outlives_assertion_expiry_and_stops_on_session_retirement() {
     let task = tokio::spawn(async move {
         let proof_authorization = authorization.clone();
         serve(
-            &url,
             &read,
             cancelled,
-            async move {
-                Ok(git_headers(
-                    "Authorization: Nostr fixture-proof".into(),
-                    Some(&proof_authorization),
-                ))
-            },
+            async move { Ok(fixture_transport(url, Some(&proof_authorization))) },
             Some(lease),
         )
         .await
@@ -467,15 +474,9 @@ async fn completed_git_result_survives_assertion_expiry_and_discovery_retirement
     let task = tokio::spawn(async move {
         let lease = (result_fi.clone(), result_authorization.clone());
         let response = serve(
-            &url,
             &read,
             cancelled,
-            async move {
-                Ok(git_headers(
-                    "Authorization: Nostr fixture-proof".into(),
-                    Some(&proof_authorization),
-                ))
-            },
+            async move { Ok(fixture_transport(url, Some(&proof_authorization))) },
             Some(lease),
         )
         .await?;
@@ -525,10 +526,9 @@ async fn cancelled_reads_release_slots_after_killing_remote_helpers() {
         let (cancel, cancelled) = oneshot::channel();
         let task = tokio::spawn(async move {
             serve(
-                &url,
                 &base,
                 cancelled,
-                async { Ok("Authorization: Nostr test".into()) },
+                async { Ok(fixture_transport(url, None)) },
                 None,
             )
             .await
@@ -619,35 +619,83 @@ async fn cancelled_reads_remove_repositories_held_by_descendants() {
     );
 }
 
-/// Git's own requests carry exactly the issued assertion to a community that
-/// requires NIP-FI, and nothing to one that does not.
-async fn federated_read(required: bool) {
+#[tokio::test]
+async fn community_read_bypasses_the_forward_proxy() {
     use crate::federated_identity::testing::{community, reply};
-    let community = community(required).await;
-    let server = community.serve(vec![reply("404 Not Found", "{}")]);
+
+    // Isolate Git's environment from other tests in this process.
+    const PROBE: &str = "BUZZ_TEST_COMMUNITY_GIT_READ";
+    if std::env::var_os(PROBE).is_none() {
+        let forward = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "relay::project_git::tests::community_read_bypasses_the_forward_proxy",
+            ])
+            .env(PROBE, "1")
+            .env(
+                "http_proxy",
+                format!("http://{}", forward.local_addr().unwrap()),
+            )
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .kill_on_drop(true);
+        let output = tokio::select! {
+            biased;
+            connection = forward.accept() => {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let (stream, _) = connection.unwrap();
+                let mut line = String::new();
+                tokio::time::timeout(Duration::from_secs(3), BufReader::new(stream).read_line(&mut line))
+                    .await.unwrap().unwrap();
+                panic!("Forward proxy received {}", line.trim_end());
+            },
+            result = child.output() => result.unwrap(),
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    // Keep the fixture's plain HTTP issuer out of this Git proxy test.
+    let community = community(false).await;
+    let credentials = CredentialService::test_fixture(community.host.clone(), community.fi.clone());
+    let server = community.serve(vec![
+        reply(
+            "200 OK",
+            r#"{"supported_extensions":["buzz-git-exact-proof"]}"#,
+        ),
+        reply("200 OK", "000eversion 2\n000cls-refs\n0000").replace(
+            "application/json",
+            "application/x-git-upload-pack-advertisement",
+        ),
+        reply("200 OK", "0000").replace("application/json", "application/x-git-upload-pack-result"),
+    ]);
+    let read = read(json!({"owner": OWNER, "dtag": "repo"})).unwrap();
     let url = community
         .origin
-        .join(&format!("/git/{OWNER}/repo.git"))
+        .join(&format!("/git/{}/repo", read.owner))
         .unwrap();
-    let read = read(json!({ "owner": OWNER, "dtag": "repo" })).unwrap();
     let (_cancel, cancelled) = oneshot::channel();
-    let _ = read_repository(
+    let response = read_repository(
         &community.host,
         &community.fi,
+        &credentials,
         url.as_str(),
         &read,
         cancelled,
     )
-    .await;
+    .await
+    .unwrap();
+    assert_eq!(response.status, 200);
     let heads = server.heads().await;
-    assert!(heads[0].contains("/info/refs"), "{}", heads[0]);
-    community.assert_carried(&heads[0]);
-}
-#[tokio::test]
-async fn git_read_attaches_for_required_discovery() {
-    federated_read(true).await;
-}
-#[tokio::test]
-async fn git_read_omits_for_ordinary_discovery() {
-    federated_read(false).await;
+    assert_eq!(heads.len(), 3);
+    for head in &heads[1..] {
+        community.assert_carried(head);
+    }
 }

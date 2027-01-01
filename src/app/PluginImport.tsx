@@ -222,7 +222,7 @@ export function PluginImport({
   /** Signs in to the selected community's Buzz git; null for other repositories. */
   authorizeGit?: (
     repository: string,
-  ) => Promise<{ repository: string; token: string } | null>;
+  ) => Promise<{ repository: string; token?: string } | null>;
 }) {
   const imports = plugins.imports;
   const [open, setOpen] = useState(!!initialGit);

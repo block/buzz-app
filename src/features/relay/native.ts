@@ -1295,12 +1295,8 @@ export async function connectNativeTransport(
     },
     async authorizeGit(input) {
       const repository = communityGitRepository(origin, input);
-      if (!repository) return null;
-      const token = await invoke<string>("relay_git_authorization", {
-        community: origin,
-        repository,
-      });
-      return { repository, token };
+      // The native import signs each request. Only the browser transport needs a token.
+      return repository ? { repository } : null;
     },
     ...sidebarHost(transport, {
       decode: (events) =>

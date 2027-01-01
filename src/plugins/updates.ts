@@ -287,7 +287,7 @@ export function createPluginUpdates(
   plugins: PluginManager,
   authorizeGit: (
     repository: string,
-  ) => Promise<{ repository: string; token: string } | null>,
+  ) => Promise<{ repository: string; token?: string } | null>,
   online: () => boolean = () => true,
 ) {
   const ownerId = crypto.randomUUID() as PluginUpdateOwnerId;

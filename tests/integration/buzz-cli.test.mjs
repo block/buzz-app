@@ -32,7 +32,19 @@ test("a manifest without a pinned revision is rejected", () => {
     `buzz-audio-client = { git = "https://example.com/buzz.git", rev = "${rev}" }`,
     'buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "main" }',
   ])
-    assert.throws(() => buzzPin(manifest), /no buzz-audio-client git revision/);
+    assert.throws(
+      () => buzzPin(manifest),
+      /buzz-git-carrier or buzz-audio-client git revision/,
+    );
+});
+
+test("the carrier pin wins over the audio pin", () => {
+  const git = "https://github.com/block/buzz.git";
+  const carrier = "0e6037c74d67930de36143ed4661f469039d8dc7";
+  const audio = `buzz-audio-client = { git = "${git}", rev = "${rev}" }`;
+  const both = `${audio}\nbuzz-git-carrier = { git = "${git}", rev = "${carrier}" }\n`;
+  assert.equal(buzzPin(both).rev, carrier);
+  assert.equal(buzzPin(audio).rev, rev);
 });
 
 test("linked worktrees share the main checkout's buzz CLI build", (t) => {

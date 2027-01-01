@@ -1913,20 +1913,25 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
     ),
   ).rejects.toThrow("Log authorization unavailable");
   const repository = `${community}/git/${agent.pubkey}/plugins`;
-  dispatch.mockImplementationOnce(async (command, args) => {
-    expect(command).toBe("relay_git_authorization");
-    expect(args).toEqual({ community, repository });
-    return "dG9rZW4=";
-  });
-  expect(await transport.authorizeGit?.(repository)).toEqual({
-    repository,
-    token: "dG9rZW4=",
-  });
   const calls = dispatch.mock.calls.length;
+  const checked = await transport.authorizeGit?.(repository);
+  assert(checked);
+  expect(checked).toEqual({ repository });
   expect(
     await transport.authorizeGit?.(`https://other.test/git/${agent.pubkey}/x`),
   ).toBeNull();
   expect(dispatch).toHaveBeenCalledTimes(calls);
+
+  const { createPluginStorage } = await import("../../plugins/storage");
+  const { imports } = createPluginStorage(() => []);
+  dispatch.mockResolvedValueOnce(null);
+  await imports?.git(checked.repository, "v1", checked.token);
+  expect(dispatch).toHaveBeenCalledTimes(calls + 1);
+  expect(dispatch).toHaveBeenLastCalledWith("plugin_import_git", {
+    repository,
+    reference: "v1",
+    authorization: undefined,
+  });
 });
 
 const hash = "c".repeat(64);

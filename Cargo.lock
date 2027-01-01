@@ -14,6 +14,7 @@ dependencies = [
  "buzz-audio-client",
  "buzz-credential-store",
  "buzz-fs",
+ "buzz-git-carrier",
  "buzz-mesh-compute",
  "buzz-nsec-backup",
  "buzz-pairing",
@@ -1097,7 +1098,7 @@ dependencies = [
 [[package]]
 name = "buzz-audio-client"
 version = "0.1.0"
-source = "git+https://github.com/block/buzz.git?rev=b396029f6fa824f315979078b14361af408257ed#b396029f6fa824f315979078b14361af408257ed"
+source = "git+https://github.com/block/buzz.git?rev=d3b8e7dd58abfe0fe631924eb9020bcf7c1e7c53#d3b8e7dd58abfe0fe631924eb9020bcf7c1e7c53"
 dependencies = [
  "futures-util",
  "neteq",
@@ -1139,6 +1140,23 @@ name = "buzz-fs"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+]
+
+[[package]]
+name = "buzz-git-carrier"
+version = "0.1.0"
+source = "git+https://github.com/block/buzz.git?rev=d3b8e7dd58abfe0fe631924eb9020bcf7c1e7c53#d3b8e7dd58abfe0fe631924eb9020bcf7c1e7c53"
+dependencies = [
+ "futures-util",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.10.5",
+ "reqwest",
+ "subtle",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -628,9 +628,16 @@ fn isolated_agent_ipc_probe() {
     // The probe owns the spool dir, so it is removed when the probe returns
     // or panics.
     let spools = tempfile::tempdir().unwrap();
+    let identity = IdentityHost::fixture();
+    let session = FederatedIdentity::new().unwrap();
+    let credentials = crate::credential_service::CredentialService::test_fixture(
+        identity.clone(),
+        session.clone(),
+    );
     let app = mock_builder()
-        .manage(IdentityHost::fixture())
-        .manage(FederatedIdentity::new().unwrap())
+        .manage(identity)
+        .manage(session)
+        .manage(credentials)
         .manage(Uploads::default())
         .manage(Spools::new(Ok(spools.path().to_owned())))
         .manage(crate::archive::ArchiveHost::default())
@@ -807,28 +814,8 @@ fn isolated_agent_ipc_probe() {
     assert_eq!(event["pubkey"], public);
     verify(&event);
 
-    let repository = format!("https://relay.test/git/{}/plugins", "a".repeat(64));
     app.state::<FederatedIdentity>()
         .discovered("wss://relay.test", false);
-    let token = invoke(
-        "relay_git_authorization",
-        serde_json::json!({"community": "https://relay.test", "repository": repository}),
-    )
-    .unwrap();
-    let auth: serde_json::Value =
-        serde_json::from_slice(&STANDARD.decode(token.as_str().unwrap()).unwrap()).unwrap();
-    verify(&auth);
-    assert_eq!(auth["pubkey"], public);
-    assert_eq!(auth["kind"], 27235);
-    assert_eq!(
-        auth["tags"],
-        serde_json::json!([["u", repository], ["method", "GET"]])
-    );
-    assert!(invoke(
-        "relay_git_authorization",
-        serde_json::json!({"community": "https://relay.test", "repository": "https://other.test/git/x/y"}),
-    )
-    .is_err());
 
     // The old direct attestation IPC must be absent, not merely unused by the UI.
     assert!(invoke(
@@ -4693,25 +4680,9 @@ fn member_commands_sign_through_production_ipc() {
     }
 }
 
-#[tokio::test]
-async fn git_authorization_covers_only_this_communitys_repositories() {
+#[test]
+fn git_repository_covers_only_this_communitys_repositories() {
     let owner = "a".repeat(64);
-    let host = IdentityHost::fixture();
-    let repository = format!("https://relay.test/git/{owner}/plugins");
-    let token = git_authorization(
-        &host,
-        &git_repository("https://relay.test", &repository).unwrap(),
-    )
-    .await
-    .unwrap();
-    let auth: serde_json::Value = serde_json::from_slice(&STANDARD.decode(token).unwrap()).unwrap();
-    verify(&auth);
-    assert_eq!(auth["pubkey"], host.viewer().await.unwrap());
-    assert_eq!(auth["kind"], 27235);
-    assert_eq!(
-        auth["tags"],
-        serde_json::json!([["u", repository], ["method", "GET"]])
-    );
     for repository in [
         format!("https://relay.test/git/{owner}/plugins"),
         format!("https://relay.test/git/{owner}/plugins.git"),

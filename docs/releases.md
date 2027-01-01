@@ -278,8 +278,9 @@ pinned bytes.
 
 **buzz CLI.** Every package ships `buzz` at
 `Buzz.app/Contents/Resources/bin/buzz` (`bin\buzz.exe` on Windows). It's built
-from the `buzz-audio-client` revision in `src-tauri/Cargo.toml`, so bumping that
-pin updates both. On macOS and Linux (except the AppImage), the app links it to
+from the `buzz-git-carrier` revision in `src-tauri/Cargo.toml`. The build falls
+back to `buzz-audio-client` only when the carrier pin is absent. Bump the carrier
+pin to update the bundled CLI. On macOS and Linux (except the AppImage), the app links it to
 `~/.local/bin/buzz` each time it starts; the Windows installer adds it to
 `PATH`.
 

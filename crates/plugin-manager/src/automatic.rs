@@ -105,8 +105,6 @@ pub(crate) fn fetch(manager: &Manager, plugin: &ManagedPlugin) -> Result<Prepare
             Some(path),
             Some(RequiredCommit::parse(commit)?),
             None,
-            None,
-            None,
             &manager.repository_access(),
         ),
     }

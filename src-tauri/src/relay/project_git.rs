@@ -1,11 +1,12 @@
 //! Packaged repository reads with the development broker's `project-git` contract
-//! (`browser-host/project-git.mjs`). IdentityHost signs the NIP-98 header; system Git reads into
+//! (`browser-host/project-git.mjs`). A per-read proxy signs upstream requests; system Git reads into
 //! an isolated bare repository that is removed after every outcome. No checkout, hooks,
 //! submodules, user Git configuration, arbitrary URL or write RPC.
 use super::{hex_key, origin, upload_id, RelayResponse, Result, Uploads};
+use crate::credential_service::CredentialService;
 use crate::federated_identity::{assertion::Authorization, FederatedIdentity};
-use crate::identity::{EventTemplate, IdentityHost};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use crate::identity::IdentityHost;
+use buzz_git_carrier::Proxy;
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
@@ -101,6 +102,7 @@ fn failure(status: u16) -> RelayResponse {
 pub(crate) async fn relay_project_git(
     host: tauri::State<'_, IdentityHost>,
     fi: tauri::State<'_, FederatedIdentity>,
+    credentials: tauri::State<'_, CredentialService>,
     community: String,
     id: String,
     read: GitRead,
@@ -119,7 +121,15 @@ pub(crate) async fn relay_project_git(
     else {
         return Ok(failure(CANCELLED));
     };
-    let operation = read_repository(host.inner(), fi.inner(), &url, &read, cancelled).await;
+    let operation = read_repository(
+        host.inner(),
+        fi.inner(),
+        credentials.inner(),
+        &url,
+        &read,
+        cancelled,
+    )
+    .await;
     cancels().finish(id);
     operation
 }
@@ -129,36 +139,32 @@ pub(crate) async fn relay_project_git(
 async fn read_repository(
     host: &IdentityHost,
     fi: &FederatedIdentity,
+    credentials: &CredentialService,
     url: &str,
     read: &GitRead,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<RelayResponse> {
-    let assertion = super::evidence(
-        host,
-        Some(fi),
-        &url::Url::parse(url).map_err(|_| "Invalid repository")?,
-    )
-    .await?;
-    let lease = assertion
-        .as_ref()
-        .map(|authorization| (fi.clone(), authorization.clone()));
-    let proof = async {
-        let header = sign(host, url).await?;
-        super::admit(host, Some(fi), assertion.as_ref()).await?;
-        Ok(git_headers(header, assertion.as_ref()))
+    let url = url::Url::parse(url).map_err(|_| "Invalid repository")?;
+    let assertion = fi.assertion_for_relay(host, &url).await?;
+    let lease = Some((fi.clone(), assertion.clone()));
+    let transport = async {
+        let proxy = credentials.native_git_read(url, assertion.clone()).await?;
+        Ok(ReadTransport {
+            url: proxy.local_url(),
+            config: proxy.git_config().into(),
+            proxy: Some(proxy),
+        })
     };
-    let response = serve(url, read, cancelled, proof, lease).await;
-    if let Some(authorization) = assertion.as_ref() {
-        fi.admit_response(host, authorization, false).await?;
-    }
+    let response = serve(read, cancelled, transport, lease).await;
+    fi.admit_response(host, &assertion, false).await?;
     response
 }
 
-fn git_headers(mut proof: String, authorization: Option<&Authorization>) -> String {
-    if let Some(header) = authorization.and_then(Authorization::header) {
-        proof.push_str(&format!("\n{}: {}", super::HEADER, header));
-    }
-    proof
+struct ReadTransport {
+    url: String,
+    config: Vec<(String, String)>,
+    // Held until Git and its children finish, including on cancellation.
+    proxy: Option<Proxy>,
 }
 
 #[tauri::command]
@@ -167,36 +173,12 @@ pub(crate) fn relay_project_git_cancel(id: String) -> Result<()> {
     Ok(())
 }
 
-async fn sign(host: &IdentityHost, url: &str) -> Result<String> {
-    let auth = host
-        .sign(EventTemplate {
-            kind: 27235,
-            created_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "System clock is unavailable")?
-                .as_secs(),
-            content: String::new(),
-            tags: vec![
-                vec!["u".into(), url.into()],
-                vec!["method".into(), "GET".into()],
-            ],
-        })
-        .await?;
-    Ok(format!(
-        "Authorization: Nostr {}",
-        STANDARD.encode(
-            serde_json::to_vec(&auth).map_err(|_| "Could not encode relay authentication")?
-        )
-    ))
-}
-
 /// Cancellation and the deadline stop Git inside `Git::run`, which reaps its process tree,
 /// so the read slot and temporary repository are released only after Git is gone.
 async fn serve(
-    url: &str,
     read: &GitRead,
     mut cancelled: oneshot::Receiver<()>,
-    auth: impl Future<Output = Result<String>>,
+    transport: impl Future<Output = Result<ReadTransport>>,
     lease: Option<(FederatedIdentity, Authorization)>,
 ) -> Result<RelayResponse> {
     // The assertion admits this read. It is not a timeout for work already sent.
@@ -212,13 +194,22 @@ async fn serve(
             slot = READS.acquire() => slot.map_err(|_| "Repository read failed")?,
             status = stopped(deadline, stop.clone()) => return Ok(failure(status)),
         };
-        let header = auth.await?;
+        let transport = tokio::select! {
+            transport = transport => transport?,
+            status = stopped(deadline, stop.clone()) => return Ok(failure(status)),
+        };
         let directory = tempfile::Builder::new()
             .prefix("buzz-project-read-")
             .tempdir()
             .map_err(|_| "Repository read failed")?;
-        let git = Git::new(directory.path(), &header, url, deadline, stop);
-        let response = match fetch_snapshot(&git, url, read).await {
+        let git = Git::new(
+            directory.path(),
+            transport.config,
+            transport.proxy,
+            deadline,
+            stop,
+        );
+        let response = match fetch_snapshot(&git, &transport.url, read).await {
             Ok(snapshot) => reply(200, &snapshot),
             Err(status) => failure(status),
         };
@@ -279,6 +270,7 @@ fn stored(path: &Path) -> u64 {
 type Read<T> = std::result::Result<T, u16>;
 
 struct Git {
+    proxy: Option<Proxy>,
     program: Option<PathBuf>,
     directory: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -330,8 +322,8 @@ fn git_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
 impl Git {
     fn new(
         directory: &Path,
-        header: &str,
-        repository: &str,
+        config: Vec<(String, String)>,
+        proxy: Option<Proxy>,
         deadline: Instant,
         stop: watch::Receiver<bool>,
     ) -> Self {
@@ -354,18 +346,14 @@ impl Git {
         .into_iter()
         .map(|(key, value)| (key.into(), value.into()))
         .collect();
-        for header in header.lines() {
-            settings.push((format!("http.{repository}.extraHeader"), header.into()));
-        }
-        #[cfg(test)]
-        settings.push((
-            "http.sslCAInfo".into(),
-            crate::federated_identity::testing::trusted_root_file()
-                .to_string_lossy()
-                .into(),
-        ));
+        settings.extend(config);
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy().to_ascii_uppercase();
+                !["GIT_", "BUZZ_", "NOSTR_"]
+                    .iter()
+                    .any(|&prefix| name.starts_with(prefix))
+            })
             .filter(|(name, _)| !name.eq_ignore_ascii_case("PATH"))
             .collect();
         env.extend([
@@ -382,6 +370,7 @@ impl Git {
             env.push((format!("GIT_CONFIG_VALUE_{index}").into(), value.into()));
         }
         Self {
+            proxy,
             program: git_program(&path),
             directory: directory.into(),
             env,
@@ -410,6 +399,9 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(proxy) = &self.proxy {
+            proxy.protect_git_child(command.as_std_mut());
+        }
         #[cfg(unix)]
         command.as_std_mut().process_group(0);
         if self.retired() {

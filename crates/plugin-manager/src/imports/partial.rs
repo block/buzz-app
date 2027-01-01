@@ -349,8 +349,6 @@ fn invalid_folders_are_rejected_before_any_git_work() {
             Some(invalid),
             None,
             None,
-            None,
-            None,
             &crate::access::built_in(),
         )
         .err()
@@ -616,7 +614,6 @@ fn respond(
 
 fn authorized(git: &mut Git, url: &str) {
     git.authorization = Some((url.into(), "dG9rZW4=".into()));
-    git.federated_header = Some("Bearer fixture-assertion".into());
     git.config.push(("protocol.http.allow", "always"));
 }
 
@@ -658,11 +655,6 @@ fn authorization_reaches_every_request_including_lazy_blob_fetches() {
         assert!(
             head.iter()
                 .any(|line| line == "Authorization: Nostr dG9rZW4="),
-            "{head:?}"
-        );
-        assert!(
-            head.iter()
-                .any(|line| line == "Nostr-Federated-Identity: Bearer fixture-assertion"),
             "{head:?}"
         );
     }

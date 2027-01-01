@@ -9,7 +9,7 @@ import type {
 
 type Authorize = (
   repository: string,
-) => Promise<{ repository: string; token: string } | null>;
+) => Promise<{ repository: string; token?: string } | null>;
 export type UpdateCheck = {
   installedRelease: PluginRelease;
   source: string;

@@ -44,7 +44,7 @@ import styles from "./Settings.module.css";
 
 type Authorize = (
   repository: string,
-) => Promise<{ repository: string; token: string } | null>;
+) => Promise<{ repository: string; token?: string } | null>;
 
 export const matchesInstalledPin = (
   entry: ManagedEntry,

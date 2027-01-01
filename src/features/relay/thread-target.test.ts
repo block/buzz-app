@@ -953,6 +953,32 @@ it("the newest retarget wins and access loss fences an in-flight target", async 
   expect(h.view.snapshot().target).toBeUndefined();
 });
 
+it("moves a verified reply to its root and checks later links afresh", async () => {
+  const h = setup();
+  const { loading } = await targetRead(h);
+  await respondThread(h, [reply]);
+  await loading;
+  expect(h.view.moveToRoot(reply.id)).toBe(false);
+  expect(h.view.moveToRoot(root.id)).toBe(true);
+  expect(h.view.snapshot().target).toBeUndefined();
+  expect(h.view.snapshot().targetStatus).toBeUndefined();
+  h.traffic.receive([aux(5, reply)]);
+  const refresh = h.view.refresh();
+  const lookup = await h.sent();
+  expect(lookup.filters).toMatchObject([{ ids: [root.id] }]);
+  lookup.respond([root]);
+  await threadWindowAnswer(by, await h.sent(), []);
+  await refresh;
+  expect(h.view.snapshot().root?.id).toBe(root.id);
+  expect(h.view.snapshot().replies).toEqual([]);
+  const selecting = h.view.retarget(reply.id, new AbortController().signal);
+  const check = await h.sent();
+  expect(check.filters).toMatchObject([{ ids: [reply.id] }]);
+  check.respond([]);
+  (await h.sent()).respond([]);
+  expect(await selecting).toBe("unavailable");
+});
+
 it("retarget during a pending history page does not strand loading or lose the page", async () => {
   const h = setup();
   const { loading } = await targetRead(h);

@@ -779,6 +779,7 @@ it("reopens a manually folded relayed reply in both Cmd/Ctrl-click and deep-link
     },
     refresh: async () => {},
     loadMore: async () => {},
+    moveToRoot: () => false,
     retarget: async (targetId) => {
       snapshot = {
         ...snapshot,
@@ -1069,6 +1070,7 @@ it("clears real RelayedMessageRow open state for an unread folded relay split fr
     subscribe: () => () => {},
     refresh: async () => {},
     loadMore: async () => {},
+    moveToRoot: () => false,
     retarget: async () => "selected",
     dispose: () => {},
   };
@@ -1280,6 +1282,7 @@ it("keeps a late-verified linked relay expanded when another relay in the thread
     },
     refresh: async () => {},
     loadMore: async () => {},
+    moveToRoot: () => false,
     retarget: async (targetId) => {
       snapshot = {
         ...snapshot,

@@ -49,6 +49,7 @@ function setup(
       },
       refresh: vi.fn(async () => {}),
       loadMore: vi.fn(async () => {}),
+      moveToRoot: () => false,
       retarget: vi.fn<ThreadView["retarget"]>(async () => "selected"),
       dispose: vi.fn(),
     } satisfies ThreadView;

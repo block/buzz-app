@@ -328,6 +328,13 @@ test.describe("Inline", () => {
     // tab; the link is chosen only once that focus has landed.
     await expect(side(page).getByRole("tab")).toBeFocused();
     await activate(link);
+    await expect(opened).toBeFocused();
+    const threadReads = () =>
+      app.report.queries.filter(
+        ({ filter }) =>
+          filter.ids?.includes(root.id) || filter["#e"]?.includes(root.id),
+      ).length;
+    const beforeMove = threadReads();
     await thread(page)
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
@@ -340,6 +347,8 @@ test.describe("Inline", () => {
     });
     await expect(threadTab).toHaveAttribute("aria-selected", "true");
     await expect(sheets(page)).toHaveCount(0);
+    await expect(side(page).getByText("Linked reply")).toBeVisible();
+    expect(threadReads()).toBe(beforeMove);
     await tabChannel.click();
     await expect(composer(page)).toBeVisible();
     await expect(rootRow(page, root)).toBeInViewport();

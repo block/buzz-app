@@ -2559,6 +2559,7 @@ it("a hidden retained thread tab's rows re-render for new panels, not channel-li
       subscribe: () => () => {},
       refresh: async () => {},
       loadMore: async () => {},
+      moveToRoot: () => false,
       retarget: async () => "selected",
       dispose: () => {},
     }),

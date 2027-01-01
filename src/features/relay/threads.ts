@@ -129,6 +129,8 @@ export type ThreadView = {
   /** Reads older replies; with `through`, keeps paging in this one read until
    * a reply at or before the time it returns is loaded. */
   loadMore(through?: () => number): Promise<void>;
+  /** Continue a loaded sheet as an ordinary reader of its own root. */
+  moveToRoot(id: string): boolean;
   /** Change exact selection only when verified ancestry belongs to this thread. */
   retarget(messageId: string, signal: AbortSignal): Promise<ThreadRetarget>;
   dispose(): void;
@@ -307,6 +309,7 @@ export function createThreadView({
   let selectedReply = false;
   let cursor: ThreadCursor | undefined;
   let pages = 0;
+  let moved = false;
   const isReply = (event: RelayEvent) =>
     !AUX.has(event.kind) &&
     event.id !== rootId &&
@@ -1246,7 +1249,10 @@ export function createThreadView({
     if (established) dropped = false;
     const active = () =>
       !disposed && !owned.signal.aborted && controller === owned;
-    const targetPages = replace ? Math.max(1, pages) : 1;
+    // A moved tab repairs the gap from the newest end. The sheet's depth
+    // still bounds older paging, but is not a minimum for every reconnect.
+    const repair = moved && replace && (established || wasFailed);
+    const targetPages = replace && !repair ? Math.max(1, pages) : 1;
     let nextCursor = replace ? undefined : cursor;
     let nextPages = replace ? 0 : pages;
     let span = 1;
@@ -1634,6 +1640,23 @@ export function createThreadView({
       // settles back on the reader's: as the retained range, every later
       // refresh would re-read them all.
       const unreached = !reached && more;
+      if (
+        repair &&
+        kept.size &&
+        reached &&
+        nextCursor &&
+        pages &&
+        (!cursor ||
+          cursor.created_at < nextCursor.created_at ||
+          (cursor.created_at === nextCursor.created_at &&
+            cursor.id > nextCursor.id))
+      ) {
+        // Overlap joins the new rows to the existing range. Keep its older
+        // boundary, including a signed end of history.
+        nextCursor = cursor;
+        nextPages = pages;
+        more = !!cursor;
+      }
       if (unreached && range) {
         nextCursor = range.cursor;
         nextPages = targetPages;
@@ -1914,6 +1937,28 @@ export function createThreadView({
         return () => {
           listeners.delete(listener);
         };
+      },
+      moveToRoot(id: string) {
+        if (
+          disposed ||
+          localHistory ||
+          subthreadId ||
+          !canAccess() ||
+          id !== rootId ||
+          snapshot.root?.id !== id ||
+          shown ||
+          readAt === -Infinity
+        )
+          return false;
+        moved = true;
+        if (exact) {
+          selectionRevision++;
+          messageId = id;
+          exact = false;
+          targetStatus = undefined;
+          publishStatus({ target: undefined, targetStatus: undefined });
+        }
+        return true;
       },
       retarget,
       refresh(selection?: Parameters<ThreadView["refresh"]>[0]) {

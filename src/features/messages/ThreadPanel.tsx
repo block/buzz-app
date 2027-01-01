@@ -499,8 +499,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     unreadRequest,
     threadRootId,
     localOnly,
-    continues,
   } = props;
+  // Only the first mount can claim a sheet. Another tab moving later must
+  // not restart this tab's pending or failed selection.
+  const handover = useRef(props.continues);
   // Clear a same-message selection failure once the view itself recovers from a
   // failed/loading state with that message; never clear a cross-message failure
   // merely because the reply already sits in the loaded window.
@@ -552,13 +554,18 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setError(message);
     };
     async function select() {
+      const continues = handover.current;
+      handover.current = undefined;
       const moved = current.current
         ? undefined
         : continues?.claim(session, channelId);
       if (continues && moved)
         current.current = {
           view: moved,
-          messageId: continues.messageId,
+          messageId:
+            !revealSelected && moved.moveToRoot(messageId)
+              ? messageId
+              : continues.messageId,
           navigation: undefined,
           revealSelected: undefined,
           revealRequest,
@@ -732,7 +739,6 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     localOnly,
     attempt,
     replyBox,
-    continues,
   ]);
   return (
     <>

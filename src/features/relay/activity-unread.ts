@@ -3008,8 +3008,11 @@ export function createActivityUnread({
     const found = event(id);
     return !!found && tagsViewer(found, viewer);
   };
+  // Relay rows do not say which sender made a conversation unread. Do not
+  // offer a selected view with local counts when Activity displays relay state.
+  const { inboxView: _localInboxView, ...relayBase } = base;
   return Object.freeze<UnreadCapability>({
-    ...base,
+    ...(display === "relay" ? relayBase : base),
     ...(display === "relay"
       ? rowViews(
           base,

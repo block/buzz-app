@@ -2018,15 +2018,16 @@ it("a build without the flag never reads or writes /buzz/v1, though the relay se
 });
 
 it.each([
-  ["shadow", true],
-  ["on", true],
-  ["1", true],
-  ["off", false],
+  ["shadow", true, true],
+  ["on", true, false],
+  ["1", true, false],
+  ["off", false, true],
 ] as const)(
-  "session builds the relay activity store when mode is %s (%s)",
-  (flag, built) => {
+  "mode %s exposes the relay activity store (%s) and selected views (%s)",
+  (flag, built, canSelect) => {
     const h = setup(memoryStorage(saved(true)), flag);
     expect(h.session.relayActivity !== undefined).toBe(built);
+    expect(h.session.unread.inboxView !== undefined).toBe(canSelect);
   },
 );
 

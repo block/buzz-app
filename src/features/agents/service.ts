@@ -1,4 +1,9 @@
-import { MoveCoordinator, type MoveMembership } from "./agent-moves";
+import {
+  considered,
+  MoveCoordinator,
+  type MoveMembership,
+  saveConsidered,
+} from "./agent-moves";
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
@@ -2103,7 +2108,16 @@ export class AgentsService extends Service implements Agents {
             this.moves?.away(pubkey);
             return false;
           } catch (error) {
-            void this.refresh().catch(() => undefined);
+            // A changed policy or list is read again. A relay that can't be
+            // reached fails each claim, and refreshing claims again: once a
+            // minute is enough then.
+            if (
+              message(error).includes("protection changed") ||
+              (this.claimRefreshes.get(pubkey) ?? 0) <= Date.now()
+            ) {
+              this.claimRefreshes.set(pubkey, Date.now() + 60_000);
+              void this.refresh().catch(() => undefined);
+            }
             throw error;
           }
         },
@@ -7340,7 +7354,7 @@ export class AgentsService extends Service implements Agents {
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
     // Drops its settings.
     await refresh();
-    forgetDefaultAgent(pubkey);
+    await this.deleted(pubkey);
     const failed: string[] = [];
     for (const binding of roleBindings)
       try {
@@ -7615,6 +7629,8 @@ export class AgentsService extends Service implements Agents {
   readonly moves: MoveCoordinator | undefined;
   /** Communities `addListed` is adding agents to. */
   private readonly adding = new Set<string>();
+  /** When each agent's failed claim may next refresh the list. */
+  private readonly claimRefreshes = new Map<string, number>();
   private coordinateMoves(native: AgentsNative) {
     if (!native.moves) return undefined;
     return new MoveCoordinator({
@@ -7685,16 +7701,19 @@ export class AgentsService extends Service implements Agents {
     for (const [origin, { binding }] of this.bound) {
       const row = this.rowOf(origin, pubkey);
       if (!binding || !row?.runtime || !row.name) continue;
-      const { archives } = binding.session;
+      const { archives, profiles } = binding.session;
       await archives.ensure();
       if (archives.supported && archives.state(pubkey) !== "not-archived")
         continue;
+      await profiles?.ensure([pubkey], "foreground").catch(() => undefined);
+      const about = profiles?.snapshot().get(pubkey)?.about;
       found.push({
         origin,
         relay: wssOf(origin),
         name: row.name,
         type: row.runtime,
         ...(row.picture ? { picture: row.picture } : {}),
+        ...(about ? { about } : {}),
       });
     }
     return found;
@@ -7708,25 +7727,37 @@ export class AgentsService extends Service implements Agents {
     since: number,
     ready: boolean,
   ) {
-    const binding = this.bound.get(home)?.binding;
-    const attention =
-      ready && binding
-        ? await attentionChannels(binding.session, binding.viewer)?.find(
-            "agent-attention",
-            agentSubject(pubkey),
-            AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-          )
-        : undefined;
-    if (attention && !attention.archived)
-      await this.change(pubkey, () => ({
-        ...blank(pubkey),
-        attentionStorage: "relay",
-      }));
     runnersOf(this).startFrom(pubkey, since);
+    const origins = [...this.bound].flatMap(([origin, { binding }]) =>
+      binding ? [origin] : [],
+    );
+    await saveConsidered(this.storage, pubkey, origins).catch((error) =>
+      console.warn("A moved agent's communities were not saved", error),
+    );
+    const binding = this.bound.get(home)?.binding;
+    const channels =
+      ready && binding && attentionChannels(binding.session, binding.viewer);
+    if (channels) {
+      const found = await channels
+        .find(
+          "agent-attention",
+          agentSubject(pubkey),
+          AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+        )
+        // Its record says all of it is on the relay, which is asked again
+        // until it answers.
+        .catch(() => ({ archived: false }));
+      if (found && !found.archived)
+        await this.change(pubkey, () => ({
+          ...blank(pubkey),
+          attentionStorage: "relay",
+        }));
+    }
     await this.refresh();
   }
-  /** Adds here the agents that run on this computer and are in the community
-   * too, as one moved here while it was not connected. */
+  /** Adds here the agents that moved to this computer while the community,
+   * which they are in too, was not connected. Each is added once, so one the
+   * owner then removes from this device stays removed. */
   private addListed(origin: string, binding: Binding) {
     const { native, moves } = this;
     if (!native || !moves || this.adding.has(origin)) return;
@@ -7737,6 +7768,7 @@ export class AgentsService extends Service implements Agents {
       );
       return source &&
         moves.record(pubkey)?.state === "here" &&
+        considered(this.storage, pubkey)?.includes(origin) === false &&
         !this.reclaiming.has(pubkey) &&
         !rows.some((row) => originOf(row.relay) === origin)
         ? [source]
@@ -7751,6 +7783,10 @@ export class AgentsService extends Service implements Agents {
         );
         if (!at || this.bound.get(origin)?.binding !== binding) continue;
         await native.join(pubkey, relay, relayOrigin(origin), at.picture);
+        await saveConsidered(this.storage, pubkey, [
+          ...(considered(this.storage, pubkey) ?? []),
+          origin,
+        ]);
       }
       await this.refresh();
     })()
@@ -7794,7 +7830,25 @@ export class AgentsService extends Service implements Agents {
       await native.releaseRemoval(member);
     }
     await this.refresh();
-    if (!this.liveRows(member.pubkey).length) forgetDefaultAgent(member.pubkey);
+    if (!this.liveRows(member.pubkey).length) await this.deleted(member.pubkey);
+  }
+  /** Drops what else named an agent deleted here, unlike one that moved. */
+  private async deleted(agent: string) {
+    forgetDefaultAgent(agent);
+    if (!this.moves) return;
+    if (considered(this.storage, agent))
+      await saveConsidered(this.storage, agent, undefined);
+    await this.leaveTeams((pubkey) => pubkey !== agent);
+  }
+  /** Takes the agents `stays` refuses off every team; the teams stay. */
+  private async leaveTeams(stays: (pubkey: string) => boolean) {
+    if (this.teamList.every((team) => team.members.every(stays))) return;
+    await this.writeTeams(
+      this.teamList.map((team) => ({
+        ...team,
+        members: team.members.filter(stays),
+      })),
+    ).catch((error) => console.warn("Agent teams were not saved", error));
   }
 
   joinable() {
@@ -10419,18 +10473,9 @@ export class AgentsService extends Service implements Agents {
         );
       // Nor do change requests, which would hold review slots unseen.
       this.updates = this.updates.filter((request) => live.has(request.agent));
-      // A deleted agent leaves its teams; the teams stay.
-      if (
-        this.teamList.some((team) =>
-          team.members.some((pubkey) => !live.has(pubkey)),
-        )
-      )
-        void this.writeTeams(
-          this.teamList.map((team) => ({
-            ...team,
-            members: team.members.filter((pubkey) => live.has(pubkey)),
-          })),
-        ).catch((error) => console.warn("Agent teams were not saved", error));
+      // A deleted agent leaves its teams. Where agents move, one that isn't
+      // listed may run on another computer, so `deleted` does this.
+      if (!this.moves) void this.leaveTeams((pubkey) => live.has(pubkey));
     } catch (error) {
       if (turn !== this.listed) return;
       this.state = Object.freeze({

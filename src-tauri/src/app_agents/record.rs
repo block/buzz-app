@@ -79,7 +79,6 @@ enum Written {
 
 /// What this computer knows about an agent's record, saved beside the agents.
 #[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Note {
     /// A record was read here, so the relay having none is not "never had one".
     #[serde(default)]
@@ -88,6 +87,14 @@ struct Note {
     /// here meanwhile. Its event is encrypted, and `rows` hold no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moving: Option<Moving>,
+    /// The policy the record and this computer last agreed on. An older Buzz
+    /// changes only this computer's, which this tells from a change in the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy: Option<Agreed>,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Agreed {
+    binding: Option<ProtectionBinding>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,6 +174,9 @@ pub(crate) struct Move {
 struct Membership {
     relay: String,
     picture: Option<String>,
+    /// Its published description, which its next profile keeps.
+    #[serde(default)]
+    about: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -295,8 +305,15 @@ impl RecordHost {
                 return Ok(*yes);
             }
         }
-        let yes = relay::supported(&https(home)).await?;
-        self.memory().support.insert(home.into(), (yes, now()));
+        let found = relay::supported(&https(home)).await;
+        let mut memory = self.memory();
+        // A relay that didn't have records still runs agents as it did while
+        // it can't be asked.
+        if found.is_err() && memory.support.contains_key(home) {
+            return Ok(false);
+        }
+        let yes = found?;
+        memory.support.insert(home.into(), (yes, now()));
         Ok(yes)
     }
 
@@ -489,7 +506,7 @@ impl RecordHost {
         if !note.seen {
             self.edit_note(pubkey, |note| note.seen = true).await?;
         }
-        self.answer(pubkey, head).await
+        self.answer(row, note.policy, head).await
     }
 
     /// Publishes the agent's first record, naming this computer. If another
@@ -511,22 +528,50 @@ impl RecordHost {
         }
     }
 
-    async fn answer(&self, pubkey: &str, head: Head) -> Result<Answer> {
-        let live = match head.record {
-            Record::Deleted => return Ok(Answer::Deleted),
-            Record::Live(live) => live,
+    async fn answer(&self, row: &AppAgent, agreed: Option<Agreed>, head: Head) -> Result<Answer> {
+        let Record::Live(live) = &head.record else {
+            return Ok(Answer::Deleted);
         };
         if live.runs_on.id != self.computer().await?.id {
-            return Ok(Answer::Elsewhere(live.runs_on.name));
+            return Ok(Answer::Elsewhere(live.runs_on.name.clone()));
         }
         // It never runs here under a policy other than its record's.
-        let (agents, agent) = (self.host.agents()?, pubkey.to_owned());
-        let adopted =
-            blocking(move || agents.adopt_protection(&agent, live.protection.as_ref())).await?;
-        if adopted {
-            return Err(PROTECTION.into());
+        let same = live.protection == row.protection;
+        if !same && changed_here(agreed.as_ref(), &row.protection, &live.protection) {
+            let next = Record::Live(Live {
+                key: buzz_agent_controller::Secret::parse(&live.key.hex(), &row.pubkey)?,
+                runs_on: live.runs_on.clone(),
+                ready: live.ready,
+                protection: row.protection.clone(),
+            });
+            let written = self
+                .write(home_of(row), &row.owner, &row.pubkey, Some(&head), &next)
+                .await?;
+            if !matches!(written, Written::Ours(_)) {
+                return Err(CHANGED.into());
+            }
+            self.agree(&row.pubkey, &row.protection).await?;
+            return Ok(Answer::Here);
         }
-        Ok(Answer::Here)
+        if !same {
+            let (agents, agent) = (self.host.agents()?, row.pubkey.clone());
+            let binding = live.protection.clone();
+            blocking(move || agents.adopt_protection(&agent, binding.as_ref())).await?;
+        }
+        if agreed.is_none_or(|agreed| agreed.binding != live.protection) {
+            self.agree(&row.pubkey, &live.protection).await?;
+        }
+        if same {
+            Ok(Answer::Here)
+        } else {
+            Err(PROTECTION.into())
+        }
+    }
+
+    async fn agree(&self, pubkey: &str, binding: &Option<ProtectionBinding>) -> Result<()> {
+        let binding = binding.clone();
+        self.edit_note(pubkey, |note| note.policy = Some(Agreed { binding }))
+            .await
     }
 
     /// The owner's records in one community, after giving each agent set up
@@ -611,10 +656,34 @@ impl RecordHost {
         Ok(true)
     }
 
-    /// Deletes the key this computer kept of an agent that moved away.
-    pub(crate) async fn forget(&self, pubkey: &str) -> Result<()> {
+    /// Deletes what this computer kept of an agent that moved away: its key,
+    /// sign-in grant and own environment variables. Its record is read first,
+    /// as without one this key may be the only copy.
+    pub(crate) async fn forget(
+        &self,
+        pubkey: &str,
+        envs: &crate::agent_env::AgentEnvs,
+    ) -> Result<()> {
         let turn = self.turn(pubkey);
         let _turn = turn.lock().await;
+        let agents = self.host.agents()?;
+        if !self.rows(pubkey).await?.is_empty() {
+            return Err("This agent is set up on this computer".into());
+        }
+        let kept = blocking(move || agents.moved_away()).await?;
+        let Some(row) = kept.iter().find(|row| row.pubkey == pubkey) else {
+            return Ok(());
+        };
+        self.owned_by_viewer(&row.owner).await?;
+        if self
+            .fetch(home_of(row), &row.owner, pubkey)
+            .await?
+            .is_none()
+        {
+            return Err(MISSING.into());
+        }
+        self.host.tokens.forget(&row.owner, pubkey).await?;
+        envs.forget(pubkey).await?;
         let (host, agent) = (self.host.clone(), pubkey.to_owned());
         blocking(move || {
             exclusively(&host, &agent, |agents| {
@@ -655,7 +724,12 @@ impl RecordHost {
             .await?;
         let auth = serde_json::to_string(&auth).map_err(|_| STORAGE)?;
         let mut rows = Vec::new();
-        for Membership { relay, picture } in memberships {
+        for Membership {
+            relay,
+            picture,
+            about,
+        } in memberships
+        {
             crate::relay_policy::allowed(&relay)?;
             rows.push(AppAgent {
                 pubkey: pubkey.clone(),
@@ -666,7 +740,7 @@ impl RecordHost {
                 agent_type: agent_type.clone(),
                 name: name.clone(),
                 picture,
-                about: None,
+                about,
                 profile: None,
                 deleted: false,
                 deleting: false,
@@ -750,6 +824,7 @@ impl RecordHost {
                 pubkey: pubkey.into(),
             });
         }
+        let binding = live.protection.clone();
         let (host, by, rows) = (self.host.clone(), owner.to_owned(), moving.rows.clone());
         blocking(move || {
             host.credentials.retry();
@@ -769,7 +844,11 @@ impl RecordHost {
             let signer = self.host.signer(pubkey.into(), row.relay.clone()).await;
             signed_in &= signer.is_ok();
         }
-        drop_note().await?;
+        self.edit_note(pubkey, |note| {
+            note.moving = None;
+            note.policy = Some(Agreed { binding });
+        })
+        .await?;
         self.memory()
             .answers
             .insert(pubkey.into(), (Answer::Here, now()));
@@ -918,6 +997,7 @@ impl RecordHost {
             })
         })
         .await?;
+        let agreed = binding.clone();
         let rows = self.rows(pubkey).await?;
         let row = rows.first().ok_or("No such agent on this device")?;
         let home = home_of(row).to_owned();
@@ -956,7 +1036,22 @@ impl RecordHost {
                 agents.set_protection(&agent, revision, &provider, policy)
             })
         })
-        .await
+        .await?;
+        self.agree(pubkey, &agreed).await
+    }
+}
+
+/// Whether the policy differs from the record's because it was changed on this
+/// computer. When it can't be told, or both changed, a policy beats none.
+fn changed_here(
+    agreed: Option<&Agreed>,
+    here: &Option<ProtectionBinding>,
+    record: &Option<ProtectionBinding>,
+) -> bool {
+    match agreed {
+        Some(agreed) if agreed.binding == *here => false,
+        Some(agreed) if agreed.binding == *record => true,
+        _ => record.is_none(),
     }
 }
 
@@ -1077,9 +1172,10 @@ pub(crate) async fn app_agent_move_away(
 #[tauri::command]
 pub(crate) async fn app_agent_forget_moved(
     records: tauri::State<'_, RecordHost>,
+    envs: tauri::State<'_, crate::agent_env::AgentEnvs>,
     pubkey: String,
 ) -> Result<()> {
-    records.forget(&pubkey).await
+    records.forget(&pubkey, &envs).await
 }
 
 #[tauri::command]

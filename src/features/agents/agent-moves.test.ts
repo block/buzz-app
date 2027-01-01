@@ -157,7 +157,11 @@ it("writes `ready` only when it is known and changed", async () => {
   moves.saveReady();
   await vi.advanceTimersByTimeAsync(1);
   expect(native.recordReady).toHaveBeenCalledExactlyOnceWith(bot, true);
-  await vi.advanceTimersByTimeAsync(60_000);
+  // A change soon after waits a minute, then is saved by itself.
+  host.ready.mockReturnValue(false);
   moves.saveReady();
   expect(native.recordReady).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(native.recordReady).toHaveBeenLastCalledWith(bot, false);
+  expect(native.recordReady).toHaveBeenCalledTimes(2);
 });

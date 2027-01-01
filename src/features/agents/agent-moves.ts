@@ -3,6 +3,7 @@
 // reads and writes the records and alone handles the key in them: nothing here
 // ever sees it.
 import type { ProtectionBinding } from "../agent-protection/service";
+import type { AgentStore } from "./store";
 
 /** An agent's record as native read it. */
 export type AgentRecordSummary = Readonly<{
@@ -29,7 +30,11 @@ export type MoveRequest = Readonly<{
   revision: string;
   name: string;
   agentType: string;
-  memberships: readonly Readonly<{ relay: string; picture: string | null }>[];
+  memberships: readonly Readonly<{
+    relay: string;
+    picture: string | null;
+    about: string | null;
+  }>[];
 }>;
 export type Moved =
   | Readonly<{
@@ -92,6 +97,8 @@ export type MoveMembership = Readonly<{
   name: string;
   type: string;
   picture?: string;
+  /** Its profile's description there. */
+  about?: string;
 }>;
 export type AgentMovesHost = Readonly<{
   native: MovesNative;
@@ -122,6 +129,29 @@ export type AgentMovesHost = Readonly<{
   changed(): void;
 }>;
 
+export const CONSIDERED_PREFIX = "buzz.agents.moved-here.v1:";
+/** The communities an agent that moved to this computer was added to, or left
+ * out of, here already; undefined for one that never moved. */
+export function considered(storage: AgentStore, pubkey: string) {
+  try {
+    const saved: unknown = JSON.parse(
+      storage.get(CONSIDERED_PREFIX + pubkey) ?? "null",
+    );
+    return Array.isArray(saved) ? (saved as readonly string[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export const saveConsidered = (
+  storage: AgentStore,
+  pubkey: string,
+  origins: readonly string[] | undefined,
+) =>
+  storage.set(
+    CONSIDERED_PREFIX + pubkey,
+    origins ? JSON.stringify(origins) : null,
+  );
+
 const RETRY_MS = 60_000;
 const warn = (text: string) => (error: unknown) => console.warn(text, error);
 
@@ -133,6 +163,7 @@ export class MoveCoordinator implements AgentMoves {
   private readonly leaving = new Map<string, number>();
   /** The same for a change of `ready`. */
   private readonly saving = new Map<string, number>();
+  private savingNow = false;
   private drops = 0;
   constructor(private readonly host: AgentMovesHost) {}
 
@@ -229,9 +260,10 @@ export class MoveCoordinator implements AgentMoves {
         revision,
         name: at.name,
         agentType: at.type,
-        memberships: memberships.map(({ relay, picture }) => ({
+        memberships: memberships.map(({ relay, picture, about }) => ({
           relay,
           picture: picture ?? null,
+          about: about ?? null,
         })),
       });
       if (moved.status === "here")
@@ -296,23 +328,35 @@ export class MoveCoordinator implements AgentMoves {
   }
 
   /** Says on each record of an agent that runs here whether all of it is on
-   * the relay, when that changed. */
+   * the relay, when that changed: one at a time, then one read for them all. */
   saveReady() {
-    for (const { records } of this.listings.values())
-      for (const { pubkey, state, ready } of records) {
+    if (this.savingNow) return;
+    const due = [...this.listings].flatMap(([home, { records }]) =>
+      records.flatMap(({ pubkey, state, ready }) => {
         if (state !== "here" || (this.saving.get(pubkey) ?? 0) > Date.now())
-          continue;
+          return [];
         const next = this.host.ready(pubkey);
-        if (next === undefined || next === ready) continue;
-        const home = this.found(pubkey)?.home ?? "";
-        this.saving.set(pubkey, Number.POSITIVE_INFINITY);
-        void this.host.native
+        return next === undefined || next === ready
+          ? []
+          : [{ home, pubkey, next }];
+      }),
+    );
+    if (!due.length) return;
+    this.savingNow = true;
+    void (async () => {
+      for (const { pubkey, next } of due)
+        await this.host.native
           .recordReady(pubkey, next)
-          .then(() => this.read(home))
-          .catch(warn("An agent's record was not updated"))
-          // Not at once, even when saved: a record it could not change, as
-          // one just moved, would otherwise be tried again straight away.
-          .finally(() => this.saving.set(pubkey, Date.now() + RETRY_MS));
-      }
+          .catch(warn("An agent's record was not updated"));
+      for (const home of new Set(due.map(({ home }) => home)))
+        await this.read(home).catch(warn("Where agents run was not read"));
+    })().finally(() => {
+      // Not at once, even when saved: a record it could not change, as one
+      // just moved, would otherwise be tried again straight away.
+      for (const { pubkey } of due)
+        this.saving.set(pubkey, Date.now() + RETRY_MS);
+      this.savingNow = false;
+      setTimeout(() => this.saveReady(), RETRY_MS);
+    });
   }
 }

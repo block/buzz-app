@@ -2082,6 +2082,10 @@ export class AgentRunners {
     voice: NonNullable<AgentType["voice"]>,
     pluginId?: string,
   ) {
+    // As a turn does, it starts only where the agent's record says it runs.
+    const runner = this.runners.get(seat.agent.key);
+    if (!runner || !(await this.claimForRetype(runner)))
+      throw new Error("This agent is no longer running");
     const agent = this.host.ready(seat.agent.key);
     const handle = agent && this.handle(agent.key, pluginId);
     const type = this.runners.get(seat.agent.key)?.type;
@@ -2605,9 +2609,15 @@ export class AgentRunners {
         const all = this.heard(runner, agent, event, addressable, done);
         // A replay's mentions are missed ones, as catch-up's are: past
         // MISSED_MENTION_MAX_AGE they are passed over, before `takes`, so a
-        // stale one needs no room and holds nothing up.
+        // stale one needs no room and holds nothing up. So are those from
+        // before it moved here, which the other computer answered.
         const heard =
-          replay && event.created_at < seconds() - MISSED_MENTION_MAX_AGE
+          replay &&
+          event.created_at <
+            Math.max(
+              seconds() - MISSED_MENTION_MAX_AGE,
+              this.moved(runner.key) ?? 0,
+            )
             ? {
                 ...all,
                 triggers: all.triggers.filter(

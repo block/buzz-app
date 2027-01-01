@@ -126,6 +126,12 @@ fn device(home: &str) -> Device {
         fixture("http://127.0.0.1:9".into()).tokens,
     );
     host.credentials = Arc::new(Gated::default());
+    fs::create_dir_all(dir.path().join("records")).unwrap();
+    fs::write(
+        dir.path().join("records/computer.json"),
+        json!({ "id": uuid::Uuid::new_v4().to_string(), "machine": null }).to_string(),
+    )
+    .unwrap();
     Device {
         records: RecordHost::new(
             host,
@@ -167,6 +173,7 @@ impl Device {
                 memberships: vec![Membership {
                     relay: home.into(),
                     picture: None,
+                    about: Some("Reviews".into()),
                 }],
             })
             .await
@@ -346,13 +353,71 @@ async fn a_policy_is_saved_in_the_record_before_it_applies() {
     // The old computer can no longer change it.
     assert!(set(json!({})).await.is_err());
 
-    // A policy this computer lacks is applied before it answers.
+    assert_eq!(moved.about.as_deref(), Some("Reviews"));
+
+    // An older Buzz on the new computer changes only its own copy of the
+    // policy, which goes to the record rather than being undone.
     let agents = new.agents();
+    let policy = || agents.get(&ada, &home).unwrap().protection;
+    for changed in [None, moved.protection.clone()] {
+        agents.adopt_protection(&ada, changed.as_ref()).unwrap();
+        assert_eq!(answer(&new.fresh(&ada).await), "here");
+        assert_eq!(policy(), changed);
+        assert_eq!(new.seen(&home, &ada).await.protection, changed);
+    }
+    // One set in the record since is applied here before it answers.
     agents.adopt_protection(&ada, None).unwrap();
+    new.records.agree(&ada, &None).await.unwrap();
     assert_eq!(new.fresh(&ada).await.unwrap_err(), PROTECTION);
-    assert_eq!(
-        agents.get(&ada, &home).unwrap().protection,
-        moved.protection
-    );
+    assert_eq!(policy(), moved.protection);
     assert_eq!(answer(&new.fresh(&ada).await), "here");
+}
+
+#[test]
+fn a_policy_is_never_dropped_for_a_record_without_one() {
+    let policy = |name: &str| {
+        Some(ProtectionBinding {
+            provider: name.into(),
+            policy: json!({}),
+        })
+    };
+    let (a, b) = (policy("a"), policy("b"));
+    let agreed = |binding: &Option<ProtectionBinding>| Agreed {
+        binding: binding.clone(),
+    };
+    assert!(changed_here(None, &a, &None));
+    assert!(!changed_here(None, &a, &b));
+    assert!(!changed_here(None, &None, &a));
+    assert!(changed_here(Some(&agreed(&b)), &a, &None));
+    assert!(!changed_here(Some(&agreed(&a)), &a, &None));
+    assert!(changed_here(Some(&agreed(&a)), &None, &a));
+}
+
+#[tokio::test]
+async fn a_kept_key_is_deleted_only_while_the_relay_has_the_record() {
+    let (home, relay) = relay().await;
+    let (old, new) = (device(&home), device(&home));
+    let ada = old.create(&home);
+    old.seen(&home, &ada).await;
+    let revision = new.seen(&home, &ada).await.revision;
+    new.take(&home, &ada, revision).await.unwrap();
+    old.records.move_away(&ada).await.unwrap();
+    let (envs, _) = crate::agent_env::tests::envs();
+    let kept = || old.agents().moved_away().unwrap().len();
+    let records = std::mem::take(&mut relay.lock().unwrap().records);
+    assert!(old.records.forget(&ada, &envs).await.is_err());
+    assert_eq!(kept(), 1);
+    relay.lock().unwrap().records = records;
+    old.records.forget(&ada, &envs).await.unwrap();
+    assert_eq!(kept(), 0);
+    // And it can still move back.
+    let revision = old.seen(&home, &ada).await.revision;
+    let moved = old.take(&home, &ada, revision).await;
+    assert!(matches!(
+        moved,
+        Ok(Moved::Here {
+            signed_in: true,
+            ..
+        })
+    ));
 }

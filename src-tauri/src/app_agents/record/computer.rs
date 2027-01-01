@@ -40,8 +40,16 @@ fn identify(path: &Path, hardware: Option<&str>, name: String) -> Result<Compute
     let id = match saved {
         Some(saved) if same(&saved) => saved.id,
         _ => {
+            // Made from the hardware, so it is the same again after this file
+            // is erased, as an older Buzz's sign-out does.
+            let id = hardware.map_or_else(uuid::Uuid::new_v4, |id| {
+                let hash = Sha256::digest(format!("buzz-computer-id-v1:{id}"));
+                let mut bytes = [0; 16];
+                bytes.copy_from_slice(&hash[..16]);
+                uuid::Builder::from_custom_bytes(bytes).into_uuid()
+            });
             let saved = Saved {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: id.to_string(),
                 machine,
             };
             let bytes = serde_json::to_vec(&saved).map_err(|_| STORAGE)?;
@@ -144,6 +152,8 @@ mod tests {
         assert_ne!(second, first);
         assert_eq!(id(Some("mac-2"), "Studio"), second);
         assert!(!fs::read_to_string(&path).unwrap().contains("mac-2"));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(id(Some("mac-2"), "Studio"), second);
     }
 
     #[test]

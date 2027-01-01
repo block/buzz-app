@@ -94,7 +94,6 @@ impl AppAgents {
     /// apart first, so a crash between the two writes never loses the key.
     pub fn move_away(&self, pubkey: &str) -> Result<()> {
         let _keys = self.keys_lock()?;
-        let path = self.moved_path(pubkey)?;
         self.update(|rows| {
             let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(rows)
                 .into_iter()
@@ -106,8 +105,17 @@ impl AppAgents {
             if moved.iter().any(|row| row.deleting) {
                 return Err("Finish deleting this agent first".into());
             }
-            save_rows(&path, &MovedAway { rows: moved })
+            self.keep_moved(pubkey, moved)
         })
+    }
+
+    /// Saves rows apart beside any already there for other communities, as
+    /// each names a key in the credential store.
+    fn keep_moved(&self, pubkey: &str, mut rows: Vec<AppAgent>) -> Result<()> {
+        let mut saved = self.moved_away()?;
+        saved.retain(|old| old.pubkey == pubkey && !rows.iter().any(|row| row.relay == old.relay));
+        rows.extend(saved);
+        save_rows(&self.moved_path(pubkey)?, &MovedAway { rows })
     }
 
     /// Whether [`Self::move_here`] would accept `rows` and `key`, changing nothing.
@@ -156,8 +164,9 @@ impl AppAgents {
 
     /// Makes `rows` all this computer has of the agent, with its key. Rows
     /// already here keep what only this computer knows, such as the last
-    /// profile it published; one in a community `rows` leaves out goes, as the
-    /// agent is no longer there. Repeating it finishes an interrupted one.
+    /// profile it published; one in a community `rows` leaves out goes with its
+    /// key, as the agent is no longer there. Repeating it finishes an
+    /// interrupted one.
     pub fn move_here(
         &self,
         owner: &str,
@@ -185,7 +194,18 @@ impl AppAgents {
                 None if format.version == PROTECTED_IDENTITIES => format.next_revision()?,
                 None => 0,
             };
-            saved.retain(|row| row.pubkey != key.pubkey());
+            let (old, others): (Vec<_>, Vec<_>) = saved
+                .into_iter()
+                .partition(|row| row.pubkey == key.pubkey());
+            saved = others;
+            // Until their keys are deleted below, something must name them.
+            let left: Vec<_> = old
+                .into_iter()
+                .filter(|old| !rows.iter().any(|row| row.relay == old.relay))
+                .collect();
+            if !left.is_empty() {
+                self.keep_moved(key.pubkey(), left)?;
+            }
             saved.extend(rows.iter().cloned().map(|mut row| {
                 if let Some(old) = here.iter().find(|old| old.relay == row.relay) {
                     row.profile.clone_from(&old.profile);
@@ -203,6 +223,11 @@ impl AppAgents {
                 credentials.add(&id, key)?;
             }
             row.read_key(credentials)?;
+        }
+        for old in self.moved_away()? {
+            if old.pubkey == key.pubkey() && !rows.iter().any(|row| row.relay == old.relay) {
+                credentials.delete(&old.credential_id(), &old.pubkey)?;
+            }
         }
         self.drop_moved(key.pubkey())
     }

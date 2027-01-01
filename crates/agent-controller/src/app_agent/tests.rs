@@ -1947,6 +1947,28 @@ fn an_agent_that_moves_away_keeps_its_key_and_comes_back_once() {
 }
 
 #[test]
+fn a_move_back_leaves_no_key_of_a_community_it_left() {
+    const OTHER: &str = "wss://other.example";
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    let join = || agents.join(&agent.pubkey, RELAY, OTHER, None, &credentials);
+    let back = [agent.clone()];
+    let here = || agents.move_here(&agent.owner, &back, &key, &credentials);
+    // From the list, and from the rows kept apart.
+    join().unwrap();
+    here().unwrap();
+    assert_eq!(credentials.0.lock().unwrap().len(), 1);
+    join().unwrap();
+    agents.move_away(&agent.pubkey).unwrap();
+    here().unwrap();
+    assert_eq!(credentials.0.lock().unwrap().len(), 1);
+    assert!(agent.read_key(&credentials).is_ok());
+    assert!(agents.moved_away().unwrap().is_empty());
+}
+
+#[test]
 fn a_move_cut_short_loses_no_key() {
     let dir = tempfile::tempdir().unwrap();
     let credentials = Memory::default();

@@ -34,6 +34,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { AlertDialog } from "../../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../../shared/design-system/ui/Button";
 import { Dialog } from "../../../shared/design-system/ui/Dialog";
+import { behindModal } from "../../../shared/design-system/overlayLayer";
 import { EmptyState } from "../../../shared/design-system/ui/EmptyState";
 import { InlineHeader } from "../../../shared/design-system/ui/Header";
 import { Field } from "../../../shared/design-system/ui/Field";
@@ -1235,9 +1236,15 @@ function CreateCommunity({
     else if (enabled && !busy && focusDeferred.current) {
       focusDeferred.current = false;
       const input = addressInput.current;
-      // The user can move focus only inside this modal. Focus elsewhere is the
-      // app's: Settings behind it may take its own after the opening attempt.
-      if (!input?.closest('[role="dialog"]')?.contains(document.activeElement))
+      // Settings behind this modal may take focus after the opening attempt.
+      // Leave focus the user can have moved: in this modal, on a notice (F6
+      // reaches one over a modal), or in a modal above this one.
+      const active = document.activeElement;
+      if (
+        !behindModal(input) &&
+        !input?.closest('[role="dialog"]')?.contains(active) &&
+        !active?.closest("[data-sonner-toast]")
+      )
         input?.focus();
     }
   }, [open, enabled, busy]);

@@ -6,8 +6,9 @@ export type ThreadFollowStorage = Readonly<{
   read(): ThreadFollows;
   /** Throws when the choices were not saved. */
   write(choices: ThreadFollows): void;
-  /** Synced stores: saves one choice, resolving only once it is durable. */
-  set?(key: string, follow: boolean): Promise<void>;
+  /** Synced stores: saves one choice, resolving only once it is durable.
+   * `person`: the viewer chose it in Buzz itself, so it may use reserved room. */
+  set?(key: string, follow: boolean, person?: boolean): Promise<void>;
   /** Synced stores: publication health after the tap, for the sync notice.
    * `complete: false` means some peer's choices could not be read. */
   syncHealth?(): Readonly<{

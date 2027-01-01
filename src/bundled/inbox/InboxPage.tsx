@@ -1,4 +1,5 @@
 import { viewerMember } from "../../features/relay/membership";
+import { followAsPerson } from "../../features/relay/follow-person";
 import {
   createContext,
   type ReactNode,
@@ -1463,7 +1464,7 @@ function InboxList({
       return;
     // Captured at click: the successor, if this row held focus.
     const held = following ? null : focusAfter(item);
-    session.unread.follow(channelId, rootId, following).then(
+    followAsPerson(session.unread, channelId, rootId, following).then(
       () => {
         // Like Mark as read, a saved choice shows no toast: the menu's label
         // already says what it does. Follow publishes the new inbox before it

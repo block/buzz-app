@@ -53,6 +53,8 @@ export type StoredFollows = Readonly<{
    * display offline (by coordinate). */
   peers?: Readonly<Record<string, FollowHead>>;
 }>;
+/** Owned slots only the person's own choices may newly use. */
+const PERSON_SLOTS = 2;
 const DECODE_EVENTS = 16;
 const DECODE_BYTES = 512 * 1024;
 /** Worst-case `at`, so a sized slot still fits after any later reservation. */
@@ -477,9 +479,14 @@ export function createThreadFollowSync({
     return out;
   }
   /** Stable placement: a key stays in its slot; new keys fill the first
-   * slot with room, then a new owned slot, up to 16 owned slots (§7). The
+   * slot with room, then a new owned slot, up to `limit` owned slots (§7). The
    * prospective full slot is sized, so nothing unsendable is accepted. */
-  function place(current: StoredFollows, key: string, follow: boolean) {
+  function place(
+    current: StoredFollows,
+    key: string,
+    follow: boolean,
+    limit = FOLLOW_SLOTS,
+  ) {
     const fits = (slot: string) => {
       const payload = slotPayload(current.state, slot, clientId);
       const prior = payload.threads[key];
@@ -501,13 +508,13 @@ export function createThreadFollowSync({
         if (!fits(slot)) throw new Error("Follow choices do not fit");
         return { current, slot };
       }
-    for (const slot of current.slots)
+    for (const slot of current.slots.slice(0, limit))
       if (
         current.state.heads[slot]?.payload !== undefined ||
         !current.state.heads[slot]
       )
         if (fits(slot)) return { current, slot };
-    if (current.slots.length >= FOLLOW_SLOTS)
+    if (current.slots.length >= limit)
       throw new Error("Follow choices are full");
     const slot = newSlotId();
     return { current: { ...current, slots: [...current.slots, slot] }, slot };
@@ -837,7 +844,7 @@ export function createThreadFollowSync({
       emit();
     },
     /** Saves one explicit choice; resolves only after it is durable (§3). */
-    set(key: string, follow: boolean): Promise<void> {
+    set(key: string, follow: boolean, person = false): Promise<void> {
       if (!synced) {
         const next = new Map(legacy.read());
         next.delete(key);
@@ -854,7 +861,12 @@ export function createThreadFollowSync({
         if (!ready && snapshotted()) throw new Error(NOT_READY);
         const saved = await save((current, journal) => {
           if (ownUnreadable(current)) throw new Error(UNREADABLE);
-          const placed = place(shared(current, journal), key, follow);
+          const placed = place(
+            shared(current, journal),
+            key,
+            follow,
+            person ? FOLLOW_SLOTS : FOLLOW_SLOTS - PERSON_SLOTS,
+          );
           // Later than the choice it replaces, even one from a faster clock
           // or this same second, so it wins the merge everywhere.
           const replaced = Math.max(

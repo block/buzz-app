@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { composerDOMFixture } from "./composer-testing";
@@ -72,6 +72,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
   for (const owner of owners.splice(0)) owner.dispose();
 });
+// A synced store with only its reserved room left: it refuses any choice that
+// isn't marked as the person's own.
+const followRoom = vi.hoisted(() => ({ reserved: false }));
+vi.mock("../relay/follow-manager", async (load) => {
+  const actual = await load<typeof import("../relay/follow-manager")>();
+  return {
+    ...actual,
+    createThreadFollowSync(
+      ...args: Parameters<typeof actual.createThreadFollowSync>
+    ) {
+      const store = actual.createThreadFollowSync(...args);
+      return {
+        ...store,
+        set: (key: string, follow: boolean, person?: boolean) =>
+          followRoom.reserved && !person
+            ? Promise.reject(new Error("Follow choices are full"))
+            : store.set(key, follow, person),
+      };
+    },
+  };
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => {
@@ -1242,6 +1264,24 @@ it("follows a thread without replying and keeps the saved choice", async () => {
     JSON.stringify([[`room:${h.original.id}`, false]]),
   ]);
   expect(h.publications).toHaveLength(0);
+});
+
+it("saves the menu's own choice when only reserved follow room is left", async () => {
+  localStorage.clear();
+  const h = await fixture(false, true);
+  followRoom.reserved = true;
+  onTestFinished(() => {
+    followRoom.reserved = false;
+  });
+  await expect(
+    h.owner.session.unread.follow("room", h.original.id, true),
+  ).rejects.toThrow("Follow choices are full");
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Follow thread" }),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.unread.following("room", h.original.id)).toBe(true),
+  );
 });
 
 it("unfollows a thread the viewer started", async () => {

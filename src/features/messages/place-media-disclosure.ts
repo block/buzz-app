@@ -364,10 +364,7 @@ export function placeMediaDisclosure(
     };
     const before = { ...beside, start: preview.start - inset - width };
     const after = { ...beside, start: preview.start + preview.width + inset };
-    // Chromium 160 serializes flex-end as flow-end.
-    const endAligned = /^(flex|flow)-end$/.test(listStyle.alignItems);
-    const candidates = endAligned ? [before, after] : [after, before];
-    const besidePreview = candidates.find(
+    const besidePreview = [after, before].find(
       (candidate) =>
         fits(candidate) &&
         !media.some((item) => overlaps(candidate, item)) &&

@@ -858,9 +858,7 @@ export function GutterMarkRun({
           if (!row) return;
           if (compact) {
             const text = textEdge(row, last);
-            const mark = node
-              .querySelector<HTMLElement>(`[data-gutter-side="${side}"]`)
-              ?.getBoundingClientRect();
+            const mark = markRef.current?.getBoundingClientRect();
             return text && mark && text.right > mark.left - 6
               ? last
                 ? text.edge - y
@@ -954,16 +952,7 @@ export function GutterMarkRun({
       mutations?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [
-    compact,
-    side,
-    previousId,
-    nextId,
-    expanded,
-    hasNotice,
-    unreadAfter,
-    layout,
-  ]);
+  }, [compact, previousId, nextId, expanded, hasNotice, unreadAfter, layout]);
   useLayoutEffect(() => {
     if (expanded) {
       focusAfterCollapse.current = false;

@@ -1003,7 +1003,7 @@ test("live gutter arrivals reveal in a clamped seam callout with R1 rim, hover p
   await expect(activeCallout).toBeVisible();
   await activeCallout
     .getByRole("button", {
-      name: /^Open thread: Viewer thread title on right gutter by /,
+      name: /^Open thread: Viewer thread title by /,
     })
     .click();
   await expect(page.locator("output")).toHaveText(/^Opened thread live-/);

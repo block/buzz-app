@@ -855,7 +855,7 @@ async function filled(slots: number, open: number[] = [], legacy?: string) {
 }
 
 it("keeps the last two slots for the person's own new choices", async () => {
-  const { sync, owned, disk } = await filled(13);
+  const { sync, owned } = await filled(13);
   // The 14th slot is anyone's; a key then fills it.
   await sync.set(K, true);
   expect(owned()).toHaveLength(14);
@@ -867,8 +867,9 @@ it("keeps the last two slots for the person's own new choices", async () => {
   expect(full.disk.backup().follows?.state.edits).toEqual({});
   await full.sync.set(K, true, true);
   expect(full.owned()).toHaveLength(15);
-  expect(full.sync.read().get(K)).toBe(true);
-  expect(disk.backup().follows?.state.edits[K]).toBeDefined();
+  expect(full.disk.backup().follows?.state.edits[K]?.slot).toBe(
+    full.owned()[14],
+  );
 });
 
 it("refuses a new choice in a reserved slot with room, but changes saved ones in any slot", async () => {
@@ -880,6 +881,12 @@ it("refuses a new choice in a reserved slot with room, but changes saved ones in
   await sync.set(K, true, true);
   expect(disk.backup().follows?.state.edits[K]?.slot).toBe(slotOf(15));
   expect(owned()).toHaveLength(15);
+});
+
+it("keeps the room when a rebuilt journal lists the roomy slot first", async () => {
+  const { sync, disk } = await filled(15, [1]);
+  await expect(sync.set(K, true)).rejects.toThrow("Follow choices are full");
+  expect(disk.backup().follows?.state.edits).toEqual({});
 });
 
 it("imports older device choices into the reserved slots", async () => {

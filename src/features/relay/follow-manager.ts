@@ -53,7 +53,7 @@ export type StoredFollows = Readonly<{
    * display offline (by coordinate). */
   peers?: Readonly<Record<string, FollowHead>>;
 }>;
-/** Owned slots only the person's own choices may newly use. */
+/** Slots' worth of room only the person's own choices may newly use. */
 const PERSON_SLOTS = 2;
 const DECODE_EVENTS = 16;
 const DECODE_BYTES = 512 * 1024;
@@ -479,13 +479,15 @@ export function createThreadFollowSync({
     return out;
   }
   /** Stable placement: a key stays in its slot; new keys fill the first
-   * slot with room, then a new owned slot, up to `limit` owned slots (§7). The
-   * prospective full slot is sized, so nothing unsendable is accepted. */
+   * slot with room, then a new owned slot, up to 16 owned slots (§7). A new
+   * key is refused unless more than `reserve` slots, open or not yet opened,
+   * have room for it: a rebuilt journal can list the slots in another order.
+   * The prospective full slot is sized, so nothing unsendable is accepted. */
   function place(
     current: StoredFollows,
     key: string,
     follow: boolean,
-    limit = FOLLOW_SLOTS,
+    reserve = 0,
   ) {
     const fits = (slot: string) => {
       const payload = slotPayload(current.state, slot, clientId);
@@ -508,14 +510,19 @@ export function createThreadFollowSync({
         if (!fits(slot)) throw new Error("Follow choices do not fit");
         return { current, slot };
       }
-    for (const slot of current.slots.slice(0, limit))
+    let spare = FOLLOW_SLOTS - current.slots.length;
+    let room: string | undefined;
+    for (const slot of current.slots)
       if (
         current.state.heads[slot]?.payload !== undefined ||
         !current.state.heads[slot]
       )
-        if (fits(slot)) return { current, slot };
-    if (current.slots.length >= limit)
-      throw new Error("Follow choices are full");
+        if (fits(slot)) {
+          room ??= slot;
+          if (++spare > reserve) break;
+        }
+    if (spare <= reserve) throw new Error("Follow choices are full");
+    if (room !== undefined) return { current, slot: room };
     const slot = newSlotId();
     return { current: { ...current, slots: [...current.slots, slot] }, slot };
   }
@@ -865,7 +872,7 @@ export function createThreadFollowSync({
             shared(current, journal),
             key,
             follow,
-            person ? FOLLOW_SLOTS : FOLLOW_SLOTS - PERSON_SLOTS,
+            person ? 0 : PERSON_SLOTS,
           );
           // Later than the choice it replaces, even one from a faster clock
           // or this same second, so it wins the merge everywhere.

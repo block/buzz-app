@@ -167,7 +167,7 @@ export function SmallCard({
             shape="round"
             variant="glyph"
             type="button"
-            aria-label={`Remove preview of ${hostOf(url)}`}
+            aria-label={`Remove preview of ${typeof title === "string" && title.trim() && /^buzz:/i.test(url) ? title : hostOf(url)}`}
             title="Remove preview"
             icon={<XIcon size={16} />}
             onClick={() => {

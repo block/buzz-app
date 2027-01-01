@@ -437,6 +437,10 @@ export type WebhookGatewayError = Error &
 export interface WebhookGatewayHost {
   /** Gateway management origin from `relay`'s NIP-11 `webhook_gateway_api`, or null. */
   discover(relay: string): Promise<string | null>;
+  /** Signed GET /v1/providers. The gateway returns a providers array of
+   * { id, secret_required_on_create } entries. Older hosts lack this method
+   * and older gateways reject the request with status 404. */
+  listProviders?(relay: string): Promise<Record<string, unknown>>;
   /** Create a webhook and return its gateway-assigned ID and delivery URL. */
   createIntegration(
     relay: string,
@@ -821,6 +825,10 @@ export class HostService extends Service implements Host, HostFileWrites {
     return {
       discover: (relay) =>
         call<string | null>("webhook_gateway_discover", { relay }),
+      listProviders: (relay) =>
+        call<Record<string, unknown>>("webhook_gateway_list_providers", {
+          relay,
+        }),
       createIntegration: (relay, body) =>
         call<Record<string, unknown>>("webhook_gateway_create_integration", {
           relay,

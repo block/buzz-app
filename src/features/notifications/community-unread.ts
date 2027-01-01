@@ -1,14 +1,19 @@
+import {
+  savedHiddenDmIds,
+  subscribeHiddenDms,
+} from "../direct-messages/hidden-dms";
 import type { Communities } from "../communities/service";
 import { communityDestination } from "../communities/destination";
 import type { RelayData } from "../relay/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
+import { needsYou } from "../relay/inbox";
 import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
-import { previewMentions } from "../relay/activity-unread";
+import { indexRows, previewMentions } from "../relay/activity-unread";
 import type {
   ActivityRow,
   ActivityTarget,
@@ -150,6 +155,14 @@ function totalsUnseen(
   };
 }
 
+/** The relay's list while it decides unread: loaded, in `on` mode, after
+ * carryover. */
+function decidingList({ relayActivity }: RelaySession) {
+  if (relayActivity?.mode !== "on" || relayActivity.carried === false) return;
+  const state = relayActivity.snapshot();
+  return LOADED.has(state.status) ? state : undefined;
+}
+
 /** What the relay's totals publish while its list has loaded, or `undefined`
  * to leave it to the NIP-RS count. A stale list an observer waits on
  * (`known`) publishes unknown instead of a count that may be old. `count`
@@ -159,10 +172,8 @@ function relayPublication(
   known: boolean,
   count: (state: ActivityState) => CommunityUnread | undefined,
 ): { value: CommunityUnread | undefined } | undefined {
-  if (session.relayActivity?.mode !== "on") return;
-  if (session.relayActivity.carried === false) return;
-  const state = session.relayActivity.snapshot();
-  const counted = count(state);
+  const state = decidingList(session);
+  const counted = state && count(state);
   return (
     counted && {
       value: known && state.status === "stale" ? undefined : counted,
@@ -187,11 +198,12 @@ export function observeCommunityUnread(
   gates?: UnreadGates,
   {
     known = false,
-    excludeMuted = false,
+    sidebarRows = false,
   }: Readonly<{
     known?: boolean;
-    /** The Dock dot excludes muted rows, even those marked unread. */
-    excludeMuted?: boolean;
+    /** Count only what unmuted sidebar rows show, for the Dock dot. The
+     * relay's totals also count threads and mentions no row here shows. */
+    sidebarRows?: boolean;
   }> = {},
 ) {
   let closed = false;
@@ -237,10 +249,11 @@ export function observeCommunityUnread(
       }
     | undefined;
   const visibility =
-    gates && session.relayActivity?.mode === "on"
+    sidebarRows || (gates && session.relayActivity?.mode === "on")
       ? session.channelLifecycle
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
+  let locallyHidden = sidebarRows ? savedHiddenDmIds(session.scope) : undefined;
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
     const activity = session.relayActivity;
@@ -303,6 +316,20 @@ export function observeCommunityUnread(
     }
     return relayCount.value;
   };
+  /** Whether the sidebar leaves the row out. Relay hides are not saved,
+   * so until they load, a DM is one when the totals count none of what the
+   * list has unread in it. */
+  const rowHidden = (id: string) => {
+    if (hidden.has(id) || (dms.has(id) && locallyHidden?.has(id))) return true;
+    const list = decidingList(session);
+    const totals = list?.totals;
+    if (!dms.has(id) || !totals) return false;
+    const { conversation, threads } = indexRows(list.rows);
+    const unread = [conversation.get(id), ...(threads.get(id) ?? [])].filter(
+      (row): row is ActivityRow => !!row?.unread && !row.muted,
+    );
+    return unread.length > 0 && unread.every((row) => !totals[row.kind]);
+  };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);
     const stale = known && snapshot.freshness === "stale";
@@ -310,8 +337,10 @@ export function observeCommunityUnread(
     const isMuted = muted.has(watch.id);
     const unread =
       counted &&
-      !(excludeMuted && isMuted) &&
-      rowUnread(snapshot, dms.has(watch.id), isMuted);
+      !(sidebarRows && (isMuted || rowHidden(watch.id))) &&
+      (rowUnread(snapshot, dms.has(watch.id), isMuted) ||
+        // A thread reply can need you while its conversation is read.
+        (sidebarRows && needsYou(session.unread.rowInbox(), watch.id).waiting));
     const attention = counted
       ? rowAttention(
           snapshot,
@@ -342,6 +371,10 @@ export function observeCommunityUnread(
   const unavailable = (status: string) =>
     (status !== "ready" && status !== "unsupported") ||
     (known && session.live.snapshot().status !== "connected");
+  /** Confirmed mutes. The sidebar's rows follow the relay's once it decides. */
+  const confirmedMutes = () =>
+    (sidebarRows ? session.relayActivity?.muted() : undefined) ??
+    session.sidebarPreferences.snapshot().data?.muted;
   const emit = () => {
     if (known && (staleCount || !observedCount)) return publish(undefined);
     publish(
@@ -359,13 +392,16 @@ export function observeCommunityUnread(
     // The relay's totals decide while its list has loaded. The watches'
     // contributions aren't kept then, so `current` stays false and every
     // channel's change comes back here.
-    const relay = relayPublication(session, known, countRelay);
+    const relay = sidebarRows
+      ? undefined
+      : relayPublication(session, known, countRelay);
     if (relay) {
       current = false;
       return publish(relay.value, known);
     }
-    if (preferences.data?.muted !== mutedList) {
-      mutedList = preferences.data?.muted;
+    const mutes = confirmedMutes();
+    if (mutes !== mutedList) {
+      mutedList = mutes;
       muted = new Set(mutedList ?? []);
     }
     for (let i = 0; i < watches.length; i++) recount(watches[i] as Watch);
@@ -378,7 +414,7 @@ export function observeCommunityUnread(
     if (
       !current ||
       unavailable(preferences.status) ||
-      preferences.data?.muted !== mutedList
+      confirmedMutes() !== mutedList
     )
       return changed();
     recount(watch);
@@ -463,25 +499,34 @@ export function observeCommunityUnread(
     if (typesChanged || gated !== wasGated) relayCount = undefined;
     if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
+  const stopLocal =
+    sidebarRows && typeof window !== "undefined"
+      ? subscribeHiddenDms(session.scope, () => {
+          locallyHidden = savedHiddenDmIds(session.scope);
+          changed();
+        })
+      : undefined;
   const stopVisibility = visibility?.subscribe(() => {
     const ids = visibility.snapshot().hidden;
     if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
     hidden = new Set(ids);
     relayCount = undefined;
-    if (!current) changed();
+    if (!current || sidebarRows) changed();
   });
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
-  const stopRelay =
-    session.relayActivity?.mode === "on"
+  const stopRelay = sidebarRows
+    ? session.unread.subscribeRowInbox(changed)
+    : session.relayActivity?.mode === "on"
       ? session.relayActivity.subscribe(changed)
       : () => {};
   roster();
   return () => {
     if (closed) return;
     closed = true;
+    stopLocal?.();
     stopVisibility?.();
     stopPreferences();
     stopRoster();

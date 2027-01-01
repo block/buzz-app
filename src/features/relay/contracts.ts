@@ -51,8 +51,9 @@ export type ChannelSummary = Readonly<{
   hidden?: true;
   /** Relay-authored metadata; absent while metadata is unavailable. */
   /** `system` (NIP-CL): access control for app data; never in list().
+   * `group`: a named list of people managed in Settings; never in list().
    * `solo`: a stream with the Solo label (`SOLO_LABEL`), regardless of visibility. */
-  channelType?: "stream" | "forum" | "dm" | "solo" | "system";
+  channelType?: "stream" | "forum" | "dm" | "solo" | "system" | "group";
   /** Relay-authored channel visibility; private channels use restricted presentation. */
   private?: true;
   /** Relay-advertised default: the relay joins new community members here. */
@@ -156,6 +157,8 @@ export type ChannelMessage = Readonly<{
   content: string;
   /** Unprojected current body when attachment presentation removed Markdown. */
   sourceContent?: string;
+  /** Start of the forwarded quote in the projected body. */
+  quoteStart?: number;
   /** Unverified forwarded copy; the ordinary content remains readable on older clients. */
   forward?: Readonly<{ snapshot: ForwardSnapshot; note: string }>;
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */
@@ -360,6 +363,9 @@ export interface ChannelQueries {
   /** Changes when discovery publishes new access or metadata evidence.
    * Message previews and activity do not change this revision. */
   discoveryRevision?(): number;
+  /** Counts losses of access to any channel, listed or not. `subscribeList`
+   * tells when it changes. */
+  accessLosses?(): number;
   /** Bounded discovery lookup; never inserts public previews into list(). */
   get?(channelId: string): ChannelSummary | undefined;
   resolve?(
@@ -379,14 +385,32 @@ export interface ChannelQueries {
   ): Promise<PublicChannelSearch>;
   /** NIP-CL lookup of the channels `creator` made with `label`, oldest first.
    * Includes the system channels the viewer can read, since `#P` asks for them.
+   * With `complete: true`, returns `undefined` instead of resolving when the
+   * raw metadata page hit its limit (truncated newest-first).
+   * With `anyLabel`, resolves and returns only channels carrying at least one
+   * of those labels (checked after raw page saturation).
    * Matches become readable through `get`; they never enter list(). */
-  findLabeled?(
-    query: Readonly<{ creator: string; label: string }>,
-    options?: ChannelReadOptions,
-  ): Promise<readonly ChannelSummary[]>;
+  findLabeled?: {
+    (
+      query: Readonly<{ creator: string; label: string }>,
+      options: ChannelReadOptions &
+        Readonly<{ complete: true; anyLabel?: readonly string[] }>,
+    ): Promise<readonly ChannelSummary[] | undefined>;
+    (
+      query: Readonly<{ creator: string; label: string }>,
+      options?: ChannelReadOptions & Readonly<{ anyLabel?: readonly string[] }>,
+    ): Promise<readonly ChannelSummary[]>;
+  };
   /** Whether the connected relay advertises NIP-CL, so it can hold labeled
    * and system channels; undefined while there is no connection. */
   channelIdentity?(): boolean | undefined;
+  /** The community's groups (`group` channel type), oldest first, one page;
+   * or with `ids`, just those groups, by an exact read. Waits for a ready
+   * channel list. Matches become readable through `get`; they never enter
+   * list(). */
+  findGroups?(
+    options?: ChannelReadOptions & { ids?: readonly string[] },
+  ): Promise<readonly ChannelSummary[]>;
   /** Synchronous: the last `searchPublic` answer's channels, or its latest
    * `progress` rows while its read goes on, that still match `query` and are
    * still open previews. Keeps rows while the next search runs, even across

@@ -43,6 +43,9 @@ import {
 import {
   createEventVerifier,
   eventDto,
+  eventPayloadBytes,
+  hasWellFormedStrings,
+  type FullEventVerifier,
   type RelayEvent,
   type SignatureVerifier,
 } from "./events";
@@ -97,7 +100,11 @@ import {
   type MemoryListing,
 } from "../agents/memory";
 import type { AgentLibrary } from "../agents/library";
-import { OBSERVER_KIND, observerFrame } from "../agents/observer";
+import {
+  OBSERVER_KIND,
+  observerFrame,
+  type ObserverFrame,
+} from "../agents/observer";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import {
   acceptPublish,
@@ -108,7 +115,7 @@ import {
   type Signer,
 } from "./transport";
 import { sidebarHost } from "./native-sidebar";
-import { liveReplayLag } from "./live";
+import { liveReplayLag, type TelemetryItem } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
 
@@ -160,6 +167,85 @@ const CANCELLABLE_READS = new Set([
   "/gifs/search",
 ]);
 
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const verifiedResponses = new WeakSet<Response>();
+
+export function isNativeResponseVerified(response: Response): boolean {
+  return verifiedResponses.has(response);
+}
+
+type LegacyRelayResponse = {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+};
+
+function decodeNativeRelayResponse(result: unknown): {
+  response: Response;
+  verified: boolean;
+} {
+  // Tauri's custom-protocol IPC returns ArrayBuffer/Uint8Array, while its
+  // postMessage fallback JSON-serializes Vec<u8> as number[].
+  const bytes =
+    result instanceof Uint8Array
+      ? result
+      : result instanceof ArrayBuffer
+        ? new Uint8Array(result)
+        : Array.isArray(result) &&
+            result.every(
+              (byte) =>
+                typeof byte === "number" &&
+                Number.isInteger(byte) &&
+                byte >= 0 &&
+                byte <= 255,
+            )
+          ? Uint8Array.from(result)
+          : undefined;
+  if (bytes) {
+    if (bytes.byteLength < 4)
+      throw new Error("Malformed native relay response frame");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const metaLen = view.getUint32(0, false);
+    if (4 + metaLen > bytes.byteLength)
+      throw new Error("Malformed native relay response frame");
+    const meta: unknown = JSON.parse(
+      UTF8_DECODER.decode(bytes.subarray(4, 4 + metaLen)),
+    );
+    if (!meta || typeof meta !== "object" || Array.isArray(meta))
+      throw new Error("Malformed native relay response metadata");
+    const { status, headers, verified } = meta as {
+      status?: unknown;
+      headers?: Record<string, string>;
+      verified?: unknown;
+    };
+    if (typeof status !== "number")
+      throw new Error("Malformed native relay response metadata");
+    const body = [204, 205, 304].includes(status)
+      ? null
+      : (bytes.subarray(4 + metaLen) as Uint8Array<ArrayBuffer>);
+    const response = new Response(body, {
+      status,
+      headers: headers ?? {},
+    });
+    return {
+      response,
+      verified: verified === true && status === 200,
+    };
+  }
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    typeof (result as LegacyRelayResponse).status !== "number" ||
+    typeof (result as LegacyRelayResponse).body !== "string"
+  )
+    throw new Error("Malformed native relay response");
+  return {
+    response: nativeResponse(result as LegacyRelayResponse),
+    verified: false,
+  };
+}
+
 /** Cancellation stops a native read at once; a dispatched native write may
  * still complete, so it only fences the JS result. */
 export async function nativeRelayRequest(
@@ -167,6 +253,7 @@ export async function nativeRelayRequest(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
+  verifyEvents = false,
 ): Promise<Response> {
   const bounded = AbortSignal.any([
     ...(signal ? [signal] : []),
@@ -184,21 +271,19 @@ export async function nativeRelayRequest(
   };
   if (id) bounded.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await invoke<{
-      status: number;
-      headers: Record<string, string>;
-      body: string;
-    }>("relay_http", {
+    const result = await invoke<unknown>("relay_http", {
       community: communityDestination(community).url,
       path,
       method: body === undefined ? "GET" : "POST",
       body: body === undefined ? null : JSON.stringify(body),
       ...(id ? { id } : {}),
+      ...(verifyEvents ? { verifyEvents: true } : {}),
     });
     // The shared admission slot stays held until native work settles: at
     // once for a cancelled read, otherwise within its timeout.
     bounded.throwIfAborted();
-    const response = nativeResponse(result);
+    const { response, verified } = decodeNativeRelayResponse(result);
+    if (verifyEvents && verified) verifiedResponses.add(response);
     // Only a signed request speaks for the session, as native decides
     // (`signed_http` in relay.rs): every POST and the viewer's own activity
     // read. A refused unsigned GET says nothing about it.
@@ -441,7 +526,7 @@ export function nativeRelaySigner(community: string): Signer {
         }),
       );
     },
-    request(url, body, signal) {
+    request(url, body, signal, verifyEvents) {
       const target = new URL(url);
       if (target.origin !== origin || target.search || target.hash)
         throw new Error("Relay request changed community");
@@ -450,21 +535,93 @@ export function nativeRelaySigner(community: string): Signer {
         target.pathname,
         JSON.parse(body),
         signal,
+        verifyEvents,
       );
     },
+    isResponseVerified: isNativeResponseVerified,
     upload: (file, signal, progress, usage) =>
       nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,
     verifySignatures: verifyNativeSignatures,
+    verifyEvents: verifyNativeEvents,
   };
 }
 
-export const verifyNativeSignatures: SignatureVerifier = (claims) =>
-  nativeReadInvoke<boolean[]>("relay_verify_signatures", { claims });
+const MAX_NATIVE_VERIFY_CLAIMS = 4096;
+const MAX_NATIVE_VERIFY_BYTES = 2 * 1024 * 1024;
+const MAX_NATIVE_OBSERVER_BATCH = 64;
+const MAX_NATIVE_OBSERVER_BYTES = 2 * 1024 * 1024;
+
+function signatureClaimBytes(claim: {
+  id: string;
+  pubkey: string;
+  sig: string;
+}): number {
+  return claim.id.length + claim.pubkey.length + claim.sig.length;
+}
+
+async function invokeChunkedVerify<T>(
+  command: string,
+  field: "claims" | "events",
+  items: readonly T[],
+  itemBytes: (item: T) => number,
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  if (!items.length) return [];
+  const results: boolean[] = [];
+  let batch: T[] = [];
+  let batchBytes = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    signal?.throwIfAborted();
+    const checked = await nativeReadInvoke<boolean[]>(command, {
+      [field]: batch,
+    });
+    signal?.throwIfAborted();
+    if (checked.length !== batch.length)
+      throw new Error("Native verification returned a mismatched result count");
+    results.push(...checked);
+    batch = [];
+    batchBytes = 0;
+  };
+  for (const item of items) {
+    const bytes = itemBytes(item);
+    if (
+      batch.length >= MAX_NATIVE_VERIFY_CLAIMS ||
+      (batch.length > 0 && batchBytes + bytes > MAX_NATIVE_VERIFY_BYTES)
+    )
+      await flush();
+    batch.push(item);
+    batchBytes += bytes;
+  }
+  await flush();
+  return results;
+}
+
+export const verifyNativeSignatures: SignatureVerifier = (claims, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_signatures",
+    "claims",
+    claims,
+    signatureClaimBytes,
+    signal,
+  );
+
+export const verifyNativeEvents: FullEventVerifier = (events, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_events",
+    "events",
+    events,
+    eventPayloadBytes,
+    signal,
+  );
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
+  return parseEvents(
+    values,
+    createEventVerifier(verifyNativeSignatures, undefined, verifyNativeEvents),
+  );
 }
 
 export const NOT_A_COMMUNITY_ERROR =
@@ -557,6 +714,12 @@ export async function connectNativeTransport(
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const groups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-groups");
+  const mentionableGroups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-mentionable-groups");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -931,64 +1094,124 @@ export async function connectNativeTransport(
       let observerEpoch = 0;
       let listening = false;
       let observerDelivery = Promise.resolve();
+      let queuedObserver: TelemetryItem[] = [];
+      let flushScheduled = false;
+      const observerActive = (epoch: number, generation: number) =>
+        active &&
+        listening &&
+        observerEpoch === epoch &&
+        observerGeneration === generation;
+      const resetObserver = () => {
+        observerEpoch++;
+        queuedObserver = [];
+        observerDelivery = Promise.resolve();
+      };
+      const queueChunk = (
+        chunk: readonly TelemetryItem[],
+        epoch: number,
+        generation: number,
+      ) => {
+        const decoded = invoke<unknown>("relay_agent_observer_batch", {
+          community: origin,
+          events: chunk.map((item) => item.event),
+        }).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        );
+        observerDelivery = observerDelivery.then(async () => {
+          const result = await decoded;
+          if (!result.ok || !Array.isArray(result.value)) return;
+          if (!observerActive(epoch, generation)) return;
+          const ready: { frame: ObserverFrame; stale: boolean }[] = [];
+          const limit = Math.min(chunk.length, result.value.length);
+          for (let index = 0; index < limit; index++) {
+            const raw = result.value[index];
+            const item = chunk[index];
+            if (raw == null || !item) continue;
+            try {
+              ready.push({
+                frame: observerFrame(raw),
+                stale: item.stale,
+              });
+            } catch {
+              /* Invalid encrypted telemetry is not chat traffic. */
+            }
+          }
+          if (!ready.length) return;
+          try {
+            callbacks.observer?.(ready, generation);
+          } catch {
+            /* A subscriber error must not stop later observer delivery. */
+          }
+        });
+      };
+      const flushObserverQueue = () => {
+        flushScheduled = false;
+        if (!listening || !queuedObserver.length) {
+          queuedObserver = [];
+          return;
+        }
+        const admitted = queuedObserver;
+        queuedObserver = [];
+        const generation = observerGeneration as number;
+        const epoch = observerEpoch;
+        let chunk: TelemetryItem[] = [];
+        let chunkBytes = 0;
+        for (const item of admitted) {
+          if (item.generation !== generation) continue;
+          const bytes = eventPayloadBytes(item.event);
+          // Skip events that Rust serde_json or batch size limits cannot accept
+          // so one malformed frame cannot fail valid sibling telemetry.
+          if (
+            bytes > MAX_NATIVE_OBSERVER_BYTES ||
+            !hasWellFormedStrings(item.event)
+          )
+            continue;
+          if (
+            chunk.length >= MAX_NATIVE_OBSERVER_BATCH ||
+            (chunk.length > 0 && chunkBytes + bytes > MAX_NATIVE_OBSERVER_BYTES)
+          ) {
+            queueChunk(chunk, epoch, generation);
+            chunk = [];
+            chunkBytes = 0;
+          }
+          chunk.push(item);
+          chunkBytes += bytes;
+        }
+        if (chunk.length) queueChunk(chunk, epoch, generation);
+      };
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) {
-            observerEpoch++;
-            observerDelivery = Promise.resolve();
-          }
+          if (listening && !next) resetObserver();
           listening = next;
           callbacks.state(snapshot);
         },
-        telemetry(event, generation, stale) {
-          if (generation !== observerGeneration || !listening) return;
-          const epoch = observerEpoch;
-          const decoded = invoke("relay_agent_observer", {
-            community: origin,
-            event,
-          }).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          );
-          observerDelivery = observerDelivery.then(async () => {
-            const result = await decoded;
-            if (!result.ok) return;
-            if (
-              active &&
-              listening &&
-              observerEpoch === epoch &&
-              observerGeneration === generation
-            ) {
-              try {
-                callbacks.observer?.(
-                  observerFrame(result.value),
-                  generation,
-                  stale,
-                );
-              } catch {
-                /* Invalid encrypted telemetry is not chat traffic. */
-              }
-            }
-          });
+        telemetry(items) {
+          if (!listening) return;
+          for (const item of items) {
+            if (item.generation === observerGeneration)
+              queuedObserver.push(item);
+          }
+          if (!queuedObserver.length || flushScheduled) return;
+          flushScheduled = true;
+          queueMicrotask(flushObserverQueue);
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
       return {
         ...traffic,
         observe(generation) {
-          observerEpoch++;
           observerGeneration = generation;
-          observerDelivery = Promise.resolve();
+          resetObserver();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
-          observerEpoch++;
-          observerDelivery = Promise.resolve();
+          resetObserver();
           traffic.dispose();
         },
       };
@@ -1292,6 +1515,8 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
+    ...(groups ? { groups: true as const } : {}),
+    ...(mentionableGroups ? { mentionableGroups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

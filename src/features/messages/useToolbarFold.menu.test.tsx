@@ -442,3 +442,21 @@ it("keeps a parked installed tool whose button stops drawing on the row without 
   await act(async () => {});
   expect(screen.getByRole("button", { name: "Plugin" })).toBeTruthy();
 });
+
+it("folds an already unfolded row when text scale grows past the available width", () => {
+  width = 160;
+  const view = render(<Toolbar />);
+  const row = view.container.querySelector<HTMLElement>("[data-width='190']");
+  expect(row).toBeTruthy();
+  if (!row) return;
+  // First fold and unfold so the row records its previous font scale.
+  resizeTo(240);
+  expect(screen.getByRole("button", { name: "voice" })).toBeTruthy();
+  // Text grows while the row width stays fixed, so its natural width now
+  // overflows and the row's height changes.
+  row.style.fontSize = "20px";
+  row.querySelector("span[data-width]")?.setAttribute("data-width", "200");
+  vi.spyOn(row, "clientHeight", "get").mockReturnValue(28);
+  for (const check of resizes) act(check);
+  expect(screen.queryByRole("button", { name: "voice" })).toBeNull();
+});

@@ -105,7 +105,8 @@ and `--rail-small-width` on the rail. The slot clips whatever draws past it.
 Under the viewer's own bubble the cards end at its edge, as the bubble does; a
 row too wide to fit starts at its first card and scrolls. Compact mode and the
 composer start them at the start edge. In the composer, a draft's link cards
-lead its attachment row, which keeps its images and videos as compact tiles.
+follow its attachments in one row, which keeps its images and videos as
+compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
 In a sent message, a card with its row to itself grows up to 40rem, or the
@@ -150,13 +151,15 @@ beside them keep their full-size players, and a lone photo keeps its own
 frame, so a small one isn't enlarged nor a panorama cropped. Hosts with no
 gallery, forwards and the details reader keep the attachment list.
 
-A renderer's `sizes(url)` can let a link's card draw large: 15rem
+A renderer's `sizes(url)` declares which sizes a link's card can draw, and
+the host chooses per place. In a sent message a card is large when it can
+only be large or prefers large, and small otherwise: 15rem
 (`--rail-large-height`) tall and as wide as its declared shape held between
-0.6 and 2, narrowed to the column. A card is large when it can only be
-large or prefers large, and small otherwise. Large cards get a rail of their
-own, so small cards, file and audio cards included, never sit beside one: in
-a message the large rail comes after the photos and the small rail, and in
-the composer it sits above the draft's other attachments. The size comes from what the renderers
+0.6 and 2, narrowed to the column. Large cards get a rail of their own, so
+small cards, file and audio cards included, never sit beside one; it comes
+after the photos and the small rail. A draft draws every card small, in one
+row below the text: attachments first, then a rule, then link cards, so the
+text keeps the composer's room. The size comes from what the renderers
 declare, so it is right on the first frame and never changes.
 
 ## Introductions

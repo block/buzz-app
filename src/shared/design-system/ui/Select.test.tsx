@@ -217,3 +217,15 @@ it("keeps a plugin's empty groups instead of falling back to options", () => {
     },
   ]);
 });
+
+it("accepts outlined and subtle plugin appearances and falls back otherwise", () => {
+  expect(readPluginProps(plugin, { appearance: "subtle" }).appearance).toBe(
+    "subtle",
+  );
+  expect(readPluginProps(plugin, { appearance: "outlined" }).appearance).toBe(
+    "outlined",
+  );
+  expect(
+    readPluginProps(plugin, { appearance: "glass-ghost" }).appearance,
+  ).toBe("outlined");
+});

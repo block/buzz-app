@@ -108,7 +108,9 @@ import {
   createEventVerifier,
   eventDto,
   SIGNATURE_CHECK_TIMEOUT_MS,
+  VERIFY_SLICE_MS,
   type EventVerifier,
+  type FullEventVerifier,
   type ReadFilter,
   type RelayEvent,
   type SignatureVerifier,
@@ -224,6 +226,12 @@ export interface ReadTransport {
    * by that key, not the relay, and membership requests may be answered
    * `OK true "pending: ..."`. */
   readonly membershipAuthority?: true;
+  /** The relay advertises `buzz-groups`: it keeps `group` channels, lists
+   * them by `#t:["group"]`, and refuses agents in them. */
+  readonly groups?: true;
+  /** The relay advertises `buzz-mentionable-groups`: group owners and admins
+   * may set a group's `handle` and turn `mentionable` on. */
+  readonly mentionableGroups?: true;
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
@@ -380,7 +388,15 @@ export interface Signer {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<VerifiedEvent>;
   /** The host authenticates and sends exact bytes without exposing credentials to JS. */
-  request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
+  request(
+    url: string,
+    body: string,
+    signal?: AbortSignal,
+    verifyEvents?: boolean,
+  ): Promise<Response>;
+  /** True only for a Response whose event array already passed NIP-01 SHA-256
+   * and BIP-340 verification in-process on the native host before crossing IPC. */
+  isResponseVerified?(response: Response): boolean;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(
     file: File,
@@ -394,6 +410,7 @@ export interface Signer {
   media?(url: string, channel?: string | null, original?: string): string;
   /** Hosts check incoming BIP-340 signatures off the main thread. */
   verifySignatures: SignatureVerifier;
+  verifyEvents?: FullEventVerifier;
 }
 
 /** The host's explicit HTTP base wins; otherwise translate the ws(s) relay URL's scheme. */
@@ -425,22 +442,44 @@ export async function parseEvents(
   verify: EventVerifier,
   signal?: AbortSignal,
 ): Promise<RelayEvent[]> {
+  return parseResponseEvents(raw, verify, signal);
+}
+
+async function parseResponseEvents(
+  raw: unknown,
+  verify: EventVerifier,
+  signal?: AbortSignal,
+  verifiedResponse?: Response,
+): Promise<RelayEvent[]> {
   if (!Array.isArray(raw))
     throw new ReadError(
       "invalid-response",
       "Relay response is not an event array",
     );
-  // Hashing and shape validation are CPU work too. Yield between small batches so
-  // speculative head/profile responses cannot monopolize input and rendering; the
-  // host verifies uncached BIP-340 signatures off the main thread in `settle`.
+  // Hashing and shape validation are CPU work too. Yield so speculative head and
+  // profile responses cannot monopolize input and rendering, but by time spent,
+  // not events done: each yield waits behind the page's other tasks, so a large
+  // answer that yields often misses its read deadline on a busy page. The host
+  // verifies uncached BIP-340 signatures off the main thread in `settle`.
   const prepared = [];
+  let sliceStarted = performance.now();
   for (let index = 0; index < raw.length; index += 12) {
     if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
     const started = performance.now();
     const batch = raw.slice(index, index + 12).map(verify.prepare);
     clientMetrics.cpu("verify.read", performance.now() - started, batch.length);
     prepared.push(...batch);
-    if (index + 12 < raw.length) await yieldToHost();
+    if (
+      index + 12 < raw.length &&
+      performance.now() - sliceStarted >= VERIFY_SLICE_MS
+    ) {
+      await yieldToHost();
+      sliceStarted = performance.now();
+    }
+  }
+  if (verifiedResponse) {
+    if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
+    return verify.admitPreVerified(verifiedResponse, prepared);
   }
   const events = await verify.settle(prepared, signal);
   if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
@@ -523,11 +562,17 @@ async function parsePresence(
   relay: string,
   verify: EventVerifier,
   signal: AbortSignal,
+  verifiedResponse?: Response,
 ) {
   if (!Array.isArray(raw) || raw.length > authors.length)
     throw new Error("Invalid presence snapshot");
   const values = new Map<string, "online" | "away" | "offline" | "unknown">();
-  for (const event of await parseEvents(raw, verify, signal)) {
+  for (const event of await parseResponseEvents(
+    raw,
+    verify,
+    signal,
+    verifiedResponse,
+  )) {
     const subjects = event.tags.filter(([tag]) => tag === "p");
     const subject = subjects[0]?.[1];
     let status: unknown = event.content;
@@ -725,6 +770,8 @@ export async function connectBrokerTransport(
     channelKit?: boolean;
     channelIdentity?: boolean;
     membershipAuthority?: boolean;
+    groups?: boolean;
+    mentionableGroups?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
     directMessageAgents?: boolean;
@@ -1002,6 +1049,7 @@ export async function connectBrokerTransport(
                 presence: presence.receive,
               }),
               verifySignatures,
+              { trustHostVerification: base === "" },
             );
             presence.attach(traffic);
             return { ...traffic, publishTyping: publish };
@@ -1201,6 +1249,10 @@ export async function connectBrokerTransport(
       : {}),
     ...(session.membershipAuthority === true
       ? { membershipAuthority: true as const }
+      : {}),
+    ...(session.groups === true ? { groups: true as const } : {}),
+    ...(session.mentionableGroups === true
+      ? { mentionableGroups: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
     ...(session.directMessageAgents === true
@@ -1571,7 +1623,14 @@ export async function connectSignedTransport(
   const viewer = await signer.getPublicKey();
   const principal = () => signedAdmissions(httpOrigin, viewer);
   const profiling = createRelayProfiler();
-  const verify = createEventVerifier(signer.verifySignatures);
+  const verify = createEventVerifier(
+    signer.verifySignatures,
+    undefined,
+    signer.verifyEvents,
+    signer.isResponseVerified,
+  );
+  const attested = (response: Response) =>
+    signer.isResponseVerified?.(response) ? response : undefined;
   const presence = presenceObservation();
   const upload = signer.upload?.bind(signer);
   return {
@@ -1596,6 +1655,7 @@ export async function connectSignedTransport(
           profiling,
           "presence",
           lane,
+          { verifyEvents: true },
         );
         if (!response.ok) {
           const failure = await readApiFailure(response);
@@ -1612,6 +1672,7 @@ export async function connectSignedTransport(
           relayAuthor,
           verify,
           bounded,
+          attested(response),
         );
       } finally {
         release();
@@ -1638,6 +1699,7 @@ export async function connectSignedTransport(
           undefined,
           undefined,
           liveLag,
+          signer.verifyEvents,
         );
       } catch (error) {
         owner.streams--;
@@ -1673,10 +1735,13 @@ export async function connectSignedTransport(
             profiling,
             event.id,
             principal().api,
-            event.kind === ARTIFACT_KIND ? "artifact" : "request",
-            refusalText,
-            (event.kind === 9000 || event.kind === 9007) &&
-              migrationSource(event.tags) !== undefined,
+            {
+              kind: event.kind === ARTIFACT_KIND ? "artifact" : "request",
+              reason: refusalText,
+              migrationWrite:
+                (event.kind === 9000 || event.kind === 9007) &&
+                migrationSource(event.tags) !== undefined,
+            },
           ).catch((error) => {
             if (error instanceof ApiPaused || error instanceof ApiNotSent)
               throw new PublishNotSent(error.message);
@@ -1696,13 +1761,14 @@ export async function connectSignedTransport(
           profiling,
           "profile-search",
           principal().api,
-          "read",
+          { kind: "read", verifyEvents: true },
         );
         if (!result.ok) throw await readResponseError(result);
-        return parseEvents(
+        return parseResponseEvents(
           parseJsonResponse(sized(await result.text())),
           verify,
           signal,
+          attested(result),
         );
       }),
     query: (filters, signal, requestId = "read", priority = "foreground") =>
@@ -1715,15 +1781,16 @@ export async function connectSignedTransport(
           profiling,
           requestId,
           principal().api,
-          "read",
+          { kind: "read", verifyEvents: true },
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(
+          parseResponseEvents(
             parseJsonResponse(sized(await result.text())),
             verify,
             signal,
+            attested(result),
           ),
         );
       }),
@@ -1738,10 +1805,19 @@ async function signedPost(
   profiling: RelayProfiler,
   id: string,
   admission: Parameters<typeof admittedApiRequest>[0],
-  kind: ApiWork = "request",
-  reason?: (body: unknown, status: number) => string | undefined,
-  migrationWrite = false,
+  options: {
+    kind?: ApiWork;
+    reason?: (body: unknown, status: number) => string | undefined;
+    migrationWrite?: boolean;
+    verifyEvents?: boolean;
+  } = {},
 ) {
+  const {
+    kind = "request",
+    reason,
+    migrationWrite = false,
+    verifyEvents = false,
+  } = options;
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
@@ -1749,7 +1825,9 @@ async function signedPost(
       admission,
       () =>
         profiling.measureAsync("http.fetch", id, () =>
-          signer.request(url, body, signal),
+          verifyEvents && signer.isResponseVerified
+            ? signer.request(url, body, signal, true)
+            : signer.request(url, body, signal),
         ),
       signal,
       reason,

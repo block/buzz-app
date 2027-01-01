@@ -1956,6 +1956,68 @@ it.each<[string, RenderOptions]>([
   expect(view.container.textContent).toBe("Mic");
 });
 
+it("keeps unloaded profile links plain in conversations and falls back to the key once unnamed", () => {
+  const unknown = "d".repeat(64);
+  const content = `Ask [@Alice](${profileTarget(unknown)})`;
+  const empty = {
+    profiles: new Map<string, Profile>(),
+    channels: [],
+    named: [],
+    agents: [],
+  };
+  let unnamed = new Set<string>();
+  const listeners = new Set<() => void>();
+  const session = {
+    ...createRelaySession(null).session,
+    profiles: {
+      snapshot: () => empty.profiles,
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      ensure: async () => {},
+      unnamed: () => unnamed,
+    },
+  };
+  const renderWith = (participantProfiles: ReadonlyMap<string, Profile>) => (
+    <MessageMarkdown
+      {...props(content, {
+        session,
+        directory: empty,
+        participantProfiles,
+        patch: { mentions: [] },
+      })}
+    />
+  );
+  const view = renderDom(renderWith(empty.profiles));
+  expect(view.container.querySelector("[data-mention-kind]")).toBeNull();
+  expect(view.container).toHaveTextContent("Ask @Alice");
+  act(() => {
+    unnamed = new Set([unknown]);
+    for (const fn of listeners) fn();
+  });
+  expect(
+    view.getByRole("button", { name: `View ${unknown.slice(0, 10)} profile` }),
+  ).toHaveTextContent(unknown.slice(0, 10));
+  expect(view.container).not.toHaveTextContent("Alice");
+  act(() => {
+    unnamed = new Set();
+    for (const fn of listeners) fn();
+  });
+  view.rerender(
+    renderWith(
+      new Map([
+        [unknown, { name: unknown.slice(0, 10), nameIsFallback: true }],
+      ]),
+    ),
+  );
+  expect(view.getByRole("button")).toHaveTextContent(unknown.slice(0, 10));
+  view.rerender(renderWith(new Map([[unknown, { name: "Bob" }]])));
+  expect(
+    view.getByRole("button", { name: "View Bob profile" }),
+  ).toHaveTextContent("Bob");
+});
+
 it.each([
   "nostr:npub1invalid",
   "nostr:nsec1invalid",

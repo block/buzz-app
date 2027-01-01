@@ -33,6 +33,7 @@ import {
   applied,
 } from "./activity-relay-fixture";
 import { SOLO_LABEL } from "../solo/labels";
+import { observeCommunityUnread } from "../notifications/community-unread";
 
 const ORIGIN = "https://relay.example.com";
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -402,11 +403,16 @@ it("agent mentions stay quiet unless an overlapping list counts them, then count
 });
 
 it("reclassifying a tagging agent as quiet drops its automatic thread follow", async () => {
-  const h = setup({ relayPage: firstPage([], { totals: totals() }) });
+  const person = keypair();
+  const root = message(person, "room", "thread root", 10);
+  const h = setup({
+    relayPage: firstPage([threadRow(root.id, "room", { unread: true })], {
+      totals: totals({ thread: 1 }),
+    }),
+  });
   await vi.waitFor(() =>
     expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
   );
-  const root = message(h.person, "room", "thread root", 10);
   const tag = message(h.agent, "room", "@you from an agent", 11, [
     ["e", root.id, "", "root"],
     ["e", root.id, "", "reply"],
@@ -420,7 +426,8 @@ it("reclassifying a tagging agent as quiet drops its automatic thread follow", a
   h.emit([root, tag, later]);
   // Before the agent's profile loads, its tag follows the thread.
   expect(h.unread.following("room", root.id)).toBe(true);
-  // Once the profile loads and marks the agent quiet, the follow turns off.
+  // Once the profile loads and marks the agent quiet, the follow turns off even
+  // though /buzz/v1 lists the thread row as unmuted.
   await h.profiles();
   expect(h.unread.following("room", root.id)).toBe(false);
   // Turning mentions to count restores the follow, then quiet drops it again.
@@ -428,6 +435,26 @@ it("reclassifying a tagging agent as quiet drops its automatic thread follow", a
   expect(h.unread.following("room", root.id)).toBe(true);
   list.mentions("quiet");
   expect(h.unread.following("room", root.id)).toBe(false);
+
+  // Even after a restart when the quiet agent's tag is not loaded locally,
+  // a relay-listed thread in a quiet conversation stays unfollowed under
+  // `mentions: "quiet"` and follows again under `mentions: "count"`.
+  const agedRoot = message(person, "room", "aged-out thread", 20);
+  const h2 = setup({
+    relayPage: firstPage([threadRow(agedRoot.id, "room", { unread: true })], {
+      totals: totals({ thread: 1 }),
+    }),
+  });
+  await vi.waitFor(() =>
+    expect(h2.session.relayActivity?.snapshot().status).toBe("ready"),
+  );
+  const list2 = h2.lists.add("example-ci", [{ channelId: "room" }]);
+  h2.emit([agedRoot]);
+  expect(h2.unread.following("room", agedRoot.id)).toBe(false);
+  list2.mentions("count");
+  expect(h2.unread.following("room", agedRoot.id)).toBe(true);
+  list2.mentions("quiet");
+  expect(h2.unread.following("room", agedRoot.id)).toBe(false);
 });
 
 it("the host ignores a listed DM: an agent's messages there count as usual", async () => {
@@ -647,9 +674,27 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
       seenThreads.push(h.unread.activity("room").items?.length ?? 0),
     ),
   );
+  let dot: boolean | undefined;
+  onTestFinished(
+    observeCommunityUnread(
+      h.session,
+      h.viewer.pubkey,
+      ORIGIN,
+      (state) => {
+        dot = state?.unread;
+      },
+      {
+        allows: (target) =>
+          target.kind === "conversation" && target.channelId === "room",
+        subscribe: () => () => {},
+      },
+      { sidebarRows: true },
+    ),
+  );
   expect(unread()).toEqual([]);
   expect(h.unread.activity("room").items).toEqual([]);
   list.set([]);
+  expect(dot).toBe(true);
   expect(seen.at(-1)).toBe(2);
   expect(seenThreads.at(-1)).toBe(1);
   expect(h.unread.activity("room").items).toMatchObject([{ rootId: root.id }]);
@@ -658,6 +703,7 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
     // Until the broadcast loads, its preview ID cannot identify the thread.
     { channelId: "solo", rootId: chat.id },
   ]);
+  expect(dot).toBe(false);
   expect(seen.at(-1)).toBe(0);
   expect(seenThreads.at(-1)).toBe(0);
   expect(h.unread.activity("room").items).toEqual([]);

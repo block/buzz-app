@@ -157,6 +157,7 @@ import * as messageStorage from "./message-delivery-storage";
 import * as relayEvents from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { SyncedTeams } from "./team-config";
+import { recordTeamListing, teamListings } from "./team-listings";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
@@ -296,7 +297,10 @@ vi.mock("./relay-removal", async (actual) => ({
   deleteAgentRecord: records.remove,
   removeRelayAgent: records.removeAgent,
 }));
-vi.mock("./agent-share", () => ({ unshare: records.unshare }));
+vi.mock("./agent-share", async (actual) => ({
+  ...(await actual<typeof import("./agent-share")>()),
+  unshare: records.unshare,
+}));
 
 const unfinishedDelete = (detail?: string) =>
   `Couldn't finish deleting Echo; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
@@ -747,6 +751,82 @@ it("imports a shared agent as a new identity with its name and picture, adopting
   await expect(
     service.port({ source: "shared", type: "example/echo", name: "  " }),
   ).rejects.toThrow("Name the agent");
+});
+
+it("makes a shared team of new agents, and a retry finishes it without making any twice", async () => {
+  const storage = memoryStorage();
+  const { service, native } = await setup({ storage });
+  const members = ["Ada", "Bo"].map((name) => ({
+    type: "example/echo",
+    name,
+    instructions: `I am ${name}.`,
+  }));
+  const made = new Map<number, string>();
+  const run = () =>
+    service.importTeam(
+      {
+        draft: "shared-crew",
+        name: "Crew",
+        instructions: "Ada leads.",
+        members: members.map((member, index) => made.get(index) ?? member),
+      },
+      (index, { pubkey }) => made.set(index, pubkey),
+    );
+  const create = native.create.getMockImplementation();
+  let calls = 0;
+  native.create.mockImplementation(async (...args) => {
+    if (++calls === 2) throw new Error("Keychain is locked");
+    return create?.(...args) as ReturnType<typeof native.create>;
+  });
+  await expect(run()).rejects.toThrow("Keychain is locked");
+  expect(service.snapshot().teams).toEqual([]);
+  expect([...made.keys()]).toEqual([0]);
+  // Bo is made, but not finished without its instructions.
+  vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
+    throw new Error("QuotaExceededError");
+  });
+  await expect(run()).rejects.toThrow("Bo was added, but its settings");
+  expect(service.snapshot().teams).toEqual([]);
+  expect([...made.keys()]).toEqual([0]);
+  const team = await run();
+  expect(calls).toBe(3);
+  expect(team).toMatchObject({
+    name: "Crew",
+    instructions: "Ada leads.",
+    members: [made.get(0), made.get(1)],
+  });
+  expect(storage.getItem(`buzz.agent.v1:${made.get(1)}`)).toContain("I am Bo.");
+  expect(service.snapshot().teams).toHaveLength(1);
+});
+
+it("refuses a shared team before making any agent when one couldn't be made whole", async () => {
+  const { service, native, plugin, type } = await setup();
+  const { adopt: _, ...plain } = type;
+  plugin.agents.register({ ...plain, id: "plain", title: "Plain" });
+  const ada = {
+    type: "example/echo",
+    name: "Ada",
+    instructions: "I am Ada.",
+  };
+  const plainBo = { ...ada, type: "example/plain", name: "Bo" };
+  for (const [bo, instructions, reason] of [
+    // 86 characters, but 258 bytes.
+    [{ ...ada, name: "語".repeat(86) }, "", "too long"],
+    [plainBo, "", "harness for Bo"],
+    // With none of its own, it still wouldn't follow the team's.
+    [{ ...plainBo, instructions: "" }, "Ada leads.", "harness for Bo"],
+  ] as const)
+    await expect(
+      service.importTeam(
+        { draft: "crew", name: "Crew", instructions, members: [ada, bo] },
+        () => {},
+      ),
+    ).rejects.toThrow(reason);
+  // Alone, too: its instructions would be dropped without a word.
+  await expect(
+    service.port({ source: "shared", ...ada, type: "example/plain" }),
+  ).rejects.toThrow("harness for Ada");
+  expect(native.create).not.toHaveBeenCalled();
 });
 
 it("saves a shared agent's attention with the new identity", async () => {
@@ -1305,7 +1385,7 @@ it("ignores shared channel switches copied through an older client's model save"
   }
 });
 
-it("refuses to save mention switches while desktop agent storage is unavailable", async () => {
+it("refuses to save mention switches or a team's listing while desktop agent storage is unavailable", async () => {
   const local = memoryStorage();
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const storage = await loadAgentStorage(local, {
@@ -1328,6 +1408,14 @@ it("refuses to save mention switches while desktop agent storage is unavailable"
     }),
   ).rejects.toThrow(/storage/i);
   expect(service.find(bot)?.sharedChannels).toBeUndefined();
+  const listing = {
+    community: "https://x.example.test",
+    owner: viewer,
+    d: "c",
+  };
+  await expect(service.recordTeamListing(listing, true)).rejects.toThrow(
+    /storage/i,
+  );
 });
 
 it("keeps local shared channel settings through a harness save, restart and switch", async () => {
@@ -4747,9 +4835,11 @@ it("passes the model and effort its owner asked for, and no other", async () => 
       asked("model", viewer, ["model", bot, "deep"], ["effort", bot, "max"]),
       asked("mismatch", viewer, ["model", bot, "deep"], ["effort", bot, "low"]),
       asked("unknown", viewer, ["model", bot, "gone"], ["effort", bot, "low"]),
+      // An ID from when the model was on another provider.
+      asked("earlier", viewer, ["model", bot, "other/deep"]),
     ],
   });
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(7));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(8));
   expect(run.mock.calls[0]?.[0]).not.toHaveProperty("session");
   expect(
     run.mock.calls.map(([{ model, effort }]) => ({ model, effort })),
@@ -4762,6 +4852,7 @@ it("passes the model and effort its owner asked for, and no other", async () => 
     { model: "deep", effort: "max" },
     { model: "deep", effort: undefined },
     { model: undefined, effort: "low" },
+    { model: "deep", effort: undefined },
   ]);
 });
 
@@ -8797,6 +8888,82 @@ describe("an agent in several communities", () => {
     expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
   });
 
+  it("removes it from this device anyway, the community shown last, and a retry finishes after a key deletion fails", async () => {
+    const { service, native, select, second } = await joined();
+    select(second.origin);
+    // Nothing is marked yet, as when Delete is refused before it starts.
+    expect(service.memberships(bot).some((row) => row.deleting)).toBe(false);
+    const shown = (member: { pubkey: string; relay: string }) =>
+      member.relay === "wss://other.example.test";
+    const remove = native.remove.getMockImplementation();
+    let refusals = 1;
+    native.remove.mockImplementation(async (member) => {
+      if (shown(member) && refusals-- > 0)
+        throw new Error("Credential store refused");
+      return remove?.(member);
+    });
+    await expect(service.removeFromDevice(bot)).rejects.toThrow(
+      "Credential store refused",
+    );
+    // The one shown stays listed here to try again.
+    expect(service.memberships(bot)).toEqual([
+      {
+        key: away,
+        origin: "https://other.example.test",
+        connected: true,
+        deleting: true,
+      },
+    ]);
+    await service.removeFromDevice(bot);
+    expect(service.memberships(bot)).toEqual([]);
+    expect(service.find(bot)).toBeUndefined();
+    expect(native.remove.mock.calls.map(([member]) => shown(member))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
+  });
+
+  it("removes it from this device without publishing its profile or waiting on a relay read", async () => {
+    const { service, native, session, select, second } = await joined();
+    select(second.origin);
+    await service.save(away, { name: "Renamed" });
+    native.publishProfile.mockClear();
+    // Agent choice reads that never settle.
+    for (const held of [session, second.session])
+      vi.mocked(held.agentChoices.refresh).mockReturnValue(
+        new Promise(() => {}),
+      );
+    await service.removeFromDevice(bot);
+    expect(service.memberships(bot)).toEqual([]);
+    expect(native.remove).toHaveBeenCalledTimes(2);
+    expect(native.publishProfile).not.toHaveBeenCalled();
+    expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
+      fresh: true,
+    });
+  });
+
+  it("publishes nothing when removing it from this device fails, and keeps it to retry", async () => {
+    const { service, native, session, select, second } = await joined();
+    select(second.origin);
+    await service.save(away, { name: "Renamed" });
+    native.publishProfile.mockClear();
+    // As in the app, refreshing choices refreshes the agents.
+    for (const held of [session, second.session])
+      vi.mocked(held.agentChoices.refresh).mockImplementation(() =>
+        service.refresh(),
+      );
+    native.holdRemoval.mockRejectedValueOnce(
+      new Error("Echo is being removed in another copy of the app."),
+    );
+    await expect(service.removeFromDevice(bot)).rejects.toThrow("another copy");
+    expect(service.memberships(bot)).toHaveLength(2);
+    expect(native.remove).not.toHaveBeenCalled();
+    expect(session.agentChoices.refresh).not.toHaveBeenCalled();
+    expect(native.publishProfile).not.toHaveBeenCalled();
+  });
+
   it("reports the channels Delete couldn't check, once it finished everywhere else", async () => {
     const { service } = await joined();
     leaveChannels.mockResolvedValueOnce({ unchecked: ["hidden-channel"] });
@@ -10175,6 +10342,47 @@ it("keeps core memory an agent writes through its handle, and refreshes it when 
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(reads + 1));
   await settle();
   await expect(service.core(bot)).resolves.toBe("after");
+});
+
+it("reads core again after a write that may or may not have been stored", async () => {
+  const { service, native, memories, run, emit, ctx } = await setup();
+  const pages = bundledAgents(ctx);
+  await service.create({ type: "example/echo", name: "Echo" });
+  const agent = service.snapshot().agents.find((item) => item.pubkey === bot);
+  if (!agent) throw new Error("No agent");
+  // Stored, but the reply is lost.
+  native.remember.mockImplementation(async (member, _slug, body) => {
+    if (body !== null) memories.set(member.pubkey, body);
+    throw new Error("unconfirmed");
+  });
+  memories.set(bot, "before");
+  await expect(service.core(bot)).resolves.toBe("before");
+  await expect(
+    pages.writeMemory(agent, "core", "owner's", await memoryVersion("before")),
+  ).rejects.toThrow("may or may not have been saved");
+  await expect(service.core(bot)).resolves.toBe("owner's");
+  // The same for the agent's own write.
+  let wrote: Promise<unknown> = Promise.resolve();
+  run.mockImplementationOnce(async ({ agent }) => {
+    wrote = agent.remember("core", "agent's", 0);
+    await wrote.catch(() => {});
+    await new Promise<void>(() => {});
+  });
+  emit({
+    events: [
+      event("m1", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  await expect(wrote).rejects.toThrow("unconfirmed");
+  await expect(service.core(bot)).resolves.toBe("agent's");
 });
 
 /** The Agents service as a bundled plugin, such as the Agents page, sees it. */
@@ -14437,6 +14645,34 @@ it("catches a kind 9 watch up on what it missed, oldest first in batches, and no
       since: start + 201,
       until: start + 260,
     });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("catches a watch up on what it missed asleep when the app restarts before reconnecting", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  try {
+    const storage = memoryStorage();
+    const first = await setup({ storage, identities: [echo] });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const missed = posted("missed", nowSeconds() + 1_800);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    // The first tick awake, before the dead socket fails its probe.
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.connect(false);
+    // Offline past the next save of idle progress.
+    await vi.advanceTimersByTimeAsync(60_000);
+    const second = await setup({
+      storage,
+      identities: [echo],
+      history: [missed],
+    });
+    await vi.waitFor(() => expect(heard(second.run)).toEqual(["missed"]));
   } finally {
     vi.useRealTimers();
   }
@@ -36011,6 +36247,23 @@ describe("synced teams", () => {
     expect(f.storage.get("buzz.agents.teams.v1")).toBeFalsy();
   });
 
+  it("refuses to import a team its config channel can't be named for, before making its agents", async () => {
+    const f = await ready([]);
+    for (const name of ["x".repeat(121), "#"])
+      await expect(
+        f.service.importTeam(
+          {
+            draft,
+            name,
+            instructions: "",
+            members: [{ type: "example/echo", name: "Ada" }],
+          },
+          () => {},
+        ),
+      ).rejects.toThrow("1–120 characters");
+    expect(f.native.create).not.toHaveBeenCalled();
+  });
+
   it("refuses a member with no membership in the team's home community", async () => {
     const f = await ready([
       here(alder),
@@ -36143,7 +36396,12 @@ describe("synced teams", () => {
     it("moves a team of one community's agents there, then repoints templates and drops the local copy", async () => {
       const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
       const channels = teamChannels();
-      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      // Never published, so another community's answer doesn't matter.
+      records.unshare.mockRejectedValue(new Error("no answer"));
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
       t.confirm(channels.stores.get(home));
       f.recover();
       await vi.waitFor(() =>
@@ -36159,6 +36417,7 @@ describe("synced teams", () => {
       });
       expect(templates).toHaveBeenCalledWith("local-1", id);
       expect(moves(f)).toEqual({});
+      records.unshare.mockReset().mockResolvedValue(undefined);
     });
 
     it("after a partial move fails, retries on a socket recovery with this device's later edit winning over the relay copy", async () => {
@@ -36477,6 +36736,100 @@ describe("synced teams", () => {
       // Deleting the local copy leaves the relay's alone.
       await f.service.removeTeam("local-1");
       expect(channels.removeTeam).not.toHaveBeenCalled();
+    });
+
+    /** Records that "local-1" was published in `community`. */
+    const published = async (storage: AgentStore, community: string) => {
+      const listing = {
+        community,
+        owner: viewer,
+        d: await importedTeamId({
+          owner: viewer,
+          community,
+          source: "local-team",
+          sourceId: "local-1",
+        }),
+      };
+      await recordTeamListing(storage, listing, true);
+      return listing;
+    };
+
+    it("deletes a team only once each listing on record is down, whatever other communities answer", async () => {
+      const t = await local([{ ...mine, members: [alder, birch] }]);
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
+      await vi.waitFor(() =>
+        expect(f.service.teamSync("local-1")).toEqual({ local: "communities" }),
+      );
+      const listing = await published(t.storage, f.second.origin);
+      const kept = () => {
+        expect(f.storage.get(teamsKey)).toContain("Mine");
+        expect(teamListings(t.storage)).toEqual([listing]);
+      };
+      // No community answers, and only one is on record.
+      records.unshare.mockRejectedValue(new Error("no answer"));
+      await expect(f.service.removeTeam("local-1")).rejects.toThrow(
+        "listing in other.example.test: no answer",
+      );
+      kept();
+      f.second.connect(false);
+      await expect(f.service.removeTeam("local-1")).rejects.toThrow(
+        "Connect to other.example.test",
+      );
+      kept();
+      f.second.connect(true);
+      records.unshare.mockImplementation(async (_, { d }) => {
+        if (d !== listing.d) throw new Error("no answer");
+      });
+      await f.service.removeTeam("local-1");
+      expect(f.storage.get(teamsKey)).not.toContain("Mine");
+      expect(teamListings(t.storage)).toEqual([]);
+      records.unshare.mockReset().mockResolvedValue(undefined);
+    });
+
+    it("deletes a team that was never published while its communities are offline", async () => {
+      const t = await local([{ ...mine, members: [alder, birch] }]);
+      const f = await setup({
+        identities: [here(alder), here(birch, "wss://other.example.test")],
+        storage: t.storage,
+      });
+      f.second.connect(false);
+      await f.service.removeTeam("local-1");
+      expect(f.storage.get(teamsKey)).not.toContain("Mine");
+    });
+
+    it("moves a listed team once its listing elsewhere is down, and keeps the one where it moves", async () => {
+      const t = await local([{ ...mine, members: [alder] }], ["local-1"]);
+      const other = "https://other.example.test";
+      // Published there again while the move saves, it comes down too.
+      const channels = teamChannels(async () => {
+        await published(t.storage, other);
+      });
+      await published(t.storage, other);
+      const kept = await published(t.storage, home);
+      const f = await setup({ identities: [here(alder)], storage: t.storage });
+      expect(f.second.origin).toBe(other);
+      f.second.connect(false);
+      t.confirm(channels.stores.get(home));
+      f.recover();
+      await vi.waitFor(() =>
+        expect(f.service.teamSync("local-1")).toEqual({ local: "failed" }),
+      );
+      expect(f.storage.get(teamsKey)).toContain("Mine");
+      // Else agents would get the team's instructions from both copies.
+      expect(channels.saveTeam).not.toHaveBeenCalled();
+      // That community's return is enough; the team's own never left.
+      f.second.connect(true);
+      await vi.waitFor(() =>
+        expect(f.storage.get(teamsKey)).not.toContain("Mine"),
+      );
+      expect(teamListings(t.storage)).toEqual([kept]);
+      // Deleted later, it is found under the id it moved to.
+      await f.service.removeTeam(await movedId());
+      expect(teamListings(t.storage)).toEqual([]);
+      expect(channels.removeTeam).toHaveBeenCalledWith(await movedId());
     });
 
     it("moves no team while it is held, and moves it once released", async () => {

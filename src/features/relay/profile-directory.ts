@@ -5,12 +5,12 @@ import {
   verifiedLabel,
   type NamePreference,
 } from "../profiles/name-preference";
-import {
-  verifiedProfileSubject,
-  type VerifiedProfileAuthority,
-  type VerifiedProfileFilter,
-  type VerifiedProfileResume,
-  type VerifiedProfileSink,
+import type {
+  VerifiedProfile,
+  VerifiedProfileAuthority,
+  VerifiedProfileFilter,
+  VerifiedProfileResume,
+  VerifiedProfileSink,
 } from "./verified-profile";
 import { retryRead } from "./read-retry";
 import { attestedOwner } from "../agents/owner-attestation";
@@ -23,11 +23,12 @@ import {
   PROFILE_ENTRY_BYTES,
 } from "./budget";
 import type { Profile } from "./contracts";
-import type { ReadFilter, RelayEvent } from "./events";
+import type { EventData, ReadFilter, RelayEvent } from "./events";
 import { newer } from "./events";
-import { foldProfiles } from "./profiles";
+import { foldProfile } from "./profiles";
 import type { Priority, RelayReader } from "./reader";
-import { archiveHides, type IdentityArchives } from "./identity-archives";
+import { archivedSet, type IdentityArchives } from "./identity-archives";
+import { isStableArray } from "../../shared/freeze-array";
 
 /** Shared profile reads for any feature, independent of channel history. */
 export interface ProfileQueries {
@@ -124,6 +125,75 @@ const RELEASE_HOLD_MS = 30_000;
 // before trimming so e.g. "Alice \u200b" still matches "Alice". Display text stays intact.
 const collisionName = (name: string) =>
   name.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim();
+const emptySet: ReadonlySet<string> = new Set();
+
+function sameVerified(
+  a: VerifiedProfile | undefined,
+  b: VerifiedProfile | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.displayName === b.displayName &&
+    a.username === b.username &&
+    a.fullName === b.fullName &&
+    a.issuerLabel === b.issuerLabel &&
+    a.verifiedAt === b.verifiedAt &&
+    a.signedAt === b.signedAt &&
+    a.headId === b.headId &&
+    a.status === b.status &&
+    a.multipleIssuers === b.multipleIssuers
+  );
+}
+
+function sameProfile(a: Profile, b: Profile): boolean {
+  return (
+    a === b ||
+    (a.name === b.name &&
+      a.nameIsFallback === b.nameIsFallback &&
+      a.username === b.username &&
+      a.picture === b.picture &&
+      a.about === b.about &&
+      a.nip05 === b.nip05 &&
+      a.tz === b.tz &&
+      a.isAgent === b.isAgent &&
+      a.ownerPubkey === b.ownerPubkey &&
+      sameVerified(a.verified, b.verified))
+  );
+}
+
+function adjustCount(map: Map<string, number>, key: string, delta: 1 | -1) {
+  const prev = map.get(key) ?? 0;
+  const next = prev + delta;
+  if (next > 0) map.set(key, next);
+  else map.delete(key);
+  return { prev, next };
+}
+
+function addIndex(map: Map<string, Set<string>>, key: string, id: string) {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(id);
+}
+
+function removeIndex(map: Map<string, Set<string>>, key: string, id: string) {
+  const set = map.get(key);
+  if (!set) return;
+  set.delete(id);
+  if (!set.size) map.delete(key);
+}
+
+type DirectoryEntry = {
+  base: Profile | undefined;
+  verified: VerifiedProfile | undefined;
+  unqualified: Profile;
+  collisionName: string;
+  verifiedUsername: string | undefined;
+  archived: boolean;
+};
 
 /** One bounded source of signed profile events. Display values are derived from it. */
 export function createProfileDirectory(
@@ -155,10 +225,18 @@ export function createProfileDirectory(
   let kept: ReadonlySet<string> = new Set();
   // Scoped views share identity holds; leaving one must not release another's.
   const observed = new Map<string, number>();
+  // Dirty base keys and evicted relay keys accumulated since the last fold.
+  const dirtyBase = new Set<string>();
+  const evictedEvents = new Set<string>();
   const events = new ByteLru<RelayEvent>(
     limit,
     limit * PROFILE_ENTRY_BYTES,
     (id) => observed.has(id) || kept.has(id),
+    undefined,
+    (id) => {
+      evictedEvents.add(id);
+      dirtyBase.add(id);
+    },
   );
   // One entry per open view; the largest sets the limit.
   const reservations = new Set<{ members: number }>();
@@ -187,7 +265,6 @@ export function createProfileDirectory(
   const attempts = new WeakMap<AbortSignal, Batch>();
   // Count cache losses consumers could have seen, not every internal eviction.
   let evictions = 0;
-  let lastCacheEvictions = 0;
   // Background reads a shrink cancelled; counted with evictions.
   let cancelled = 0;
   // Reservations released so far.
@@ -203,8 +280,8 @@ export function createProfileDirectory(
   }
   const listeners = new Set<() => void>();
   let snapshot: ReadonlyMap<string, Profile> = new Map();
-  let publishedVerifiedHeads: ReadonlySet<string> = new Set();
-  let publishedVerifiedChecked: ReadonlySet<string> = new Set();
+  let publishedVerifiedHeads = new Set<string>();
+  let publishedVerifiedChecked: ReadonlySet<string> = emptySet;
   // Replaced, never mutated, so stores can compare it like `snapshot`.
   let unnamed: ReadonlySet<string> = new Set();
   // Absences this connection has read. Background enrichment does not
@@ -215,8 +292,24 @@ export function createProfileDirectory(
   // unnamed marker were evicted, read again.
   const knownAbsent = (id: string) =>
     absent.has(id) && (unnamed.has(id) || snapshot.has(id));
-  // Keys with kind-0 metadata. A verified-only overlay must not satisfy ensure.
-  let loaded: ReadonlySet<string> = new Set();
+  // Winning kind-0 base profiles by pubkey; its key set is the loaded set.
+  // A verified-only overlay must not satisfy ensure.
+  const baseProfiles = new Map<string, Profile>();
+  let localKind0 = new Map<string, EventData>();
+  let baseCleared = true;
+  let fullRebuild = true;
+  let lastArchivedList: readonly string[] | undefined;
+  let lastArchivedSet: ReadonlySet<string> = emptySet;
+  // Incremental directory projection and namesake collision indexes.
+  const entries = new Map<string, DirectoryEntry>();
+  const verifiedNames = new Map<string, number>();
+  const verifiedUsernames = new Map<string, number>();
+  const activeNames = new Map<string, number>();
+  const activeUsernames = new Map<string, number>();
+  let verifiedNameCollisions = 0;
+  let verifiedUsernameCollisions = 0;
+  const byCollisionName = new Map<string, Set<string>>();
+  const byVerifiedUsername = new Map<string, Set<string>>();
   let controller = new AbortController();
   let closed = false;
   // Offline, a collision waits: a read started now could fail and stick.
@@ -224,9 +317,10 @@ export function createProfileDirectory(
   // A collision whose archive read was skipped offline, run on reconnect.
   let waiting = false;
   let generation = 0;
-  // Verified heads arrive one relay frame at a time, and each publish refolds
-  // every profile. Coalesce them to one publish per macrotask so socket frames,
-  // input and paint run between refolds instead of behind a burst.
+  // Verified heads arrive one relay frame at a time, and each publish replaces
+  // the snapshot and wakes subscribers. Coalesce them to one publish per
+  // macrotask so socket frames, input and paint run between publishes instead
+  // of behind a burst.
   let verifiedFlush: ReturnType<typeof setTimeout> | undefined;
   let verifiedReplaySettled = false;
   let verifiedRevision = 0;
@@ -253,7 +347,7 @@ export function createProfileDirectory(
     if (!closed) publish();
   }
   // A background read of many pages publishes once, when its pages settle:
-  // every publish refolds all profiles and wakes every listener, and an open
+  // every publish replaces the snapshot and wakes every listener, and an open
   // mention menu re-ranks its whole roster on each one. The session accepts
   // each page before the read returns it, with that read's signal. Live
   // traffic has no read signal and publishes at once.
@@ -273,6 +367,7 @@ export function createProfileDirectory(
       const previous = events.peek(event.pubkey);
       if (newer(previous, event) === previous) continue;
       events.set(event.pubkey, event);
+      dirtyBase.add(event.pubkey);
       absent.delete(event.pubkey);
       if (hasEventProof(event))
         attested.push(
@@ -287,7 +382,7 @@ export function createProfileDirectory(
     }
     if (changed && fold) folded = true;
     else if (changed) publish(true);
-    // One notification per batch: every publish refolds all profiles, and
+    // One notification per batch: every publish wakes every listener, and
     // listeners refold every cached channel.
     if (attested.length)
       void Promise.all(attested).then((settled) => {
@@ -310,6 +405,139 @@ export function createProfileDirectory(
     if (collision && online && archives?.snapshot().status === "idle")
       void archives.ensure();
   }
+  function computeBaseProfile(id: string): Profile | undefined {
+    const relayEvent = events.peek(id);
+    const localEvent = localKind0.get(id);
+    const winning =
+      relayEvent && localEvent
+        ? newer(relayEvent, localEvent)
+        : (relayEvent ?? localEvent);
+    return winning ? foldProfile(winning) : undefined;
+  }
+  function adjustEntryCounts(
+    id: string,
+    entry: DirectoryEntry,
+    delta: 1 | -1,
+    affectedNames?: Set<string>,
+    affectedUsernames?: Set<string>,
+  ) {
+    if (delta > 0) addIndex(byCollisionName, entry.collisionName, id);
+    else removeIndex(byCollisionName, entry.collisionName, id);
+    if (!entry.verified) return;
+    const vn = adjustCount(verifiedNames, entry.collisionName, delta);
+    if (vn.prev > 1 !== vn.next > 1) verifiedNameCollisions += delta;
+    if (
+      affectedNames &&
+      (vn.prev > 1 !== vn.next > 1 || vn.prev > 0 !== vn.next > 0)
+    )
+      affectedNames.add(entry.collisionName);
+    if (!entry.archived) {
+      const an = adjustCount(activeNames, entry.collisionName, delta);
+      if (affectedNames && an.prev > 1 !== an.next > 1)
+        affectedNames.add(entry.collisionName);
+    }
+    if (entry.verifiedUsername !== undefined) {
+      if (delta > 0) addIndex(byVerifiedUsername, entry.verifiedUsername, id);
+      else removeIndex(byVerifiedUsername, entry.verifiedUsername, id);
+      const vu = adjustCount(verifiedUsernames, entry.verifiedUsername, delta);
+      if (vu.prev > 1 !== vu.next > 1) verifiedUsernameCollisions += delta;
+      if (affectedUsernames && vu.prev > 1 !== vu.next > 1)
+        affectedUsernames.add(entry.verifiedUsername);
+      if (!entry.archived) {
+        const au = adjustCount(activeUsernames, entry.verifiedUsername, delta);
+        if (affectedUsernames && au.prev > 1 !== au.next > 1)
+          affectedUsernames.add(entry.verifiedUsername);
+      }
+    }
+  }
+  function updateEntry(
+    id: string,
+    base: Profile | undefined,
+    verifiedProfile: VerifiedProfile | undefined,
+    archived: boolean,
+    affectedNames?: Set<string>,
+    affectedUsernames?: Set<string>,
+  ) {
+    const old = entries.get(id);
+    if (!base && !verifiedProfile) {
+      if (old) {
+        adjustEntryCounts(id, old, -1, affectedNames, affectedUsernames);
+        entries.delete(id);
+      }
+      return;
+    }
+    let unqualified: Profile;
+    let cName: string;
+    let vUsername: string | undefined;
+    if (verifiedProfile) {
+      preference ??= namePreference();
+      const label = verifiedLabel(verifiedProfile, preference);
+      cName = collisionName(label);
+      vUsername = verifiedProfile.username;
+      if (
+        old &&
+        old.base === base &&
+        old.verified === verifiedProfile &&
+        old.unqualified.name === label
+      ) {
+        unqualified = old.unqualified;
+      } else {
+        const { nameIsFallback: _fallback, ...rest } = base ?? {};
+        unqualified = Object.freeze({
+          ...rest,
+          name: label,
+          username: verifiedProfile.username,
+          verified: verifiedProfile,
+        });
+      }
+    } else {
+      unqualified = base as Profile;
+      cName = collisionName(unqualified.name);
+      vUsername = undefined;
+    }
+    const nextEntry: DirectoryEntry = {
+      base,
+      verified: verifiedProfile,
+      unqualified,
+      collisionName: cName,
+      verifiedUsername: vUsername,
+      archived,
+    };
+    if (old) {
+      const sameKeys =
+        !!old.verified === !!nextEntry.verified &&
+        old.collisionName === nextEntry.collisionName &&
+        old.verifiedUsername === nextEntry.verifiedUsername &&
+        old.archived === nextEntry.archived;
+      if (!sameKeys) {
+        adjustEntryCounts(id, old, -1, affectedNames, affectedUsernames);
+        adjustEntryCounts(id, nextEntry, 1, affectedNames, affectedUsernames);
+      }
+    } else {
+      adjustEntryCounts(id, nextEntry, 1, affectedNames, affectedUsernames);
+    }
+    entries.set(id, nextEntry);
+  }
+  function qualify(id: string, entry: DirectoryEntry): Profile {
+    // Qualify all namesakes in the shared directory, including self-declared
+    // names that imitate a verified name. Only an active verified profile
+    // discounts archived namesakes; an archived identity keeps its suffix.
+    const duplicate = entry.verified
+      ? ((entry.archived ? verifiedNames : activeNames).get(
+          entry.collisionName,
+        ) ?? 0) > 1 ||
+        (entry.verifiedUsername !== undefined &&
+          ((entry.archived ? verifiedUsernames : activeUsernames).get(
+            entry.verifiedUsername,
+          ) ?? 0) > 1)
+      : (verifiedNames.get(entry.collisionName) ?? 0) > 0;
+    return duplicate
+      ? Object.freeze({
+          ...entry.unqualified,
+          name: `${entry.unqualified.name} (${id.slice(0, 10)})`,
+        })
+      : entry.unqualified;
+  }
   /** Publishes the snapshot; true when a verified collision wants archives. */
   function fold(headChanged = false): boolean {
     folded = false;
@@ -317,19 +545,32 @@ export function createProfileDirectory(
     verifiedReplaySettled = false;
     const authority = verified?.authority();
     const discoveryReady = verified?.discoveryReady() ?? true;
-    const checked = verified?.checked() ?? new Set<string>();
+    const checked = verified?.checked() ?? emptySet;
     const checkedChanged =
-      checked.size !== publishedVerifiedChecked.size ||
-      [...checked].some((key) => !publishedVerifiedChecked.has(key));
-    const held = new Set(
-      (verified?.heads(limit) ?? []).flatMap((event) => {
-        const subject = authority && verifiedProfileSubject(event, authority);
-        return subject ? [subject] : [];
-      }),
-    );
-    const headsChanged =
-      held.size !== publishedVerifiedHeads.size ||
-      [...held].some((pubkey) => !publishedVerifiedHeads.has(pubkey));
+      checked !== publishedVerifiedChecked &&
+      (checked.size !== publishedVerifiedChecked.size ||
+        [...checked].some((key) => !publishedVerifiedChecked.has(key)));
+    const dirtyVerified = verified ? verified.takeDirty() : undefined;
+    const rebuildAll = fullRebuild || baseCleared || dirtyVerified === null;
+    fullRebuild = false;
+    let headsChanged = false;
+    if (dirtyVerified === null) {
+      const nextHeld = new Set(verified?.heldSubjects() ?? []);
+      headsChanged =
+        nextHeld.size !== publishedVerifiedHeads.size ||
+        [...nextHeld].some((pubkey) => !publishedVerifiedHeads.has(pubkey));
+      publishedVerifiedHeads = nextHeld;
+    } else if (dirtyVerified?.size) {
+      for (const subject of dirtyVerified) {
+        const nowHeld = !!verified?.holds(subject);
+        const wasHeld = publishedVerifiedHeads.has(subject);
+        if (nowHeld !== wasHeld) {
+          headsChanged = true;
+          if (nowHeld) publishedVerifiedHeads.add(subject);
+          else publishedVerifiedHeads.delete(subject);
+        }
+      }
+    }
     const accepted = verified?.takeAccepted() ?? [];
     // Search retries follow evidence, not failure-only sync notifications or
     // checked/cached status changes. Those still publish their profile state.
@@ -344,116 +585,185 @@ export function createProfileDirectory(
       acceptedAt.delete(subject);
       forgottenAt = revision;
     }
-    const next = foldProfiles([
-      ...events.keys().flatMap((id) => {
-        const event = events.peek(id);
-        return event ? [event] : [];
-      }),
-      ...((closed ? undefined : local)
-        ?.snapshot()
-        .filter((item) => item.event.kind === 0 && item.delivery !== "failed")
-        .map((item) => item.event) ?? []),
-    ]);
-    let lostProfiles = 0;
-    if (events.evictions !== lastCacheEvictions) {
-      for (const id of loaded) if (!next.has(id)) lostProfiles++;
-      evictions += lostProfiles;
-      lastCacheEvictions = events.evictions;
-    }
-    loaded = new Set(next.keys());
-    const verifiedProfiles = verified?.snapshot() ?? new Map();
-    if (verifiedProfiles.size) preference ??= namePreference();
-    for (const [id, value] of verifiedProfiles) {
-      const { nameIsFallback: _fallback, ...base } = next.get(id) ?? {};
-      next.set(
-        id,
-        Object.freeze({
-          ...base,
-          name: verifiedLabel(value, preference),
-          username: value.username,
-          verified: value,
-        }),
-      );
-    }
-    // Qualify all namesakes in the shared directory, including self-declared
-    // names that imitate a verified name. This carries through string consumers.
-    // Counted once per publish: a pairwise scan is quadratic in a large roster.
-    // An archived identity is no namesake of an active one, but keeps its own
-    // suffix beside any namesake, since it can still post.
-    const archived = (id: string) => archiveHides(archives, id, undefined);
-    const verifiedNames = new Map<string, number>();
-    const verifiedUsernames = new Map<string | undefined, number>();
-    const activeNames = new Map<string, number>();
-    const activeUsernames = new Map<string | undefined, number>();
-    const count = (
-      names: Map<string, number>,
-      usernames: Map<string | undefined, number>,
-      name: string,
-      username: string | undefined,
-    ) => {
-      names.set(name, (names.get(name) ?? 0) + 1);
-      usernames.set(username, (usernames.get(username) ?? 0) + 1);
-    };
-    for (const [id, { verified, username }] of next)
-      if (verified) {
-        const name = collisionName(verifiedLabel(verified, preference));
-        count(verifiedNames, verifiedUsernames, name, username);
-        if (!archived(id)) count(activeNames, activeUsernames, name, username);
+    // Sync non-failed local kind-0 outbox events (typically 0 or 1 item).
+    const nextLocal = new Map<string, EventData>();
+    const localItems = (closed ? undefined : local)?.snapshot();
+    if (localItems) {
+      for (const item of localItems) {
+        if (item.event.kind !== 0 || item.delivery === "failed") continue;
+        nextLocal.set(
+          item.event.pubkey,
+          newer(nextLocal.get(item.event.pubkey), item.event),
+        );
       }
+    }
+    if (!baseCleared) {
+      for (const [id, ev] of localKind0)
+        if (nextLocal.get(id) !== ev) dirtyBase.add(id);
+      for (const [id, ev] of nextLocal)
+        if (localKind0.get(id) !== ev) dirtyBase.add(id);
+    }
+    localKind0 = nextLocal;
+    let lostProfiles = 0;
+    if (baseCleared) {
+      baseCleared = false;
+      baseProfiles.clear();
+      dirtyBase.clear();
+      evictedEvents.clear();
+      for (const id of events.keys()) {
+        const profile = computeBaseProfile(id);
+        if (profile) baseProfiles.set(id, profile);
+      }
+      for (const id of localKind0.keys()) {
+        if (baseProfiles.has(id)) continue;
+        const profile = computeBaseProfile(id);
+        if (profile) baseProfiles.set(id, profile);
+      }
+    } else if (dirtyBase.size || evictedEvents.size) {
+      for (const id of dirtyBase) {
+        const hadBase = baseProfiles.has(id);
+        const profile = computeBaseProfile(id);
+        if (profile) baseProfiles.set(id, profile);
+        else {
+          baseProfiles.delete(id);
+          if (hadBase && evictedEvents.has(id)) lostProfiles++;
+        }
+      }
+      evictions += lostProfiles;
+      evictedEvents.clear();
+    }
+    const currentArchivedList = archives?.snapshot().archived;
+    const dirtyArchived: string[] = [];
+    if (
+      currentArchivedList !== lastArchivedList ||
+      (currentArchivedList && !isStableArray(currentArchivedList))
+    ) {
+      const nextArchivedSet = currentArchivedList?.length
+        ? archivedSet(currentArchivedList)
+        : emptySet;
+      if (!rebuildAll) {
+        for (const id of lastArchivedSet)
+          if (!nextArchivedSet.has(id) && entries.has(id))
+            dirtyArchived.push(id);
+        for (const id of nextArchivedSet)
+          if (!lastArchivedSet.has(id) && entries.has(id))
+            dirtyArchived.push(id);
+      }
+      lastArchivedList = currentArchivedList;
+      lastArchivedSet = nextArchivedSet;
+    }
+    let snapshotChanged = false;
+    if (rebuildAll) {
+      entries.clear();
+      verifiedNames.clear();
+      verifiedUsernames.clear();
+      activeNames.clear();
+      activeUsernames.clear();
+      byCollisionName.clear();
+      byVerifiedUsername.clear();
+      verifiedNameCollisions = 0;
+      verifiedUsernameCollisions = 0;
+      dirtyBase.clear();
+      const allIds = new Set<string>(baseProfiles.keys());
+      for (const id of verified?.heldSubjects() ?? []) allIds.add(id);
+      for (const id of allIds) {
+        updateEntry(
+          id,
+          baseProfiles.get(id),
+          verified?.profile(id),
+          lastArchivedSet.has(id),
+        );
+      }
+      const next = new Map<string, Profile>();
+      let anyDiff = entries.size !== snapshot.size;
+      for (const [id, entry] of entries) {
+        const old = snapshot.get(id);
+        const candidate = qualify(id, entry);
+        const nextPublished =
+          old && sameProfile(old, candidate) ? old : candidate;
+        if (nextPublished !== old) anyDiff = true;
+        next.set(id, nextPublished);
+      }
+      if (anyDiff) {
+        snapshotChanged = true;
+        snapshot = next;
+        if (unnamed.size && [...unnamed].some((id) => next.has(id)))
+          unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
+      }
+    } else {
+      const dirtyEntries = new Set<string>(dirtyBase);
+      dirtyBase.clear();
+      if (dirtyVerified) for (const id of dirtyVerified) dirtyEntries.add(id);
+      for (const id of dirtyArchived) dirtyEntries.add(id);
+      if (dirtyEntries.size) {
+        const affectedNames = new Set<string>();
+        const affectedUsernames = new Set<string>();
+        for (const id of dirtyEntries) {
+          updateEntry(
+            id,
+            baseProfiles.get(id),
+            verified?.profile(id),
+            lastArchivedSet.has(id),
+            affectedNames,
+            affectedUsernames,
+          );
+        }
+        const recomputeIds = new Set<string>(dirtyEntries);
+        for (const name of affectedNames) {
+          const peers = byCollisionName.get(name);
+          if (peers) for (const peer of peers) recomputeIds.add(peer);
+        }
+        for (const uname of affectedUsernames) {
+          const peers = byVerifiedUsername.get(uname);
+          if (peers) for (const peer of peers) recomputeIds.add(peer);
+        }
+        const snapshotUpdates = new Map<string, Profile | undefined>();
+        for (const id of recomputeIds) {
+          const entry = entries.get(id);
+          const old = snapshot.get(id);
+          if (!entry) {
+            if (old !== undefined) snapshotUpdates.set(id, undefined);
+          } else {
+            const candidate = qualify(id, entry);
+            const nextPublished =
+              old && sameProfile(old, candidate) ? old : candidate;
+            if (nextPublished !== old) snapshotUpdates.set(id, nextPublished);
+          }
+        }
+        if (snapshotUpdates.size) {
+          snapshotChanged = true;
+          const next = new Map(snapshot);
+          for (const [id, profile] of snapshotUpdates) {
+            if (profile) next.set(id, profile);
+            else next.delete(id);
+          }
+          snapshot = next;
+          if (unnamed.size) {
+            let prune = false;
+            if (unnamed.size <= snapshotUpdates.size) {
+              for (const id of unnamed)
+                if (next.has(id)) {
+                  prune = true;
+                  break;
+                }
+            } else {
+              for (const id of snapshotUpdates.keys())
+                if (next.has(id) && unnamed.has(id)) {
+                  prune = true;
+                  break;
+                }
+            }
+            if (prune)
+              unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
+          }
+        }
+      }
+    }
     // Only a verified collision needs the lazy archive read; it refolds on arrival.
     const collision =
-      [...verifiedNames.values()].some((n) => n > 1) ||
-      [...verifiedUsernames].some(([u, n]) => u !== undefined && n > 1);
-    for (const [id, profile] of next) {
-      const own = profile.verified ? 1 : 0;
-      // Only an active verified profile discounts archived namesakes.
-      const [names, usernames] =
-        profile.verified && !archived(id)
-          ? [activeNames, activeUsernames]
-          : [verifiedNames, verifiedUsernames];
-      const duplicate =
-        (names.get(
-          collisionName(
-            profile.verified
-              ? verifiedLabel(profile.verified, preference)
-              : profile.name,
-          ),
-        ) ?? 0) > own ||
-        (!!profile.verified && (usernames.get(profile.username) ?? 0) > own);
-      if (duplicate)
-        next.set(
-          id,
-          Object.freeze({
-            ...profile,
-            name: `${profile.name} (${id.slice(0, 10)})`,
-          }),
-        );
-    }
-    for (const [id, value] of next) {
-      const old = snapshot.get(id);
-      if (
-        old?.name === value.name &&
-        old?.nameIsFallback === value.nameIsFallback &&
-        old?.username === value.username &&
-        old?.picture === value.picture &&
-        old?.about === value.about &&
-        old?.nip05 === value.nip05 &&
-        old?.tz === value.tz &&
-        old?.isAgent === value.isAgent &&
-        old?.ownerPubkey === value.ownerPubkey &&
-        (old?.verified === value.verified ||
-          JSON.stringify(old?.verified) === JSON.stringify(value.verified))
-      )
-        next.set(id, old);
-    }
+      verifiedNameCollisions > 0 || verifiedUsernameCollisions > 0;
     if (
-      next.size !== snapshot.size ||
-      [...next].some(([id, value]) => snapshot.get(id) !== value)
-    ) {
-      snapshot = next;
-      if ([...unnamed].some((id) => next.has(id)))
-        unnamed = new Set([...unnamed].filter((id) => !next.has(id)));
-    } else if (
+      !snapshotChanged &&
       !headChanged &&
       !lostProfiles &&
       !replaySettled &&
@@ -464,7 +774,6 @@ export function createProfileDirectory(
       publishedRevision === verifiedRevision
     )
       return collision;
-    publishedVerifiedHeads = held;
     if (checkedChanged) publishedVerifiedChecked = checked;
     publishedAuthority = authority;
     publishedDiscoveryReady = discoveryReady;
@@ -481,7 +790,7 @@ export function createProfileDirectory(
     // The cache may already have evicted a returned kind 0; it is not absent.
     // A folded page is accepted but not yet published.
     for (const id of ids)
-      if (!loaded.has(id) && !events.peek(id) && !returned.has(id)) {
+      if (!baseProfiles.has(id) && !events.peek(id) && !returned.has(id)) {
         // Re-adding moves a reconfirmed absence to the end of the trim order.
         absent.delete(id);
         absent.add(id);
@@ -554,7 +863,7 @@ export function createProfileDirectory(
     const wanted = unique.some(
       (id) =>
         !pending.has(id) &&
-        !loaded.has(id) &&
+        !baseProfiles.has(id) &&
         !events.peek(id) &&
         !knownAbsent(id),
     );
@@ -638,7 +947,7 @@ export function createProfileDirectory(
         (refresh ||
           !(
             // A folded page is loaded before its publish.
-            loaded.has(id) ||
+            baseProfiles.has(id) ||
             events.peek(id) ||
             (priority === "background" && knownAbsent(id))
           ))
@@ -741,6 +1050,10 @@ export function createProfileDirectory(
     absent.clear();
     events.clear();
     verified?.clear();
+    baseCleared = true;
+    fullRebuild = true;
+    dirtyBase.clear();
+    evictedEvents.clear();
     unnamed = new Set();
     generation++;
     // Notify even when nothing was loaded: an aborted read still needs a retry.
@@ -858,6 +1171,7 @@ export function createProfileDirectory(
       const current = verified?.checked();
       if (
         current &&
+        current !== publishedVerifiedChecked &&
         [...publishedVerifiedChecked].some((key) => !current.has(key))
       )
         return undefined;
@@ -897,6 +1211,7 @@ export function createProfileDirectory(
   const unsubscribePreference = subscribeNamePreference(() => {
     if (closed) return;
     preference = undefined;
+    fullRebuild = true;
     publish(true);
   });
   publish();

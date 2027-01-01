@@ -368,6 +368,12 @@ export type PluginSelectProps = Readonly<{
    * settings row with the label as its title; `compact` hides the label.
    */
   variant?: "field" | "preference" | "compact" | undefined;
+  /**
+   * Trigger surface for `compact` and `preference` selects. Default `outlined`;
+   * `subtle` uses a quiet filled surface. Ignored on older hosts, which draw
+   * `outlined`.
+   */
+  appearance?: "outlined" | "subtle" | undefined;
   description?: ReactNode;
   error?: ReactNode;
   placeholder?: string | undefined;
@@ -795,6 +801,9 @@ export type PluginRelativeTimeProps = Readonly<{
  * `location.hash` can add entries to it, and each is one more press of Back.
  * `port` is its way to the plugin. It still shares Buzz's process, so a script
  * that never yields blocks the app.
+ *
+ * Don't give it secrets: it can post them to other frames on the page, which
+ * can reach the network.
  *
  * The host decides nothing about the messages: check each one the frame sends,
  * as you would input from a stranger, before acting on it.

@@ -357,12 +357,16 @@ function StubRowShell({
   ref,
   channelId,
   ordinary,
+  unread,
+  muted,
   hidden,
   onSelect,
 }: {
   ref?: Ref<HTMLDivElement> | undefined;
   channelId: string;
   ordinary: boolean;
+  unread: boolean;
+  muted: boolean;
   hidden: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -381,9 +385,20 @@ function StubRowShell({
         <button
           type="button"
           data-channel-id={channelId}
+          data-channel-indicators=""
           tabIndex={-1}
           onClick={() => onSelect(channelId)}
-        />
+        >
+          {/* The full row's unread marker, so a collapsed heading still
+              counts rows past the card's window. The button holds nothing
+              else, so its changes never re-measure the scroll position. */}
+          {unread && (
+            <span
+              data-channel-unread=""
+              data-channel-muted={muted || undefined}
+            />
+          )}
+        </button>
       )}
     </div>
   );
@@ -407,7 +422,7 @@ const ContributedStubRow = memo(function ContributedStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   const row = useContributedSidebarRow(session, channel, sectionKey, false);
   const hidden =
     evaluateSidebarRowRender(row, rowContributions, STUB_RENDER_SENTINEL) ===
@@ -420,6 +435,8 @@ const ContributedStubRow = memo(function ContributedStubRow({
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={hidden}
       onSelect={onSelect}
     />
@@ -438,12 +455,14 @@ const PlainStubRow = memo(function PlainStubRow({
   onSelect: (id: string) => void;
 }) {
   const dm = channel.channelType === "dm";
-  const { ordinary } = useUnreadState(session, channel.id, dm);
+  const { ordinary, unread, muted } = useUnreadState(session, channel.id, dm);
   return (
     <StubRowShell
       ref={ref}
       channelId={channel.id}
       ordinary={ordinary}
+      unread={unread}
+      muted={muted}
       hidden={false}
       onSelect={onSelect}
     />
@@ -1252,6 +1271,7 @@ export function ChannelInventory({
   const pendingChatClick = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  useEffect(() => () => clearTimeout(pendingChatClick.current), []);
   const renamingSection = sections.find(({ rows }) =>
     rows.some(
       (channel) =>
@@ -3000,6 +3020,18 @@ export function ChannelInventory({
       setRenamingChat(undefined);
     },
   };
+  const orderFns = useRef({ shownOrder, indexOf, sectionMove });
+  orderFns.current = { shownOrder, indexOf, sectionMove };
+  const sidebarOrderKey = `${orderWritable}:${shownOrder.join("\0")}:${topLevelGroupIds.join("\0")}:${[...cardIndex.entries()].map(([key, value]) => `${key}=${value}`).join("\0")}:${[...hiddenSectionKeys].sort().join("\0")}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keep SidebarCardOrder stable across channel switches that do not change card order.
+  const sidebarCardOrder = useMemo(
+    () => ({
+      position: (key: string) => orderFns.current.shownOrder.indexOf(key),
+      index: (key: string) => orderFns.current.indexOf(key),
+      move: (key: string) => orderFns.current.sectionMove(key),
+    }),
+    [sidebarOrderKey],
+  );
   // Each card gets only what it shows: the state of its own rows, so a commit
   // that changes one card leaves the others to skip it.
   const steadySections = useSteadySections(shownSections);
@@ -3257,11 +3289,7 @@ export function ChannelInventory({
         }}
       >
         <TeamSidebarSections
-          order={{
-            position: (key) => shownOrder.indexOf(key),
-            index: indexOf,
-            move: sectionMove,
-          }}
+          order={sidebarCardOrder}
           value={[
             ...steadySections.map((section) => ({
               id: section.key,

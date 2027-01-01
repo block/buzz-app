@@ -142,7 +142,11 @@ export function useOutsideMentions({
   );
   useSyncExternalStore(
     session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
+    () => session.agentChoices.snapshot().selectable,
+  );
+  useSyncExternalStore(
+    session.agentChoices.subscribe,
+    () => session.agentChoices.snapshot().identities,
   );
   // Outside DM mentions pasted or restored without an agent flag may still
   // turn out to be agents once their profile loads; follow only those keys.

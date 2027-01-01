@@ -7,6 +7,7 @@ import { type MinimizedMessage, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
+import { useAgentIdentities } from "../agents/use-known";
 import {
   ActivityDisclosure,
   ExpandedActivityGroupContext,
@@ -106,7 +107,7 @@ import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
 import {
-  profileKey,
+  explicitProfileIds,
   profileTarget,
   profileActivityViewTarget,
   openProfileTranscript,
@@ -1315,6 +1316,8 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            canOpenLink={canOpenLink}
+            extensions={extensions}
           />
         )}
         <ForwardedMessage
@@ -1354,6 +1357,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            extensions={extensions}
             canOpenLink={canOpenLink}
           />
         </ForwardedMessage>
@@ -2433,7 +2437,6 @@ export const MessageRow = memo(function AudienceMessageRow(
   );
 }, sameRowProps);
 
-const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
 const rowStaticProfileIds = new WeakMap<ChannelMessage, readonly string[]>();
 
 /** Every profile key a message row can render from its own immutable payload:
@@ -2446,11 +2449,7 @@ function staticProfileIds(row: ChannelMessage): readonly string[] {
       unique.add(label.id);
     }
     for (const text of [row.content, row.forward?.snapshot.content]) {
-      if (!text?.includes("nostr:npub1")) continue;
-      for (const match of text.matchAll(explicitProfileLinks)) {
-        const key = profileKey(match[0]);
-        if (key) unique.add(key);
-      }
+      if (text) for (const key of explicitProfileIds(text)) unique.add(key);
     }
     ids = [...unique];
     rowStaticProfileIds.set(row, ids);
@@ -3316,7 +3315,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
   );
 }
 
-const noSubscribe = () => () => {};
 const none: readonly never[] = [];
 
 type RowAction = ReturnType<
@@ -3605,7 +3603,6 @@ const actionOrder = (action: MessageAction) =>
 // A group this host does not know, from a newer plugin, joins the default.
 const actionGroup = ({ group }: MessageAction): MessageActionGroup =>
   group === "primary" || group === "share" ? group : "more";
-const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>
   [...list.querySelectorAll<HTMLMediaElement>("audio, video")].some(
@@ -3668,15 +3665,9 @@ function useThreadAgents(
   const [state, joined = ""] = work.split(/:(.*)/s);
   const typers = joined ? joined.split(",") : [];
   const hasWork = typers.length > 0;
-  const getLibrary = (hasWork && session?.agentChoices.snapshot) || noLibrary;
-  const library = useSyncExternalStore(
-    (hasWork && session?.agentChoices.subscribe) || noSubscribe,
-    getLibrary,
-    getLibrary,
-  );
+  const identities = useAgentIdentities(session, hasWork);
   return {
-    agents:
-      library?.identities.filter(({ pubkey }) => typers.includes(pubkey)) ?? [],
+    agents: identities.filter(({ pubkey }) => typers.includes(pubkey)),
     waiting: state === "waiting",
   };
 }

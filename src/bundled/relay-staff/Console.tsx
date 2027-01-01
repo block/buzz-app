@@ -6,9 +6,11 @@ import {
   GlobeIcon,
   ShieldIcon,
   WrenchIcon,
+  ArchiveIcon,
 } from "../../shared/design-system/icons";
 import { Approvals } from "./Approvals";
 import { Backfills } from "./Backfills";
+import { Backups } from "./Backups";
 import { CommunityPage, Communities } from "./Communities";
 import { DirectActionsProvider } from "./DirectActions";
 import { Feedback } from "./Feedback";
@@ -48,6 +50,11 @@ export const SCREENS = {
     icon: CheckCircleIcon,
     subtitle: "Approve or cancel operator commands waiting on",
   },
+  backups: {
+    title: "Backups",
+    icon: ArchiveIcon,
+    subtitle: "List and verify backups of",
+  },
 };
 export type Screen = keyof typeof SCREENS;
 
@@ -81,6 +88,7 @@ export function Console({ screen }: { screen: Screen }) {
             {screen === "staff" && isOperator && <Operators />}
             {screen === "backfills" && isOperator && <Backfills />}
             {screen === "approvals" && isOperator && <Approvals />}
+            {screen === "backups" && isOperator && <Backups />}
           </>
         )}
       </DirectActionsProvider>

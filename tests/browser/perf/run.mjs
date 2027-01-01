@@ -24,6 +24,7 @@ const cases = [
   "thread-open-rich",
   "thread-close-rich",
   "thread-reopen-rich",
+  "thread-move-side",
   "thread-hinted-warm",
   "thread-hinted-cold",
   "thread-scroll-open",

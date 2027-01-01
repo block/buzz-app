@@ -12,6 +12,7 @@ import {
 } from "../../agents/activity-transcript";
 import { abortable } from "../../../shared/abortable";
 import { optionState } from "./options";
+import { AUTH_REQUIRED, codeOf } from "./steps";
 import type { AcpProcess } from "./process";
 import type { OptionState, StartConfirmed, TranscriptRead } from "./types";
 
@@ -48,7 +49,8 @@ export async function readTranscript(
 }
 
 /** A Check's look at the options a new session offers, with no Buzz tools
- * and no prompt; undefined on any failure. */
+ * and no prompt; undefined on any failure but needing sign-in, which
+ * rejects. */
 export async function probeOptions(
   start: StartConfirmed,
   cwd: string,
@@ -66,7 +68,11 @@ export async function probeOptions(
         await abortable(acp.request("session/close", { sessionId }), signal);
       return optionState(configOptions);
     },
-  ).catch(() => undefined);
+  ).catch((error: unknown) => {
+    // Only a harness that wants its user signed in says why it listed none.
+    if (codeOf(error) === AUTH_REQUIRED) throw error;
+    return undefined;
+  });
 }
 
 /** Runs `work` on a process started for it, within one deadline for every

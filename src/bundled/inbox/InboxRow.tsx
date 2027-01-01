@@ -10,11 +10,11 @@ import { channelText } from "../../features/channels/channel-icon";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import {
   hasUnread,
+  rowPreviewMentions,
   senderKey,
   type InboxItem,
   type InboxSender,
 } from "../../features/relay/inbox";
-import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
 import { useMessagePreviewText } from "../../features/conversation/MessagePreviewContent";
@@ -87,18 +87,6 @@ export function RowPreviewText({
 }
 
 export { hasUnread };
-
-/** What a preview shows instead of a body whose stored edits or deletions are
- * not settled yet, or undefined when none of `ids` is incomplete. */
-export const incompletePreview = (
-  feed: InboxFeedSnapshot,
-  ids: readonly (string | undefined)[],
-) =>
-  ids.some((id) => id !== undefined && feed.incomplete.includes(id))
-    ? feed.status === "error" && !feed.transient
-      ? "Preview unavailable. Retry activity."
-      : "Preview updating…"
-    : undefined;
 
 /** Where a DM row's message is: plain "DM" when `sender`, whom the row
  * already names, is the DM's only other member; otherwise "DM", `join` and
@@ -248,7 +236,6 @@ export const InboxRowButton = memo(function InboxRowButton({
   item,
   identity: { sender, context, profile, more },
   session,
-  feed,
   time,
   previewId,
   ...props
@@ -256,7 +243,6 @@ export const InboxRowButton = memo(function InboxRowButton({
   item: InboxItem;
   identity: RowIdentity;
   session: RelaySession;
-  feed: InboxFeedSnapshot;
   time: ReactNode;
   previewId?: string | undefined;
 } & Omit<
@@ -331,21 +317,16 @@ export const InboxRowButton = memo(function InboxRowButton({
       unread={unread}
       previewId={previewId}
       preview={
-        incompletePreview(feed, [
-          item.previewMessageId,
-          ...item.messageIds,
-        ]) ?? (
-          <RowPreviewText
-            message={{
-              messageId: item.previewMessageId ?? item.messageId,
-              channelId: item.channelId,
-              authorId: item.authorId,
-              content: item.preview,
-            }}
-            mentions={item.previewMentions}
-            session={session}
-          />
-        )
+        <RowPreviewText
+          message={{
+            messageId: item.previewMessageId ?? item.messageId,
+            channelId: item.channelId,
+            authorId: item.authorId,
+            content: item.preview,
+          }}
+          mentions={item.previewMentions}
+          session={session}
+        />
       }
     />
   );
@@ -474,7 +455,7 @@ function ReactionRow({
                 authorId: item.message.authorId,
                 content: item.message.content,
               }}
-              mentions={item.message}
+              mentions={rowPreviewMentions(item.message)}
               session={session}
             />
           </span>

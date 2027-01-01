@@ -1,4 +1,4 @@
-import { eventDto, type RelayEvent } from "../relay/events.ts";
+import { eventDto, utf8ByteLength, type RelayEvent } from "../relay/events.ts";
 
 export const ACTIVITY_HISTORY_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 /** Host-projected telemetry. Never a signed RelayEvent or a general decrypt API. */
@@ -23,7 +23,6 @@ export function terminalOutcome(kind: string, outcome: unknown) {
       return "unknown";
   }
 }
-const UTF8_ENCODER = new TextEncoder();
 const HEX64 = /^[0-9a-f]{64}$/;
 
 export type ObserverFrame = Readonly<{
@@ -54,7 +53,7 @@ export function parseObserverFrame(value: unknown): ParsedObserverFrame {
     typeof frame.plaintext !== "string"
   )
     throw new Error("Invalid observer frame");
-  const byteLength = UTF8_ENCODER.encode(frame.plaintext).length;
+  const byteLength = utf8ByteLength(frame.plaintext);
   if (byteLength > OBSERVER_PLAINTEXT_BYTES)
     throw new Error("Invalid observer frame");
   const payload: unknown = JSON.parse(frame.plaintext);

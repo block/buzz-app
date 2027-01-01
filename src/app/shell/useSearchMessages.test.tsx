@@ -7,12 +7,17 @@ import {
   keypair,
   message,
   metadata,
+  ownedProfile,
   roster,
   scriptedTransport,
   signed,
 } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
-import { PAGE_SIZE, useSearchMessages } from "./useSearchMessages";
+import {
+  noConstraints,
+  PAGE_SIZE,
+  useSearchMessages,
+} from "./useSearchMessages";
 
 it.each([
   { count: 0, scope: "crew", dropped: false },
@@ -271,6 +276,82 @@ it("marks hits that mention the viewer, as unread counts them", async () => {
   }
 });
 
+it("shows each hit's latest edit by someone who may edit it", async () => {
+  const viewer = keypair();
+  const author = keypair();
+  const bot = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const friday = message(author, "crew", "deploy Friday", 1700000003);
+  const kept = message(author, "crew", "deploy kept", 1700000002);
+  const agent = signed(author, {
+    kind: 40002,
+    content: JSON.stringify({ content: "deploy draft" }),
+    created_at: 1700000001,
+    tags: [["h", "crew"]],
+  });
+  const output = message(bot, "crew", "deploy token", 1700000000);
+  const edit = (
+    by: typeof author,
+    target: { id: string },
+    content: string,
+    created_at: number,
+  ) =>
+    signed(by, {
+      kind: 40003,
+      content,
+      created_at,
+      tags: [
+        ["h", "crew"],
+        ["e", target.id],
+      ],
+    });
+  const stored = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
+    edit(author, friday, "deploy Monday", 1700000020),
+    edit(author, friday, "deploy Sunday", 1700000010),
+    edit(viewer, kept, "deploy hijacked", 1700000020),
+    edit(author, agent, "deploy final", 1700000020),
+    // The bot's owner, known only from its profile, which isn't loaded yet.
+    edit(viewer, output, "deploy done", 1700000020),
+    eventDto(await ownedProfile(bot, viewer)),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      return Promise.resolve(
+        stored.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const { result } = renderHook(() =>
+      useSearchMessages(owner.session, "deploy"),
+    );
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    await act(async () => wire.next().respond([friday, kept, agent, output]));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.messages.map(({ text }) => text)).toEqual([
+      "deploy Monday",
+      "deploy kept",
+      "deploy final",
+      "deploy done",
+    ]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("shows one page when the wider first read exceeds the read budget", async () => {
   const viewer = keypair();
   const relay = keypair();
@@ -489,5 +570,185 @@ it("sends search_from: people across pages only when the relay advertises buzz-s
   } finally {
     cleanup();
     legacy.dispose();
+  }
+});
+
+it("narrows each page here when there are more direct messages than one read can name", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(wire.transport);
+  const ids = Array.from({ length: 2049 }, (_, index) => `dm-${index}`);
+  const scopes: unknown[] = [];
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      get: (id: string) => ({
+        id,
+        name: id,
+        channelType: id.startsWith("dm-") ? "dm" : "stream",
+      }),
+    },
+    readPage: async (
+      read: readonly { kinds?: readonly number[]; "#h"?: readonly string[] }[],
+    ) => {
+      if (read[0]?.kinds?.includes(40003)) return { events: [], relayCount: 0 };
+      scopes.push(read[0]?.["#h"]);
+      return {
+        events: [
+          eventDto(message(viewer, "crew", "deploy in a channel", 1700000002)),
+          eventDto(message(viewer, "dm-7", "deploy in a DM", 1700000001)),
+        ],
+        relayCount: 2,
+      };
+    },
+  } as unknown as typeof owner.session;
+  try {
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        session,
+        "deploy is:dm",
+        undefined,
+        undefined,
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, directMessages: ids },
+      ),
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    expect(result.current.messages[0]?.channelId).toBe("dm-7");
+    expect(scopes).toEqual([undefined]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("scopes a direct message search to every conversation, past any still only cached", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(wire.transport);
+  const ids = Array.from({ length: 300 }, (_, index) => `dm-${index}`);
+  const resolved: (readonly string[])[] = [];
+  const filters: unknown[] = [];
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      get: (id: string) => ({
+        id,
+        name: id,
+        channelType: "dm" as const,
+        // The relay answers for all but the last, which stays cached.
+        ...(resolved.flat().includes(id) && id !== "dm-299"
+          ? {}
+          : { cached: true as const }),
+      }),
+      resolve: async (batch: readonly string[]) => {
+        resolved.push(batch);
+      },
+    },
+    readPage: async (read: readonly { kinds?: readonly number[] }[]) => {
+      if (read[0]?.kinds?.includes(40003)) return { events: [], relayCount: 0 };
+      filters.push(read);
+      return {
+        events: [eventDto(message(viewer, "dm-150", "deploy", 1700000000))],
+        relayCount: 1,
+      };
+    },
+  } as unknown as typeof owner.session;
+  try {
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        session,
+        "deploy is:dm",
+        undefined,
+        undefined,
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, directMessages: ids },
+      ),
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    expect(resolved.map(({ length }) => length)).toEqual([128, 128, 44]);
+    expect(filters).toEqual([
+      [expect.objectContaining({ "#h": ids.slice(0, -1) })],
+    ]);
+    expect(result.current.error).toBeUndefined();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("finishes loading more of a reopened search when the agent list changes", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      return Promise.resolve(
+        discovery.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  const search = (
+    agents: ReadonlyMap<string, string>,
+    kept?: ReturnType<typeof useSearchMessages>["found"],
+  ) =>
+    useSearchMessages(
+      owner.session,
+      "deploy",
+      undefined,
+      undefined,
+      agents,
+      "relevance",
+      1,
+      noConstraints,
+      kept,
+    );
+  const hits = (from: number, count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      message(viewer, "crew", `deploy ${from + index}`, 1700000000 - index),
+    );
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const first = renderHook(() => search(new Map()));
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    await act(async () => wire.next().respond(hits(0, PAGE_SIZE)));
+    await waitFor(() => expect(first.result.current.hasMore).toBe(true));
+    const kept = first.result.current.found;
+    first.unmount();
+
+    const { result, rerender } = renderHook(
+      ({ agents }) => search(agents, kept),
+      { initialProps: { agents: new Map<string, string>() } },
+    );
+    expect(result.current.messages).toHaveLength(PAGE_SIZE);
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    rerender({ agents: new Map([[keypair().pubkey, "Helper"]]) });
+    await act(async () => wire.next().respond(hits(PAGE_SIZE, 2)));
+    await waitFor(() => expect(result.current.loadingMore).toBe(false));
+    expect(result.current.messages).toHaveLength(PAGE_SIZE + 2);
+  } finally {
+    cleanup();
+    owner.dispose();
   }
 });

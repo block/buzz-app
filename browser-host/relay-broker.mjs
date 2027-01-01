@@ -74,7 +74,7 @@ import {
   workflowRunsPath,
   workflowReadText,
 } from "../src/features/workflows/http.ts";
-import { decodeAgentObserver } from "./agent-observer.mjs";
+import { createAgentObserverDecoder } from "./agent-observer.mjs";
 import { openArchive } from "./archive.mjs";
 import { observerGeneration } from "../src/features/agents/observer.ts";
 import {
@@ -434,6 +434,14 @@ async function relayAuthority(fetch, relay, signal) {
     directMessageAgents:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-dm-agents"),
+    // The relay keeps groups: open `group` channels of people.
+    groups:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-groups"),
+    // Group owners and admins may set a handle and make the group mentionable.
+    mentionableGroups:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-mentionable-groups"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
@@ -1897,6 +1905,8 @@ export function relayBrokerPlugin({
               channelIdentity: currentAuthority.channelIdentity,
               membershipAuthority: currentAuthority.membershipAuthority,
               directMessageAgents: currentAuthority.directMessageAgents,
+              groups: currentAuthority.groups,
+              mentionableGroups: currentAuthority.mentionableGroups,
               readState: true,
               activityApi: currentAuthority.activityApi === true,
               activityCarryState: currentAuthority.activityCarryState === true,
@@ -2264,6 +2274,7 @@ export function relayBrokerPlugin({
             res.useChunkedEncodingByDefault = false;
             res.writeHead(200, {
               "X-Buzz-Live-ID": streamId,
+              "X-Buzz-Live-Verified": "1",
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-store",
               Connection: "close",
@@ -2465,6 +2476,7 @@ export function relayBrokerPlugin({
             };
             // Discovery that fails here leaves the default overlap.
             const { liveLag } = await getAuthority(relay).catch(() => ({}));
+            const observerDecoder = createAgentObserverDecoder(key, viewer);
             const traffic = subscribeRelayTraffic(
               relay.replace(/^http/, "ws"),
               async (event) => finalizeEvent(event, key),
@@ -2479,16 +2491,44 @@ export function relayBrokerPlugin({
                     });
                 },
                 presence: (event) => write("presence", event),
-                telemetry: (event, generation) => {
-                  if (res.destroyed) return;
-                  try {
-                    write("observer", {
-                      frame: decodeAgentObserver(event, key, viewer),
-                      generation,
+                telemetry: (items) => {
+                  if (res.destroyed || !items.length) return;
+                  // Keep each SSE frame well under broker-live's 8 MiB MAX_FRAME.
+                  const maxBatchBytes = 2 * 1024 * 1024;
+                  let groupGeneration;
+                  let groupBytes = 0;
+                  let frames = [];
+                  const flushGroup = () => {
+                    if (!frames.length) return;
+                    write("observer-batch", {
+                      frames,
+                      generation: groupGeneration,
                     });
-                  } catch {
-                    // Rejected telemetry cannot break chat or leak payloads in logs.
+                    frames = [];
+                    groupBytes = 0;
+                  };
+                  for (const item of items) {
+                    if (res.destroyed) return;
+                    let frame;
+                    try {
+                      frame = observerDecoder.decode(item.event);
+                    } catch {
+                      // Rejected telemetry cannot break chat or leak payloads in logs.
+                      continue;
+                    }
+                    // Worst-case JSON.stringify expansion is 6x per UTF-16 code unit.
+                    const frameBytes = frame.plaintext.length * 6 + 256;
+                    if (
+                      frames.length &&
+                      (item.generation !== groupGeneration ||
+                        groupBytes + frameBytes > maxBatchBytes)
+                    )
+                      flushGroup();
+                    groupGeneration = item.generation;
+                    frames.push(frame);
+                    groupBytes += frameBytes;
                   }
+                  flushGroup();
                 },
                 state: (state) =>
                   writeState({
@@ -2557,6 +2597,7 @@ export function relayBrokerPlugin({
               knownRoutes.clear();
               res.off("drain", flushState);
               traffic.dispose();
+              observerDecoder.clear();
               clearInterval(keepAlive);
               streams.delete(streamId);
               res.destroy();

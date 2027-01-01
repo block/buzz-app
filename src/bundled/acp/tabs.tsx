@@ -2,6 +2,7 @@
 // the screen where the owner confirms the exact launch before it can run.
 import {
   type FocusEvent,
+  useContext,
   useEffect,
   useReducer,
   useRef,
@@ -13,6 +14,12 @@ import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { useOpenTranscript } from "../../features/agents/OpenedConversation";
 import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
 import {
+  OpenTranscriptTab,
+  rowAt,
+  TranscriptSubview,
+  TranscriptTab,
+} from "../../features/agents/transcript-tab";
+import {
   COMMON_SETTINGS,
   type Setting,
   SettingConflict,
@@ -23,7 +30,7 @@ import type {
   AgentCreateProps,
   AgentViewProps,
 } from "../../features/agents/service";
-import { PanelSubview } from "../../features/panels/PanelSubview";
+import type { AgentKey } from "../../features/agents/membership";
 import { useClockFormat } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -42,7 +49,7 @@ import {
   shownValue,
   withPreset,
 } from "./config";
-import { READY } from "./harness";
+import { READY, type SignInNeeded } from "./harness";
 import { type ModelCache, picks } from "./models";
 import { CUSTOM, preset, PRESETS } from "./presets";
 
@@ -289,11 +296,20 @@ function ModelFields({
 
 export function createTabs({
   check,
+  signIn,
   cache,
   runtime,
 }: Readonly<{
   /** Starts the saved, confirmed harness once and says what it found. */
-  check(config: Config): Promise<string>;
+  check(config: Config): Promise<string | SignInNeeded>;
+  /** Signs the owner in to the saved harness; settles once the harness
+   * answers or `signal` aborts. */
+  signIn(
+    agent: AgentKey,
+    config: Config,
+    methodId: string,
+    signal: AbortSignal,
+  ): Promise<void>;
   cache: ModelCache;
   runtime: TabsRuntime;
 }>) {
@@ -310,7 +326,7 @@ export function createTabs({
         <Select
           label="Harness"
           variant="field"
-          value={value.preset}
+          value={preset(value.preset)?.id ?? CUSTOM}
           disabled={disabled}
           groups={PRESET_GROUPS}
           onValueChange={(id) => onChange(withPreset(value, id))}
@@ -409,7 +425,45 @@ export function createTabs({
       setConfirming(undefined);
     const [confirmError, setConfirmError] = useState("");
     const [checking, setChecking] = useState(false);
-    const [checked, setChecked] = useState<{ ready: boolean; text: string }>();
+    const [lastCheck, setChecked] = useState<{
+      /** The saved launch it checked; another one's result is stale. */
+      launch: string;
+      ready: boolean;
+      text: string;
+      signIn?: SignInNeeded["signIn"];
+    }>();
+    // The sign-in running now, cancelled when the launch changes or the tab
+    // closes, so it never reports on another one.
+    const signing = useRef<
+      { launch: string; controller: AbortController } | undefined
+    >(undefined);
+    // The method signing in now, and whether its Cancel has been pressed.
+    const [signingWith, setSigningWith] = useState<string>();
+    const signingIn = signingWith !== undefined;
+    const [cancelling, setCancelling] = useState(false);
+    const [signInError, setSignInError] = useState("");
+    const [signInStatus, setSignInStatus] = useState("");
+    // The method whose button takes focus back once Cancel has gone.
+    const signInRow = useRef<HTMLDivElement>(null);
+    const [refocus, setRefocus] = useState<string>();
+    useEffect(() => {
+      if (refocus === undefined) return;
+      signInRow.current
+        ?.querySelector<HTMLElement>(`[data-sign-in="${CSS.escape(refocus)}"]`)
+        ?.focus();
+      setRefocus(undefined);
+    }, [refocus]);
+    const savedLaunch = launchOf(saved);
+    // A sign-in also ends when the confirmation of its launch changes.
+    const signingKey = `${savedLaunch}\n${saved.approval}`;
+    const checked = lastCheck?.launch === savedLaunch ? lastCheck : undefined;
+    useEffect(
+      () => () => {
+        if (signing.current?.launch === signingKey)
+          signing.current.controller.abort(new Error("Sign-in was cancelled"));
+      },
+      [signingKey],
+    );
     // An edited field's problems wait until the owner leaves it or saves.
     const [left, setLeft] = useState<ReadonlySet<Part>>(new Set());
     const [submitted, setSubmitted] = useState(false);
@@ -421,6 +475,13 @@ export function createTabs({
     };
     // The env control to focus once rows re-render, after Add or Remove.
     const env = useRef<HTMLFieldSetElement>(null);
+    // After a sign-in works its button goes with the result; Check stays,
+    // and holds focus until it leaves, even while unsaved edits disable it.
+    const checkButton = useRef<HTMLButtonElement>(null);
+    const [focusCheck, setFocusCheck] = useState(false);
+    useEffect(() => {
+      if (focusCheck) checkButton.current?.focus();
+    }, [focusCheck]);
     const [focusing, setFocusing] = useState<string>();
     useEffect(() => {
       if (focusing === undefined) return;
@@ -461,7 +522,7 @@ export function createTabs({
       setSubmitted(true);
       // A Check still running would report on a launch no longer saved.
       // Identity hides the launch, so its problems can't block saving there.
-      if ((launch && found.length > 0) || checking) return;
+      if ((launch && found.length > 0) || checking || signingIn) return;
       const saved = await form.submit(async () =>
         (await approved(edited)) ? edited : { ...edited, approval: "" },
       );
@@ -488,13 +549,77 @@ export function createTabs({
     const runCheck = async () => {
       setChecking(true);
       setChecked(undefined);
+      setSignInError("");
+      setSignInStatus("");
       try {
-        const text = await check(saved);
-        setChecked({ ready: text === READY, text });
+        const result = await check(saved);
+        setChecked(
+          typeof result === "string"
+            ? { launch: savedLaunch, ready: result === READY, text: result }
+            : {
+                launch: savedLaunch,
+                ready: false,
+                text: `${
+                  result.signIn.length > 0
+                    ? "Sign in before this harness can run."
+                    : "This harness couldn't open a session. You may need to sign in with its own command."
+                } ${result.reason}`.trim(),
+                signIn: result.signIn,
+              },
+        );
       } catch (reason) {
-        setChecked({ ready: false, text: message(reason) });
+        setChecked({
+          launch: savedLaunch,
+          ready: false,
+          text: message(reason),
+        });
       } finally {
         setChecking(false);
+      }
+    };
+    const runSignIn = async (methodId: string) => {
+      const controller = new AbortController();
+      const run = { launch: signingKey, controller };
+      signing.current = run;
+      setFocusCheck(false);
+      setSigningWith(methodId);
+      setSignInError("");
+      setSignInStatus("Waiting for you to finish signing in…");
+      let succeeded = false;
+      try {
+        await signIn(props.agent.key, saved, methodId, controller.signal);
+        // Check again only for the launch and tab that signed in.
+        if (!controller.signal.aborted) {
+          succeeded = true;
+          const active = document.activeElement;
+          if (
+            !active ||
+            active === document.body ||
+            signInRow.current?.contains(active)
+          )
+            setFocusCheck(true);
+          void runCheck();
+        }
+      } catch (reason) {
+        if (!controller.signal.aborted) setSignInError(message(reason));
+      } finally {
+        if (signing.current === run) {
+          signing.current = undefined;
+          setSigningWith(undefined);
+          setCancelling(false);
+          setSignInStatus(
+            controller.signal.aborted ? "Sign-in cancelled." : "",
+          );
+          // Only from Cancel: someone who moved on keeps their place.
+          const active = document.activeElement;
+          if (
+            !succeeded &&
+            (!active ||
+              active === document.body ||
+              active.hasAttribute("data-sign-in-cancel"))
+          )
+            setRefocus(methodId);
+        }
       }
     };
     const removeRow = (index: number) => {
@@ -507,7 +632,11 @@ export function createTabs({
       );
     };
     return (
-      <SettingsForm form={form} onSubmit={submit} disabled={checking}>
+      <SettingsForm
+        form={form}
+        onSubmit={submit}
+        disabled={checking || signingIn}
+      >
         {identity && settingsHost?.typeControl?.(form.configChanged)}
         {launch && (
           <>
@@ -523,6 +652,14 @@ export function createTabs({
                 to fill in its command, then save and confirm it.
               </p>
             )}
+            {!saved.command &&
+              saved.preset !== CUSTOM &&
+              !preset(saved.preset) && (
+                <p role="status">
+                  This agent uses a harness this version of Buzz doesn't list.
+                  Update Buzz, or enter its command.
+                </p>
+              )}
             <SettingConflict
               form={form}
               group="command"
@@ -531,7 +668,7 @@ export function createTabs({
             <Select
               label="Harness"
               variant="field"
-              value={draft.preset}
+              value={preset(draft.preset)?.id ?? CUSTOM}
               groups={PRESET_GROUPS}
               onValueChange={choosePreset}
             />
@@ -689,9 +826,66 @@ export function createTabs({
                 <p role="status">{checked.text}</p>
               ) : (
                 <p role="alert" className="buzz-field-error">
-                  Check failed: {checked.text}
+                  {checked.signIn
+                    ? checked.text
+                    : `Check failed: ${checked.text}`}
                 </p>
               ))}
+            {checked?.signIn && checked.signIn.length > 0 && (
+              <>
+                {signInError && (
+                  <p role="alert" className="buzz-field-error">
+                    Sign-in failed: {signInError}
+                  </p>
+                )}
+                {/* Mounted empty with the methods, so its first text is
+                    announced. */}
+                <p role="status" className="empty:absolute">
+                  {signInStatus}
+                </p>
+                <div ref={signInRow} className="flex flex-wrap gap-2">
+                  {checked.signIn.map((method) => (
+                    <Button
+                      key={method.id}
+                      data-sign-in={method.id}
+                      // The pressed one stays focusable while it waits; the
+                      // others leave Tab's way to Cancel until it ends. Then
+                      // each takes focus back from Cancel even when disabled.
+                      loading={signingWith === method.id}
+                      focusableWhenDisabled={
+                        !signingIn || signingWith === method.id
+                      }
+                      disabled={
+                        form.unavailable ||
+                        configChanged ||
+                        !current ||
+                        busy ||
+                        checking ||
+                        (signingIn && signingWith !== method.id)
+                      }
+                      title={method.description}
+                      onClick={() => void runSignIn(method.id)}
+                    >
+                      Sign in: {method.name}
+                    </Button>
+                  ))}
+                  {signingIn && (
+                    <Button
+                      data-sign-in-cancel
+                      loading={cancelling}
+                      onClick={() => {
+                        setCancelling(true);
+                        signing.current?.controller.abort(
+                          new Error("Sign-in was cancelled"),
+                        );
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
             <div className="flex gap-2">
               <Button
                 disabled={
@@ -711,7 +905,16 @@ export function createTabs({
               </Button>
               <Button
                 loading={checking}
-                disabled={form.unavailable || configChanged || !current || busy}
+                disabled={
+                  form.unavailable ||
+                  configChanged ||
+                  !current ||
+                  busy ||
+                  signingIn
+                }
+                ref={checkButton}
+                focusableWhenDisabled={focusCheck || undefined}
+                onBlur={() => setFocusCheck(false)}
                 onClick={runCheck}
               >
                 Check
@@ -789,13 +992,17 @@ export function createTabs({
           row.root === root,
       );
     const from = conversation && (at(conversation.rootId) ?? at());
+    const tab = useContext(TranscriptTab);
+    const openTab = useContext(OpenTranscriptTab);
     const transcript = useOpenTranscript(
       conversation,
       label,
-      initialTranscript && { initial: from, ...initialTranscript },
+      tab
+        ? undefined
+        : initialTranscript && { initial: from, ...initialTranscript },
       close,
     );
-    const shown = transcript.open;
+    const shown = tab ? rowAt(rows, tab.address) : transcript.open;
     const open = shown?.key;
     // Read again once the open conversation's session changes, and as its
     // work starts and ends: never on a timer, since each read starts a
@@ -804,7 +1011,9 @@ export function createTabs({
     const working = openRow?.status === "Working";
     return (
       <>
-        {rows.length ? (
+        {tab ? (
+          !shown && <p>This transcript isn't available here right now.</p>
+        ) : rows.length ? (
           <fieldset aria-label="Conversations" className="grid gap-2">
             {replays === false && (
               <p>This harness can't replay its transcripts.</p>
@@ -820,7 +1029,9 @@ export function createTabs({
                   {replays !== false && row.replayable && (
                     <Button
                       variant="ghost"
-                      onClick={() => transcript.show(row)}
+                      onClick={() => {
+                        if (!openTab(row)) transcript.show(row);
+                      }}
                     >
                       Transcript
                     </Button>
@@ -833,7 +1044,7 @@ export function createTabs({
           <p>No conversations on this device yet.</p>
         )}
         {shown && (
-          <PanelSubview
+          <TranscriptSubview
             key={shown.key}
             title={openRow ? label(shown) : "Transcript"}
             backLabel="Back to profile"
@@ -864,7 +1075,7 @@ export function createTabs({
             ) : (
               <p>You can't read this conversation right now.</p>
             )}
-          </PanelSubview>
+          </TranscriptSubview>
         )}
       </>
     );

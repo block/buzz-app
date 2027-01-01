@@ -69,7 +69,11 @@ const question = {
 } as const;
 /** The editable fields of a watch, as watch_add and watch_update take them. */
 const watchFields = {
-  name: str,
+  name: {
+    ...str,
+    description:
+      "Optional name for event watches and source subscriptions. Omit for timers.",
+  },
   enabled: bool,
   provider: {
     ...str,

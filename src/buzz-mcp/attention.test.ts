@@ -232,7 +232,10 @@ describe("the tool list", () => {
       expect(
         ATTENTION_TOOLS.find((tool) => tool.name === name)?.inputSchema
           .properties,
-      ).toHaveProperty("classifier");
+      ).toMatchObject({
+        classifier: expect.anything(),
+        name: { description: expect.stringMatching(/timer/i) },
+      });
   });
 
   it("passes wake calls to the host, scoped, and reports its refusals", async () => {

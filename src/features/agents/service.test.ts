@@ -22975,6 +22975,8 @@ async function unreadList(
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let failing = true;
   let count = 0;
+  /** For each read, whether the session was told not to retry it. */
+  const once: (boolean | undefined)[] = [];
   // The top of each jittered wait.
   const jitter = vi.spyOn(Math, "random");
   // Held until setup is done, so its list refresh does not read alongside it.
@@ -22992,6 +22994,7 @@ async function unreadList(
       read.mockImplementation((filters, settings) => {
         if (!filters[0]?.kinds?.includes(30177))
           return previous(filters, settings);
+        once.push(settings?.once);
         if (++count === 1) return first;
         return failing ? Promise.reject(error) : previous(filters, settings);
       });
@@ -23004,6 +23007,7 @@ async function unreadList(
   return {
     ...f,
     reads: () => count,
+    once,
     answer: (ok = true) => {
       failing = !ok;
     },
@@ -23058,6 +23062,8 @@ it("does not retry a failed reread of a loaded agent list", async () => {
   f.recover(false);
   await f.wait(60_000);
   expect(f.reads()).toBe(3);
+  // The session retries only the reread: the unloaded list has its own retry.
+  expect(f.once).toEqual([true, true, false]);
 });
 
 it("reads the agent list again for a gap reported while a first read follows an earlier gap", async () => {

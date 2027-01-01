@@ -108,7 +108,12 @@ test("all reactor names wrap and remain reachable with pointer and keyboard", as
         .poll(() => people.evaluate((el) => el.scrollTop))
         .toBeGreaterThan(0);
       await expect(preview).toBeVisible();
+      // Focus reveals the message toolbar, which can open under a resting
+      // pointer and end the hover. Leave first, so the keyboard opens it alone.
+      await page.mouse.move(0, 0);
+      await expect(preview).toBeHidden();
       await group.focus();
+      await expect(people).toBeVisible();
       await page.keyboard.press("Tab");
       await expect(people).toBeFocused();
       await page.keyboard.press("ControlOrMeta+End");

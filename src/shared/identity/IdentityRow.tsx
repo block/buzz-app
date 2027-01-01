@@ -1,5 +1,11 @@
 import { npubEncode } from "nostr-tools/nip19";
-import { type ComponentProps, useId, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { CheckIcon, CopyIcon } from "../design-system/icons";
 import { IconButton } from "../design-system/ui/IconButton";
 import { useToastNotification } from "../design-system/ui/Toast";
@@ -19,6 +25,7 @@ export function IdentityRow({
   isAgent = false,
   keyLabel = formatPublicKey(pubkey),
   detail,
+  extra,
 }: {
   pubkey: string;
   name: string;
@@ -26,6 +33,8 @@ export function IdentityRow({
   isAgent?: boolean | undefined;
   keyLabel?: string | undefined;
   detail?: string | undefined;
+  /** More of the profile, shown in the preview below the npub so it can't hide it. */
+  extra?: ReactNode;
 }) {
   const previewId = useId();
   const descriptionId = useId();
@@ -37,7 +46,9 @@ export function IdentityRow({
   const npub = npubEncode(pubkey);
   const content = (
     <span ref={anchor} className="inline-flex max-w-full align-middle">
+      {/* `responsive` caps the text column so a long name truncates in place. */}
       <ChoiceRow
+        responsive
         leading={
           <Avatar
             alt=""
@@ -97,7 +108,7 @@ export function IdentityRow({
             shape={isAgent ? "squircle" : "circle"}
           />
           <div className="min-w-0">
-            <div className="text-label wrap-anywhere">{name}</div>
+            <div className="text-label line-clamp-2 wrap-anywhere">{name}</div>
             <div className="text-body-sm text-subtle">
               {isAgent ? "Agent" : "Person"}
               {detail ? ` · ${detail}` : ""}
@@ -132,6 +143,7 @@ export function IdentityRow({
           />
           {status}
         </div>
+        {extra}
       </PreviewCard>
     </>
   );

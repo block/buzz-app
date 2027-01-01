@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -10,10 +10,20 @@ import type {
   BackfillControlDto,
   BackfillDto,
   BackfillState,
-  StaffOutcome,
+  CommandDto,
   StaffRequest,
 } from "../../features/relay-staff/contract";
-import { describe, useRead, useSession, useWrite } from "./session";
+import { startReceipt } from "../../features/relay-staff/contract";
+import {
+  AWAITING,
+  pendingAnswer,
+  proposal,
+  useCommands,
+  usePending,
+  type Proposal,
+} from "./Approvals";
+import { LastWrite } from "./recovery";
+import { useRead, useSession, useWrite } from "./session";
 import { absoluteTime, Fact, Loaded, time } from "./ui";
 
 type Control = Extract<StaffRequest, { route: "controlBackfill" }>;
@@ -60,6 +70,39 @@ const OUTCOMES: Record<BackfillControlDto["outcome"], string> = {
   failure: "validation failed",
   current_state: "no validation result",
 };
+/**
+ * One settled control as a status line; a failed start is an alert with the
+ * relay's diagnostic.
+ */
+function ControlResult({
+  what,
+  result: { outcome, detail, replayed },
+  children,
+}: {
+  what: string;
+  result: BackfillControlDto;
+  children?: ReactNode;
+}) {
+  const failed = outcome === "failed";
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        className={
+          failed
+            ? "flex items-center gap-1.5 text-body-sm text-danger"
+            : "text-body-sm"
+        }
+        role={failed ? "alert" : "status"}
+      >
+        {failed && <WarningCircleIcon />} {what}: {OUTCOMES[outcome]}
+        {detail ? ` (${detail})` : ""}
+        {replayed ? ". This repeats an earlier answer." : "."}
+      </p>
+      {children}
+    </div>
+  );
+}
+
 /** Start and Validate run the definition, which another build may lack. */
 const NEEDS_BUILD = new Set<BackfillAction>(["start", "validate"]);
 const NOT_IN_BUILD = "This relay's build does not include this backfill";
@@ -73,9 +116,40 @@ const NOT_IN_BUILD = "This relay's build does not include this backfill";
 export function Backfills() {
   const { context } = useSession();
   const [list, reload] = useRead({ route: "listBackfills" }, [context]);
-  const write = useWrite<Control>("backfills", () => reload());
+  const commands = useCommands();
+  const write = useWrite<Control>("backfills", (outcome) => {
+    reload();
+    if (!outcome.ok) commands.recheck(outcome.failure);
+  });
+  /** Start goes through the command API, which may hold it for approval. */
+  const start = useWrite<Proposal>("backfillStart", (outcome) => {
+    reload();
+    if (outcome.ok) commands.reload();
+    else commands.recheck(outcome.failure);
+  });
+  const pending = usePending();
+  const answered = pendingAnswer(start.held);
+  const proposed = answered && pending.has(answered) ? answered : null;
+  // Once the proposal is over, its result is on the backfill's row.
+  const [shownProposal, setShownProposal] = useState(proposed);
+  useEffect(() => {
+    if (proposed === shownProposal) return;
+    if (shownProposal) reload();
+    setShownProposal(proposed);
+  }, [proposed, shownProposal, reload]);
+  /** Backfills with a start awaiting approval, whoever proposed it. */
+  const awaiting = new Set(
+    [...pending.values()].flatMap((command) =>
+      command.kind === "backfill_start" ? [command.intent.id as string] : [],
+    ),
+  );
+  const refresh = () => {
+    reload();
+    commands.reload();
+  };
   const [starting, setStarting] = useState<string | null>(null);
-  const locked = write.busy || write.frozen !== null;
+  const locked =
+    write.busy || write.frozen !== null || start.busy || start.frozen !== null;
   // A refresh that shows the held validation's verdict ends it.
   const { frozen, busy, release } = write;
   const held = frozen?.action === "validate" && !busy ? frozen : null;
@@ -101,10 +175,49 @@ export function Backfills() {
     <div className="flex flex-col gap-4">
       {/* One stable place above the list, so a reload never remounts it and
           focus stays on Send again. */}
-      <LastControl write={write} />
+      <LastWrite
+        write={write}
+        what={(sent) => `${LABELS[sent.action]} ${sent.id}`}
+        success={(value, sent, recovery) => (
+          <ControlResult
+            what={`${LABELS[sent.action]} ${sent.id}`}
+            result={value as BackfillControlDto}
+          >
+            {recovery}
+          </ControlResult>
+        )}
+      />
+      <LastWrite
+        write={start}
+        what={(sent) => `Start ${startOf(sent)}`}
+        success={(value, sent, recovery) => {
+          const command = value as CommandDto;
+          const what = `Start ${startOf(sent)}`;
+          const receipt = startReceipt(command);
+          if (receipt)
+            return (
+              <ControlResult what={what} result={receipt}>
+                {recovery}
+              </ControlResult>
+            );
+          // A proposal no longer pending shows its result on the row.
+          if (command.status === "pending" && proposed !== command.id)
+            return null;
+          return (
+            <p className="text-body-sm" role="status">
+              {what}:{" "}
+              {command.status === "pending"
+                ? AWAITING
+                : command.status === "executed"
+                  ? "done."
+                  : "cancelled."}
+            </p>
+          );
+        }}
+      />
       <Loaded
         read={list}
-        onRetry={reload}
+        onRetry={refresh}
         unsupportedText="This relay doesn't support backfills yet."
       >
         {({ backfills }) => (
@@ -114,7 +227,7 @@ export function Backfills() {
                 Progress counts only committed work. A backfill has no known
                 total.
               </p>
-              <Button size="sm" variant="ghost" onClick={reload}>
+              <Button size="sm" variant="ghost" onClick={refresh}>
                 Refresh
               </Button>
             </div>
@@ -130,9 +243,12 @@ export function Backfills() {
                       const missing =
                         NEEDS_BUILD.has(action) && !backfill.inBuild;
                       const loading =
-                        write.busy &&
-                        write.frozen?.id === backfill.id &&
-                        write.frozen.action === action;
+                        (write.busy &&
+                          write.frozen?.id === backfill.id &&
+                          write.frozen.action === action) ||
+                        (action === "start" &&
+                          start.busy &&
+                          startOf(start.frozen) === backfill.id);
                       return (
                         <Button
                           key={action}
@@ -142,7 +258,12 @@ export function Backfills() {
                           title={missing ? NOT_IN_BUILD : undefined}
                           // The loading button keeps focus; a missing one
                           // stays focusable so its tooltip can open.
-                          disabled={(locked && !loading) || missing}
+                          disabled={
+                            (locked && !loading) ||
+                            missing ||
+                            (action === "start" &&
+                              (commands.resolving || awaiting.has(backfill.id)))
+                          }
                           focusableWhenDisabled={missing || undefined}
                           loading={loading}
                           onClick={() =>
@@ -162,20 +283,38 @@ export function Backfills() {
             {starting && (
               <AlertDialog
                 title={`Start ${starting}?`}
-                description="The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                description={
+                  commands.unknown
+                    ? "If this relay requires a second operator, this start waits for their approval in Approvals and the rows to change are captured then. Otherwise the relay captures them now and starts writing them. You can pause it later, but not undo it."
+                    : commands.dual
+                      ? "A second operator must approve this start in Approvals. The relay captures the rows to change at that approval and starts writing them. You can pause it later, but not undo it."
+                      : "The relay captures the rows to change now and starts writing them. You can pause it later, but not undo it."
+                }
                 onClose={() => setStarting(null)}
                 actions={
                   <>
                     <Button onClick={() => setStarting(null)}>Cancel</Button>
                     <Button
                       variant="primary"
+                      disabled={commands.resolving || awaiting.has(starting)}
                       onClick={() => {
                         const id = starting;
                         setStarting(null);
-                        run(id, "start");
+                        if (commands.viaCommands)
+                          start.run(
+                            proposal({
+                              kind: "backfill_start",
+                              intent: { id },
+                            }),
+                          );
+                        else run(id, "start");
                       }}
                     >
-                      Start
+                      {commands.unknown
+                        ? "Submit"
+                        : commands.dual
+                          ? "Propose"
+                          : "Start"}
                     </Button>
                   </>
                 }
@@ -193,70 +332,8 @@ const actions = (backfill: BackfillDto) =>
     (action) => action !== "validate" || backfill.startedAt !== null,
   );
 
-/**
- * The last action's result, for the backfill it names. One the relay did not
- * confirm, or a validation still running, stays held: Send again repeats its
- * request ID, Discard gives it up. While Send again is in flight the last
- * result stays shown, so focus and context stay where they were.
- */
-function LastControl({
-  write,
-}: {
-  write: ReturnType<typeof useWrite<Control>>;
-}) {
-  const { held, busy, frozen } = write;
-  const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Control }>(null);
-  // Remember the last settled answer once it is on screen, so a resend can
-  // keep showing it while it is in flight.
-  useEffect(() => {
-    if (!busy && held?.outcome && held.sent)
-      last.current = { outcome: held.outcome, sent: held.sent };
-  }, [busy, held]);
-  const resending = busy && last.current?.sent.requestId === frozen?.requestId;
-  const shown = busy ? (resending ? last.current : null) : held;
-  const outcome = shown?.outcome;
-  const sent = shown?.sent;
-  if (!outcome || !sent) return null;
-  const what = `${LABELS[sent.action]} ${sent.id}`;
-  const recovery = frozen && (
-    <>
-      <Button size="sm" loading={busy} onClick={() => write.run()}>
-        Send again
-      </Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={write.discard}>
-        Discard
-      </Button>
-    </>
-  );
-  if (outcome.ok) {
-    const {
-      outcome: result,
-      detail,
-      replayed,
-    } = outcome.value as BackfillControlDto;
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-body-sm" role="status">
-          {what}: {OUTCOMES[result]}
-          {detail ? ` (${detail})` : ""}
-          {replayed ? ". This repeats an earlier answer." : "."}
-        </p>
-        {recovery}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p
-        className="flex items-center gap-1.5 text-body-sm text-danger"
-        role="alert"
-      >
-        <WarningCircleIcon /> {what}: {describe(outcome.failure)}
-      </p>
-      {recovery}
-    </div>
-  );
-}
+const startOf = (write: Proposal | null) =>
+  write?.command.kind === "backfill_start" ? write.command.intent.id : null;
 
 /** A source position as the definition records it. */
 const position = (value: unknown) =>

@@ -1,12 +1,14 @@
 import { useState } from "react";
 import {
   ChatCircleIcon,
+  CheckCircleIcon,
   FlagIcon,
   GlobeIcon,
   ShieldIcon,
   WrenchIcon,
   ArchiveIcon,
 } from "../../shared/design-system/icons";
+import { Approvals } from "./Approvals";
 import { Backfills } from "./Backfills";
 import { Backups } from "./Backups";
 import { CommunityPage, Communities } from "./Communities";
@@ -42,6 +44,11 @@ export const SCREENS = {
     title: "Backfills",
     icon: WrenchIcon,
     subtitle: "Run and check data backfills on",
+  },
+  approvals: {
+    title: "Approvals",
+    icon: CheckCircleIcon,
+    subtitle: "Approve or cancel operator commands waiting on",
   },
   backups: {
     title: "Backups",
@@ -80,6 +87,7 @@ export function Console({ screen }: { screen: Screen }) {
             )}
             {screen === "staff" && isOperator && <Operators />}
             {screen === "backfills" && isOperator && <Backfills />}
+            {screen === "approvals" && isOperator && <Approvals />}
             {screen === "backups" && isOperator && <Backups />}
           </>
         )}

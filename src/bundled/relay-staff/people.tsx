@@ -2,12 +2,14 @@ import { useProfiles } from "../../features/relay/react";
 import { createContext, useContext, useMemo } from "react";
 import type { Profile } from "../../features/relay/contracts";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
+import { ProfileLocalTime } from "../../features/profiles/ProfileLocalTime";
 import { IdentityRow } from "../../shared/identity/IdentityRow";
 import {
   canonicalPublicKey,
   formatPublicKey,
   publicKeyLabels,
 } from "../../shared/identity/public-key";
+import { UNSAFE_TEXT } from "../../features/relay-staff/contract";
 import { useSession } from "./session";
 import { shortKey } from "./ui";
 
@@ -48,7 +50,9 @@ export function usePeople(
       const value = snapshot.get(pubkey)?.name?.trim();
       // The profile source fills a nameless or malformed profile with the
       // key's hex prefix; that is not a name.
-      return value && value !== pubkey.slice(0, 10) ? value : undefined;
+      return value && value !== pubkey.slice(0, 10) && !UNSAFE_TEXT.test(value)
+        ? value
+        : undefined;
     };
     const label = (pubkey: string) =>
       labels.get(pubkey.toLowerCase()) ?? shortKey(pubkey);
@@ -116,7 +120,10 @@ export function PersonName({
   );
 }
 
-/** A person with avatar, short key and a preview that copies the full npub. */
+/**
+ * A person with avatar and short key. Hovering or focusing previews their
+ * profile on the administered relay, with the full npub to copy.
+ */
 export function Person({
   pubkey,
   detail,
@@ -137,7 +144,38 @@ export function Person({
       isAgent={!!found?.isAgent}
       keyLabel={label}
       detail={detail}
+      extra={found && <ProfileDetails profile={found} />}
     />
+  );
+}
+
+/** A self-published field, dropped when it holds control or bidirectional
+ * formatting characters. */
+const safe = (value: string | null | undefined) =>
+  value && !UNSAFE_TEXT.test(value) ? value : undefined;
+
+/** The profile fields the app's other previews show, from this relay. */
+function ProfileDetails({ profile }: { profile: Profile }) {
+  const { username, tz } = profile;
+  const nip05 = safe(profile.nip05);
+  // Line breaks are fine in a bio; other controls are not.
+  const about = safe(profile.about?.replace(/\r?\n/g, " "));
+  if (!username && !nip05 && !about && !tz) return null;
+  return (
+    <div className="mt-2 flex min-w-0 flex-col gap-1 text-caption text-secondary">
+      {username && <div className="wrap-anywhere">@{username}</div>}
+      {nip05 && (
+        <div className="truncate" title={nip05}>
+          {nip05}
+        </div>
+      )}
+      {about && (
+        <p className="line-clamp-4 text-body-sm wrap-anywhere text-primary">
+          {about}
+        </p>
+      )}
+      <ProfileLocalTime timeZone={tz} className="text-caption text-secondary" />
+    </div>
   );
 }
 

@@ -223,8 +223,11 @@ if that desktop app is up and running.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
   - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
-    and **Communities**, plus **Staff**, **Backfills** and **Backups** for operators. They
-    show only when the relay says you're staff and its admin host answers. If
+    and **Communities**, plus **Staff**, **Backfills**, **Backups** and **Approvals**
+    for operators. On a relay with one signer, a staff change or backfill start
+    runs right away. With two signers it waits in **Approvals** until an
+    operator other than the proposer approves it. These pages show only
+    when the relay says you're staff and its admin host answers. If
     they're missing, check that you can reach the admin host (it may need a
     VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
     everyone who can reach the admin host sees **Reports**, **Feedback** and

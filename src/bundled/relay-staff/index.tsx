@@ -29,7 +29,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
 
 /**
  * One Settings entry per screen, all sharing `staff`, so a held write and its
- * request id outlive moving between entries. Staff, Backfills and
+ * request id outlive moving between entries. Staff, Backfills,
  * Approvals and Backups are for operators only.
  */
 export function cards(

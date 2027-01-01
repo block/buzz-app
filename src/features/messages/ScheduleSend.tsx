@@ -387,7 +387,15 @@ function ScheduleTimeForm({
           onInteract={pinZone}
           direct={!!direct}
         />
-      ) : draft?.error ? null : (
+      ) : draft?.error ? (
+        <p
+          role="status"
+          aria-label="Send times"
+          className="text-body-sm text-subtle"
+        >
+          —
+        </p>
+      ) : (
         <FutureTimeSummary
           time={time}
           verb="Sends"

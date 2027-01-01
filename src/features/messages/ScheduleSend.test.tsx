@@ -800,6 +800,13 @@ it.each([
   await user.click(await screen.findByRole("menuitem", { name: /Pick date/ }));
   const picker = await screen.findByRole("dialog", { name: "Schedule send" });
   expect(within(picker).queryByRole("combobox")).toBeNull();
+  const input = within(picker).getByRole("textbox", { name: /time/i });
+  input.focus();
+  fireEvent.change(input, { target: { value: "16:" } });
+  expect(
+    within(picker).getByRole("status", { name: "Send times" }),
+  ).toBeVisible();
+  expect(within(picker).queryByRole("alert")).toBeNull();
 });
 
 it.each([
@@ -1132,6 +1139,8 @@ it("keeps the morning range error quiet while typing a future afternoon time", a
   expect(within(picker).queryByRole("alert")).toBeNull();
   fireEvent.change(input, { target: { value: "4:20 pm" } });
   expect(submit).toBeEnabled();
+  fireEvent.change(input, { target: { value: "4:20 am" } });
+  expect(input).toHaveAccessibleDescription(/window/);
 });
 
 it("reveals an unfinished time when resizing replaces the focused field", async () => {
@@ -1177,12 +1186,13 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
     "1260",
     "13:20 pm",
     "4:20 p",
-    "0220",
+    "2:20",
+    "2:20 am",
   ]) {
     input.focus();
     fireEvent.change(input, { target: { value } });
     expect(submit).toBeDisabled();
-    if (value !== "0220") {
+    if (value !== "2:20 am") {
       expect(screen.queryByRole("alert")).toBeNull();
       const summary = screen.getByRole("status", { name: "Send times" });
       expect(summary).toBeVisible();
@@ -1210,7 +1220,9 @@ it("requires an explicit offset for a repeated typed minute", async () => {
     /November 7/,
   );
   input.focus();
-  fireEvent.change(input, { target: { value: "0120" } });
+  fireEvent.change(input, { target: { value: "1:20" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(input, { target: { value: "1:20 am" } });
   expect(input).toHaveAccessibleDescription(/offset/);
   expect(submit).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Choose time" }));

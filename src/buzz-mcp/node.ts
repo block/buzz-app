@@ -18,6 +18,7 @@ import {
   artifactFrameFits,
   artifactFrameLimit,
 } from "../features/relay/artifact-event-limits.ts";
+import { readPublishReceipt } from "../features/relay/receipt";
 import { eventsDto } from "../features/relay/events";
 import {
   verifiedProfileDiscovery,
@@ -344,11 +345,16 @@ export function nodeClient(
     return json(await send(path, body, signal));
   }
 
-  async function json(response: Response) {
-    const text = await response.text();
-    if (!response.ok)
+  async function checkResponse(response: Response) {
+    if (!response.ok) {
+      const text = await response.text();
       throw new Error(`${response.status} ${text.slice(0, 300)}`.trim());
-    return JSON.parse(text) as unknown;
+    }
+  }
+
+  async function json(response: Response) {
+    await checkResponse(response);
+    return JSON.parse(await response.text()) as unknown;
   }
 
   function send(path: string, body: string, signal?: AbortSignal) {
@@ -376,12 +382,11 @@ export function nodeClient(
   }
 
   async function post(event: BuzzEvent) {
-    const reply = (await request("/events", JSON.stringify(event))) as {
-      accepted?: boolean;
-      message?: string;
-    };
-    if (!reply.accepted && !reply.message?.startsWith("duplicate"))
-      throw new Error(reply.message || "The community refused the event");
+    const response = await send("/events", JSON.stringify(event));
+    await checkResponse(response);
+    const reply = await readPublishReceipt(response, event.id);
+    if (!reply.accepted)
+      throw new Error(reply.message ?? "Relay rejected the message");
     return event;
   }
 

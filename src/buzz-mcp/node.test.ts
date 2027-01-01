@@ -26,11 +26,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith("/events")) stored.push(JSON.parse(String(init.body)));
-      const body = url.endsWith("/events")
-        ? { accepted: true }
-        : (response?.(init) ?? stored);
-      return new Response(JSON.stringify(body));
+      if (url.endsWith("/events")) {
+        const event = JSON.parse(String(init.body));
+        stored.push(event);
+        return Response.json({ event_id: event.id, accepted: true });
+      }
+      return Response.json(response?.(init) ?? stored);
     }),
   );
 });
@@ -44,6 +45,36 @@ const client = () =>
     root: "/",
   });
 const message = signed(owner, { kind: 9, content: "hi", tags: [["h", "c"]] });
+
+it.each([
+  [{ accepted: true }, undefined],
+  [{ accepted: true, message: "duplicate:" }, undefined],
+  [{ accepted: false, message: "blocked" }, "blocked"],
+  [
+    { accepted: false, message: "duplicate: reaction already exists" },
+    "duplicate: reaction already exists",
+  ],
+  [{ accepted: true, event_id: undefined }, "invalid delivery receipt"],
+  [{ accepted: true, event_id: "other" }, "invalid delivery receipt"],
+  [{ accepted: "true" }, "invalid delivery receipt"],
+  [{ message: "duplicate:" }, "invalid delivery receipt"],
+] as const)(
+  "checks the relay receipt %j before reporting a send",
+  async (receipt, error) => {
+    vi.mocked(fetch).mockImplementationOnce(async (_, init) => {
+      const { id } = JSON.parse(String(init?.body));
+      return Response.json({ event_id: id, ...receipt });
+    });
+    const result = client().publish({
+      kind: 9,
+      content: "hello",
+      tags: [["h", "c"]],
+    });
+    if (error) await expect(result).rejects.toThrow(error);
+    else await expect(result).resolves.toMatchObject({ content: "hello" });
+    expect(fetch).toHaveBeenCalledOnce();
+  },
+);
 
 it("returns verified events from a query", async () => {
   response = () => [message];

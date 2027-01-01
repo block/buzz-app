@@ -7,3 +7,19 @@ export function readReceiptText(response: Response): Promise<string> {
     tooLarge: "Relay delivery receipt exceeds the size limit",
   });
 }
+
+/** A successful HTTP response confirms only the event named in its receipt. */
+export async function readPublishReceipt(response: Response, id: string) {
+  const text = await readReceiptText(response);
+  const result = JSON.parse(text) as {
+    accepted?: unknown;
+    event_id?: unknown;
+    message?: unknown;
+  } | null;
+  if (result?.event_id !== id || typeof result.accepted !== "boolean")
+    throw new Error("Relay returned an invalid delivery receipt");
+  return {
+    accepted: result.accepted,
+    message: typeof result.message === "string" ? result.message : undefined,
+  };
+}

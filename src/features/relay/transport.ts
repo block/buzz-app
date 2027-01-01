@@ -40,7 +40,7 @@ import {
   type RepoGit,
 } from "../repos/git";
 import type { WorkflowHost } from "../workflows/host";
-import { readReceiptText } from "./receipt";
+import { readPublishReceipt } from "./receipt";
 import {
   ReadStateTimestampRejected,
   readStateRefusal,
@@ -1933,25 +1933,15 @@ export async function acceptPublish(response: Response, id: string) {
       `Relay delivery could not be confirmed (${response.status})`,
     );
   }
-  const text = await readReceiptText(response);
-  const result = JSON.parse(text) as {
-    accepted?: unknown;
-    event_id?: unknown;
-    message?: unknown;
-  };
-  if (result.event_id !== id || typeof result.accepted !== "boolean")
-    throw new Error("Relay returned an invalid delivery receipt");
+  const result = await readPublishReceipt(response, id);
   if (!result.accepted) {
-    const message =
-      typeof result.message === "string"
-        ? result.message
-        : "Relay rejected the message";
+    const message = result.message ?? "Relay rejected the message";
     // NIP-01: a rate limit asks the client to wait, not to give up.
     throw message.startsWith("rate-limited:")
       ? new PublishNotSent(message)
       : new PublishRejected(message);
   }
-  return typeof result.message === "string" ? result.message : "";
+  return result.message ?? "";
 }
 
 function recordServerTiming(

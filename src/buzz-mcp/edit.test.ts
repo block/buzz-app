@@ -36,6 +36,7 @@ function fixture(kind = 9) {
       published.push(event);
       if (accepted) latest = event;
       return Response.json({
+        event_id: event.id,
         accepted,
         message: accepted ? "" : "file not publishable by signer",
       });

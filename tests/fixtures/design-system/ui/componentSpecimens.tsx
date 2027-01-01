@@ -8,7 +8,9 @@ import { ValueChip } from "../../../../src/shared/design-system/ui/ValueChip";
 import { EmptyState } from "../../../../src/shared/design-system/ui/EmptyState";
 import {
   SchematicCard,
+  SchematicConversation,
   SchematicGrip,
+  SchematicMessage,
   SchematicPointer,
   SchematicRow,
   SchematicScene,
@@ -2548,6 +2550,13 @@ function SchematicSpecimen() {
     >
       <div className="w-full max-w-sm">
         <ResizeScene />
+        <SchematicScene>
+          <SchematicConversation>
+            <SchematicMessage />
+            <SchematicMessage length="long" tone="accent" motion="to-start" />
+            <SchematicMessage length="short" />
+          </SchematicConversation>
+        </SchematicScene>
       </div>
     </SpecimenFrame>
   );

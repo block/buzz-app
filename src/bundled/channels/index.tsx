@@ -2,7 +2,12 @@ import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import { symbols } from "@deepseek-ai/cordis";
 import { useRef, useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
-import { SeenContext, ToursContext, sidebarTourKey } from "./seen-context";
+import {
+  SeenContext,
+  ToursContext,
+  messagesLeftTourKey,
+  sidebarTourKey,
+} from "./seen-context";
 import { soloSidebarSource } from "./SoloSidebarSource";
 import { teamSidebarSource } from "./TeamSidebarSource";
 import { StartLinkedChat, canStartLinkedChatFrom } from "./StartLinkedChat";
@@ -14,6 +19,7 @@ import { ChannelsPage } from "./ChannelsPage";
 import { MEMBERSHIP_SECTION } from "../../features/communities/CommunityPickerItem";
 import type { ComponentProps } from "react";
 import type { SettingsCards } from "../../features/settings/service";
+import type { Tours } from "../../features/tours/service";
 import { ConversationWorkspace, PageTabs } from "./PageTabs";
 import { registerCanvas } from "./canvas-panel";
 import { registerPins } from "./pins-panel";
@@ -60,6 +66,12 @@ const unwrap = (value: unknown): unknown =>
 export const apply: PluginModule["apply"] = (ctx) => {
   // News for people who used the earlier sidebar; someone new starts tidy.
   ctx.reflect.get("tours")?.declare({ key: sidebarTourKey, kind: "whats-new" });
+  // After the sidebar's, for someone due both.
+  ctx.reflect.get("tours")?.declare({
+    key: messagesLeftTourKey,
+    kind: "whats-new",
+    priority: -1,
+  });
   ctx.reflect.get("sidebarSections")?.registerContext?.({
     id: "messages",
     page: "buzz.channels/channels",
@@ -259,6 +271,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         communities={ctx.communityReader}
         membership={membership}
         seen={ctx.reflect.get("seen")}
+        tours={ctx.reflect.get("tours")}
         claimsMessageLinks={() => claimsMessageLinks(ctx.pages)}
         claimsThreadOpens={() => claimsThreadOpens(ctx.pages)}
       />
@@ -270,8 +283,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
  * to open: the plugin that owns them can be turned off. */
 function ChannelsRoute({
   settingsCards,
+  tours,
   ...props
 }: ComponentProps<typeof ChannelsPage> & {
+  tours?: Tours | undefined;
   settingsCards: Pick<SettingsCards, "subscribe" | "has">;
 }) {
   const available = () => settingsCards.has(MEMBERSHIP_SECTION);
@@ -280,5 +295,13 @@ function ChannelsRoute({
     available,
     available,
   );
-  return <ChannelsPage {...props} communityInvites={communityInvites} />;
+  const steadySeen = useSteadyService(props.seen);
+  const steadyTours = useSteadyService(tours);
+  return (
+    <SeenContext.Provider value={steadySeen}>
+      <ToursContext.Provider value={steadyTours}>
+        <ChannelsPage {...props} communityInvites={communityInvites} />
+      </ToursContext.Provider>
+    </SeenContext.Provider>
+  );
 }

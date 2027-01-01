@@ -2,7 +2,7 @@ import { Children, type CSSProperties, type ReactNode, useState } from "react";
 import { HandGrabIcon, HandStopIcon, PointerIcon } from "../icons/index";
 
 /*
- * Schematic parts draw simplified product UI (cards, rows, handles and a hand)
+ * Schematic parts draw simplified product UI (cards, rows, messages, handles and a hand)
  * for illustrations such as Tour pages. They are decorative: the scene hides
  * itself from assistive tech, so the surrounding copy must carry the meaning.
  * Motion loops on one shared timeline; reduced motion holds the finished frame.
@@ -121,6 +121,40 @@ export function SchematicRow({
     <span className="buzz-schematic-row" data-tone={tone} data-enter={enter}>
       <span className="buzz-schematic-lead" data-lead={lead} />
       <span className="buzz-schematic-bar" />
+    </span>
+  );
+}
+
+/** A conversation card holding SchematicMessage parts. */
+export function SchematicConversation({ children }: { children: ReactNode }) {
+  return (
+    <div className="buzz-schematic-card buzz-schematic-conversation">
+      {children}
+    </div>
+  );
+}
+
+/** A message: its author's picture beside a bubble of the same height. */
+export function SchematicMessage({
+  length = "medium",
+  tone = "neutral",
+  motion,
+}: {
+  length?: "short" | "medium" | "long";
+  /** Accent marks the message the scene is about. */
+  tone?: "neutral" | "accent";
+  /** to-start slides the message from the end side to the start side. */
+  motion?: "to-start";
+}) {
+  return (
+    <span
+      className="buzz-schematic-message"
+      data-length={length}
+      data-tone={tone}
+      data-motion={motion}
+    >
+      <span className="buzz-schematic-avatar" />
+      <span className="buzz-schematic-bubble" />
     </span>
   );
 }

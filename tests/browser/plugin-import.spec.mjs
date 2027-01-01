@@ -1059,9 +1059,12 @@ publisherTest(
       name: "Example publisher plugin demo",
     });
     // The demo takes its video's shape when the metadata arrives, which moves
-    // the header from under a click already aimed at it.
+    // the header from under a click already aimed at it. The same metadata
+    // turns its seek bar on.
     const copyLink = async () => {
-      await expect(demo).toHaveAttribute("style", /aspect-ratio/);
+      await expect(
+        demo.getByRole("slider", { name: "Video progress" }),
+      ).toBeEnabled();
       await button(product, "Copy link").click();
     };
     await copyLink();

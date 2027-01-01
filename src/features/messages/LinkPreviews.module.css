@@ -58,11 +58,6 @@
     width: 40rem;
   }
 }
-/* Under a viewer's own bubble the cards end at its edge. A row too wide to
-   fit still starts at its first card. */
-.previews[data-align="end"] {
-  justify-content: safe flex-end;
-}
 /* A large card's height never shrinks. The width is definite, not `min(100%,
    …)`, so a bubble sized to its content still grows to the slot; the row's
    max-width narrows it to the column. */

@@ -210,7 +210,6 @@ function useFocusKeeper(
 
 type RowProps = Readonly<{
   sent: boolean;
-  align: "start" | "end";
   onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
   brief?: string | undefined;
 }>;
@@ -233,7 +232,6 @@ function LargeRail({
   listed,
   label,
   sent,
-  align,
   onMedia,
   brief,
   children,
@@ -254,7 +252,6 @@ function LargeRail({
       data-drawn={drawn ? "" : undefined}
       data-message-attachments={listed ? true : undefined}
       data-sent={sent ? "" : undefined}
-      data-align={align}
       {...(brief ? { [briefOf]: brief } : {})}
       {...mediaHandlers(onMedia)}
     >
@@ -269,7 +266,6 @@ function LargeRail({
 export function PreviewRail({
   items,
   sent,
-  align = "start",
   list,
   onMedia,
   brief,
@@ -282,8 +278,6 @@ export function PreviewRail({
   keepEmpty?: boolean;
   /** In a sent message, not a draft. */
   sent: boolean;
-  /** The edge the cards line up with: a viewer's own message ends at the end. */
-  align?: "start" | "end";
   /** Makes the rails the row's attachment list, which its action bar and its
    * media tracking find, while they hold attachments. */
   list?: ((node: HTMLDivElement) => () => void) | undefined;
@@ -343,7 +337,7 @@ export function PreviewRail({
   if (!ordered.length && !keepEmpty) return null;
   const smallItems = ordered.filter((item) => !isLarge(item));
   const largeItems = ordered.filter(isLarge);
-  const row = { sent, align, onMedia, brief: briefed };
+  const row = { sent, onMedia, brief: briefed };
   // Kept mounted while hidden, so a card goes on reporting.
   const card = (item: RailItem) => {
     const { key, kind, slot } = item;
@@ -382,7 +376,6 @@ export function PreviewRail({
         }
         data-drawn={anyDrawn(smallItems) ? "" : undefined}
         data-sent={sent ? "" : undefined}
-        data-align={align}
         // Only a rail that holds attachments is the list, so the action bar
         // finds a large card when the small rail holds none.
         data-message-attachments={

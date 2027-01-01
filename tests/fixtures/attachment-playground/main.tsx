@@ -142,7 +142,6 @@ function Sent({
           participants: [],
           replyCount: 0,
         }}
-        alignViewer
         viewer="reader"
         profile={{ name: outgoing ? "You" : "Sam" }}
         day={false}

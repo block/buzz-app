@@ -57,9 +57,10 @@ import type {
   DecisionRequest,
   Decisions,
 } from "../../features/decisions/service";
-import type { SearchGroup } from "./SearchChoices";
+import type { SearchGroup, SearchPlace } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
+import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
 import { SearchResults } from "./SearchResults";
 import { SUPPLEMENT_WAIT } from "./useSearchSupplements";
 import type { SearchSupplementResult } from "../../features/pages/service";
@@ -93,6 +94,18 @@ beforeEach(() => {
   });
 });
 
+/** Waits for a highlighted row, then until Enter takes one that just arrived.
+ * Real timers can fire a little early by the clock the guard reads. */
+const afterShift = async () => {
+  if (vi.isFakeTimers()) {
+    await act(async () => vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS));
+    return;
+  }
+  await screen.findByRole("option", { selected: true });
+  await act(
+    () => new Promise<void>((done) => setTimeout(done, SHIFT_GUARD_MS + 20)),
+  );
+};
 afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
@@ -1025,6 +1038,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
       "aria-activedescendant",
       within(channels).getAllByRole("option")[0]?.id,
     );
+    await afterShift();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(open).toHaveBeenCalledExactlyOnceWith("lar");
   } finally {
@@ -1092,6 +1106,7 @@ it("matches channel names by substring, then word-start letter runs, then letter
     expect(marks("ops-bgp")).toEqual(["bgp"]);
     expect(marks("buzz-github-prs")).toEqual(["b", "g", "p"]);
     const input = screen.getByRole("combobox", { name: "Search Buzz" });
+    await afterShift();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(open).toHaveBeenCalledExactlyOnceWith("ops-bgp");
   } finally {
@@ -1967,15 +1982,18 @@ it("sorts a conversation newest first across pages and restarts paging when the 
     expect(resumed.filters).toEqual([{ ...text, search_sort: "newest" }]);
     await act(async () => resumed.respond(hits(20, 1700000100)));
 
-    // Search across conversations has no sort control, so it keeps relevance.
+    // An order chosen in this search still holds across conversations.
     const { scopedChannelId: _, ...unscoped } = scoped;
     mounted.rerender(<SearchResults {...unscoped} query="sortword" />);
     const global = await request();
     const { "#h": __, ...unscopedText } = text;
-    expect(global.filters).toEqual([unscopedText]);
+    expect(global.filters).toEqual([
+      { ...unscopedText, search_sort: "newest" },
+    ]);
     await act(async () => global.respond(hits(1, 1700000001)));
-    expect(screen.getByRole("group", { name: "Messages" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^Sort messages/ })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Sort messages: Most recent" }),
+    ).toBeVisible();
 
     mounted.rerender(<SearchResults {...scoped} query="sortword" />);
     const rescoped = await request();
@@ -1988,10 +2006,13 @@ it("sorts a conversation newest first across pages and restarts paging when the 
     const reset = await request();
     expect(reset.filters).toEqual([text]);
 
-    // A saved Most recent seeds each new opening; restart reads it too.
+    // A saved Most recent seeds each new opening of a conversation's search,
+    // but not a search across conversations.
     localStorage.setItem("buzz-search-message-sort.v1", "newest");
     mounted.unmount();
-    render(<SearchResults {...scoped} query="sortword" />);
+    const reopened = render(<SearchResults {...unscoped} query="sortword" />);
+    expect((await request()).filters).toEqual([unscopedText]);
+    reopened.rerender(<SearchResults {...scoped} query="sortword" />);
     expect((await request()).filters).toEqual([
       { ...text, search_sort: "newest" },
     ]);
@@ -3306,7 +3327,7 @@ it("keeps the open-channel search notice silent when the directory answers withi
   }
 });
 
-it("opens the open channel that lands after an early Enter, without first saying nothing matched", async () => {
+it("drops an Enter pressed before any result, without first saying nothing matched", async () => {
   vi.useFakeTimers();
   const relay = keypair();
   const viewer = keypair();
@@ -3354,149 +3375,20 @@ it("opens the open channel that lands after an early Enter, without first saying
     });
     expect(openConversation).not.toHaveBeenCalled();
     await act(async () => resolved());
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter for an open channel over a message that lands first, and for a message once channels settle empty", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "general", "general"),
-    roster(relay, "general", [viewer.pubkey]),
-    metadata(relay, "lobby", "crew-lobby", 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]),
-    roster(relay, "lobby", [keypair().pubkey]),
-  ];
-  let resolved!: () => void;
-  const held = new Promise<void>((release) => (resolved = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      if (filters.some((filter) => filter["#d"]?.includes("lobby"))) await held;
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    const props = {
-      session: owner.session,
-      onQueryChange: () => {},
-      input: createRef<HTMLInputElement>(),
-      pages: [],
-      openNewMessage: () => {},
-      openConversation,
-    };
-    const mounted = render(<SearchResults {...props} query="crew" />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () =>
-      wire
-        .next()
-        .respond([message(viewer, "general", "crew news", 1700000001)]),
-    );
-    expect(screen.getByRole("option", { name: /crew news/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /crew-lobby/ })).toBeVisible();
+    await afterShift();
     expect(openConversation).not.toHaveBeenCalled();
-    await act(async () => resolved());
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
-    // With no channel to wait for, Enter waits for message search instead.
-    mounted.rerender(<SearchResults {...props} query="news" />);
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    expect(openConversation).toHaveBeenCalledOnce();
-    // A reply opens with its thread, so the page can place the thread.
-    const root = message(viewer, "general", "root", 1700000000);
-    const news = message(viewer, "general", "news", 1700000002, [
-      ["e", root.id, "", "reply"],
-    ]);
-    await act(async () => wire.next().respond([news]));
-    expect(openConversation).toHaveBeenLastCalledWith(
-      "general",
-      news.id,
-      root.id,
-    );
   } finally {
     cleanup();
     owner.dispose();
   }
 });
 
-it("opens an open channel from the first directory page after an early Enter, while older pages load", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const open = (id: string) =>
-    metadata(relay, id, id, 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]);
-  // A full first page, so the directory read goes on to an older one.
-  const discovery = [
-    open("crew-lobby"),
-    ...Array.from({ length: 499 }, (_, i) => open(`extra-${i}`)),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (filters.some((filter) => filter.before_id !== undefined))
-        return new Promise(() => {});
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="crew"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    // Neither the older directory page nor message search has answered.
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("crew-lobby");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter for an open channel over Show more messages", async () => {
+it("keeps Enter off Show more messages while an open channel may still land", async () => {
   vi.useFakeTimers();
   const relay = keypair();
   const viewer = keypair();
@@ -3560,71 +3452,13 @@ it("holds an early Enter for an open channel over Show more messages", async () 
     });
     expect(wire.pending).toHaveLength(0);
     await act(async () => resolved());
+    await afterShift();
+    expect(openConversation).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
     expect(wire.pending).toHaveLength(0);
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("drops a held Enter when search narrows to this conversation", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "general", "general"),
-    roster(relay, "general", [viewer.pubkey]),
-    metadata(relay, "lobby", "crew-lobby", 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]),
-    roster(relay, "lobby", [keypair().pubkey]),
-  ];
-  let resolved!: () => void;
-  const held = new Promise<void>((release) => (resolved = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      if (filters.some((filter) => filter["#d"]?.includes("lobby"))) await held;
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  const props = {
-    session: owner.session,
-    query: "crew",
-    onQueryChange: () => {},
-    input: createRef<HTMLInputElement>(),
-    pages: [],
-    currentChannelId: "general",
-    onScopeChange: () => {},
-    openNewMessage: () => {},
-    openConversation,
-  };
-  try {
-    const { rerender } = render(<SearchResults {...props} />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const field = screen.getByRole("combobox", { name: "Search Buzz" });
-    // Enter waits for the lobby lookup, then ⌘F narrows the same text.
-    fireEvent.keyDown(field, { key: "Enter" });
-    rerender(<SearchResults {...props} scopedChannelId="general" />);
-    await act(async () => resolved());
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const hit = message(viewer, "general", "crew standup", 1700000001);
-    while (wire.pending.length)
-      await act(async () => wire.next().respond([hit]));
-    expect(screen.getByRole("option", { name: /crew standup/ })).toBeVisible();
-    expect(openConversation).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();
@@ -3773,6 +3607,7 @@ it("puts the earlier choice for typed text first, unless another name is exact",
       ]),
     );
     const combobox = screen.getByRole("combobox", { name: "Search Buzz" });
+    await afterShift();
     fireEvent.keyDown(combobox, { key: "Enter" });
     expect(open).toHaveBeenLastCalledWith("team-work");
     // Typing a channel's whole name opens that channel.
@@ -6726,6 +6561,7 @@ it.each([
       for (const row of rows) fireEvent.click(row);
       expect(chosen()).toEqual(own);
       const input = screen.getByRole("combobox");
+      await afterShift();
       for (const row of rows) {
         expect(input).toHaveAttribute("aria-activedescendant", row.id);
         fireEvent.keyDown(input, { key: "Enter" });
@@ -7056,7 +6892,9 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
       guide.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
       expect.stringMatching(/^Who sent itfrom:me/),
+      expect.stringMatching(/^Who you wrote to/),
       expect.stringMatching(/^Where it was sent/),
+      expect.stringMatching(/^What kind it is/),
       expect.stringMatching(/^When it was sentduring:today/),
       expect.stringMatching(/^Before a daybefore:today/),
       expect.stringMatching(/^After a dayafter:yesterday/),
@@ -7091,8 +6929,9 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
     // An example tried from the preview adds its chip ahead of the text.
     fireEvent.change(field, { target: { value: "deploy" } });
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    fireEvent.keyDown(field, { key: "ArrowDown" });
-    fireEvent.keyDown(field, { key: "ArrowDown" });
+    // Down to the When it was sent row, past from, to, in and is.
+    for (let row = 0; row < 4; row++)
+      fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.click(
       within(screen.getByRole("complementary", { name: "Preview" })).getByRole(
         "button",
@@ -7411,7 +7250,7 @@ it("offers People only first in the filter guide when the relay advertises buzz-
   }
 });
 
-it("keeps the filter guide to itself: a waiting Enter, Settings rows and a restored from:me", async () => {
+it("keeps the filter guide to itself: Settings rows and a restored from:me", async () => {
   vi.useFakeTimers();
   const relay = keypair(),
     viewer = keypair();
@@ -7444,17 +7283,6 @@ it("keeps the filter guide to itself: a waiting Enter, Settings rows and a resto
     );
   }
   try {
-    // Enter while the search is still out waits for its first row; opening
-    // the guide drops that wait rather than running the guide's first row.
-    render(<Harness initial="deploy" />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const field = screen.getByRole("combobox", { name: "Search Buzz" });
-    fireEvent.keyDown(field, { key: "Enter" });
-    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByRole("group", { name: "Filters" })).toBeVisible();
-    expect(change).not.toHaveBeenCalled();
-    cleanup();
     // Settings that match the text stay out of the guide.
     render(
       <Harness
@@ -7651,6 +7479,8 @@ it.each([
   ["deploy during:7d ", "during:7d deploy "],
   ["deploy from:me ", "from:me deploy "],
   [`deploy from:${alice.pubkey} `, `from:${alice.pubkey} deploy `],
+  ["deploy is:dm, ", "is:dm deploy "],
+  [`deploy to: @${alice.pubkey} `, `to:@${alice.pubkey} deploy `],
 ])("chips a finished %s as picking it would", async (query, chipped) => {
   const relay = keypair(),
     viewer = keypair();
@@ -7666,6 +7496,54 @@ it.each([
   try {
     render(<SearchResults {...props} query={query} />);
     await waitFor(() => expect(change).toHaveBeenLastCalledWith(chipped));
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("chips a finished is:, but neither of two authors", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    profile(alice, { display_name: "Alice" }),
+  ]);
+  const Field = ({ initial }: { initial: string }) => {
+    const [query, setQuery] = useState(initial);
+    return (
+      <>
+        <output>{query}</output>
+        <SearchResults
+          {...operatorProps}
+          session={owner.session}
+          query={query}
+          onQueryChange={setQuery}
+        />
+      </>
+    );
+  };
+  try {
+    const { container, unmount } = render(<Field initial="deploy is:dm " />);
+    await waitFor(() =>
+      expect(container.querySelector("output")?.textContent).toBe(
+        "is:dm deploy ",
+      ),
+    );
+    unmount();
+    // The parser reads the last author, so a chip for `me` would drop Alice.
+    const change = vi.fn();
+    render(
+      <SearchResults
+        {...operatorProps}
+        session={owner.session}
+        query="deploy from:me from: @alice "
+        onQueryChange={change}
+      />,
+    );
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    expect(change).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();
@@ -7911,9 +7789,10 @@ it("lists the viewer, then the people they're closest to, for an empty from:, ke
     );
     expect(change).toHaveBeenLastCalledWith("from:me ");
     // `in:@` finds only a one-to-one DM, the viewer's own included.
-    expect(labels(await rows("in:@"))).toEqual([
-      expect.stringContaining("Dana"),
-    ]);
+    for (const prompt of ["in:@", "in: @"])
+      expect(labels(await rows(prompt))).toEqual([
+        expect.stringContaining("Dana"),
+      ]);
     expect(agentRows()).toEqual([expect.stringContaining("Scout")]);
     expect(labels(await rows("in:@", [...dms, dm("dm-self", [])]))).toEqual([
       expect.stringContaining("Morgan Reyes (you)"),
@@ -8169,6 +8048,9 @@ it.each([
   ["deploy in:#cr", "Channels", /crew/, "in:crew deploy "],
   ["deploy from:@ali", "People", /Alice/, "from:<alice> deploy "],
   ["deploy after:", "Dates", /Today/, "after:2026-10-07 deploy "],
+  ["deploy from: @ali", "People", /Alice/, "from:<alice> deploy "],
+  ["deploy to:@ali", "People", /Alice/, "to:@<alice> deploy "],
+  ["deploy is:", "Filters", /Direct messages/, "is:dm deploy "],
 ])(
   "completes %s with the highlighted suggestion on Tab",
   async (query, group, row, completed) => {
@@ -8866,125 +8748,6 @@ it("shows a pending in: channel lookup beside Messages", async () => {
   }
 });
 
-it("holds an early Enter while an in: channel is still being found", async () => {
-  const relay = keypair(),
-    viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "dev", "dev", 1700000000, [["public", ""]]),
-  ];
-  const found = message(viewer, "dev", "deploy found", 1700000001);
-  let listRead!: () => void;
-  const listStarted = new Promise<void>((resolve) => (listRead = resolve));
-  let releaseList!: () => void;
-  const listHeld = new Promise<void>((release) => (releaseList = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [found];
-      // The joined list must load before the in: channel can resolve.
-      if (filters.some((filter) => filter.kinds?.includes(39002))) {
-        listRead();
-        await listHeld;
-      }
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="deploy in:#dev "
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await listStarted;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => releaseList());
-    await waitFor(() =>
-      expect(openConversation).toHaveBeenCalledExactlyOnceWith("dev", found.id),
-    );
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter while the joined list is still loading", async () => {
-  const relay = keypair(),
-    viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "engineering", "engineering"),
-    roster(relay, "engineering", [viewer.pubkey]),
-  ];
-  const reads: Promise<unknown>[] = [];
-  let listRead!: () => void;
-  const listStarted = new Promise<void>((resolve) => (listRead = resolve));
-  let releaseList!: () => void;
-  const listHeld = new Promise<void>((release) => (releaseList = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.kinds?.includes(39002))) {
-        listRead();
-        await listHeld;
-      }
-      const read = Promise.resolve(
-        discovery.filter((event) =>
-          filters.some((filter) => matchFilter(filter as Filter, event)),
-        ),
-      );
-      reads.push(read);
-      return read;
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="eng"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await listStarted;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    // Message search and the people lookup settle empty before the list.
-    expect(
-      await screen.findByText(
-        "No matching messages in accessible conversations.",
-      ),
-    ).toBeVisible();
-    await act(async () => {
-      await Promise.all(reads);
-    });
-    expect(screen.getByText("Loading joined conversations…")).toBeVisible();
-    await act(async () => releaseList());
-    await waitFor(() =>
-      expect(openConversation).toHaveBeenCalledExactlyOnceWith("engineering"),
-    );
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
 it("matches an in: operator against the rendered DM participant label", async () => {
   const relay = keypair(),
     viewer = keypair(),
@@ -9475,6 +9238,7 @@ it("finds a person by username and opens a draft to them", async () => {
     expect(row).toHaveTextContent("Alice Chen");
     expect(row).toHaveTextContent("@achen · Start a direct message");
     expect(row).toHaveAttribute("aria-selected", "true");
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -11871,7 +11635,7 @@ it.each([
   },
 );
 
-it("holds an early Enter for a person still being found over a section holding the letters only in order", async () => {
+it("keeps Enter off a section holding the letters only in order while a person is still being found", async () => {
   const relay = keypair(),
     viewer = keypair(),
     person = keypair();
@@ -11913,7 +11677,7 @@ it("holds an early Enter for a person still being found over a section holding t
   const openConversation = vi.fn();
   const openNewMessage = vi.fn();
   // "wes" finds Software updates the same way, but in the shipped palette
-  // plugin rows still take its early Enter: plugin descriptions hold most
+  // plugin rows still take Enter: plugin descriptions hold most
   // names' letters in order. Of the bundled plugins, controls and a member's
   // sections, "champ" matched only Channel templates, so this Enter turns on
   // section matching alone.
@@ -11947,6 +11711,11 @@ it("holds an early Enter for a person still being found over a section holding t
     expect(openSection).not.toHaveBeenCalled();
     expect(openNewMessage).not.toHaveBeenCalled();
     await act(async () => answer());
+    await screen.findByRole("option", { name: /Champa Rao/ });
+    await afterShift();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     await waitFor(() =>
       expect(openNewMessage).toHaveBeenCalledExactlyOnceWith(person.pubkey),
     );
@@ -13008,6 +12777,673 @@ it("waits for the exact in: lookup before trusting one cached open namesake", as
   }
 });
 
+const directMessage = (
+  relay: ReturnType<typeof keypair>,
+  viewer: ReturnType<typeof keypair>,
+  id: string,
+  people: ReturnType<typeof keypair>[],
+) => [
+  metadata(relay, id, "opaque", 1700000000, [
+    ["t", "dm"],
+    ["private", ""],
+  ]),
+  roster(relay, id, [viewer.pubkey, ...people.map(({ pubkey }) => pubkey)]),
+];
+
+it("searches the viewer's messages in direct messages and group chats with the person named by to:", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair(),
+    bob = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      ...directMessage(relay, viewer, "group", [alice, bob]),
+      ...directMessage(relay, viewer, "dm-bob", [bob]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+      profile(alice, { name: "Alice" }),
+      profile(bob, { name: "Bob" }),
+    ],
+    [
+      message(viewer, "dm-alice", "deploy to Alice", 1700000003),
+      message(viewer, "group", "deploy to the group", 1700000002),
+      message(viewer, "dm-bob", "deploy to Bob", 1700000001),
+      message(viewer, "crew", "deploy to the crew", 1700000000),
+    ],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy to: @alice "
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /deploy to Alice/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /deploy to the group/ }),
+    ).toBeVisible();
+    // Another person's direct message, and a channel, are not "to" Alice.
+    expect(screen.queryByRole("option", { name: /deploy to Bob/ })).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: /deploy to the crew/ }),
+    ).toBeNull();
+    expect(reads.flat()).toEqual([
+      expect.objectContaining({
+        authors: [viewer.pubkey],
+        "#h": expect.arrayContaining(["dm-alice", "group"]),
+      }),
+    ]);
+    expect(reads.flat()[0]?.["#h"]).toHaveLength(2);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("limits is:dm to direct messages and group chats", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey]),
+    ],
+    [
+      message(alice, "dm-alice", "deploy in a dm", 1700000001),
+      message(alice, "crew", "deploy in a channel", 1700000000),
+    ],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy is:dm "
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /deploy in a dm/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("option", { name: /deploy in a channel/ }),
+    ).toBeNull();
+    expect(reads.flat()).toEqual([
+      expect.objectContaining({ "#h": ["dm-alice"] }),
+    ]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("keeps results for an unknown is: word and offers the value a partial one starts", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(
+    viewer,
+    relay,
+    [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+    [message(viewer, "crew", "notes is:saved attached", 1700000001)],
+  );
+  try {
+    const { rerender } = render(
+      <SearchResults
+        session={owner.session}
+        query="notes is:saved"
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /notes is:saved attached/ }),
+    ).toBeVisible();
+    expect(screen.queryByText("No matching filters.")).toBeNull();
+    rerender(
+      <SearchResults
+        session={owner.session}
+        query="notes is:d"
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", {
+        name: /Direct messages and group chats/,
+      }),
+    ).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("explains a to: person with no direct messages, and does not search", async () => {
+  vi.useFakeTimers();
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner, reads } = operatorSession(viewer, relay, [
+    ...directMessage(relay, viewer, "dm-alice", [alice]),
+    profile(alice, { name: "Alice" }),
+  ]);
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy to:@nobody "
+        {...operatorProps}
+      />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS * 2));
+    expect(screen.getByText("No direct messages with “nobody”.")).toBeVisible();
+    expect(reads).toEqual([]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("leaves an unfinished to: name to its picker", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    robin = keypair(),
+    sam = keypair();
+  const discovery = [
+    ...directMessage(relay, viewer, "dm-robin", [robin]),
+    ...directMessage(relay, viewer, "dm-sam", [sam]),
+    profile(robin, { name: "Robin" }),
+    profile(sam, { name: "Sam" }),
+  ];
+  const asked: string[] = [];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    verifiedProfiles: { pubkey: relay.pubkey, multipleIssuers: false },
+    async query(filters) {
+      return discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      );
+    },
+  });
+  const direct = owner.session.directMessages;
+  const session = {
+    ...owner.session,
+    directMessages: {
+      ...direct,
+      verified: (...args: Parameters<NonNullable<typeof direct.verified>>) => {
+        // Rows waiting on a finished name ask in the foreground.
+        if (args[2] === "foreground") asked.push(...args[0]);
+        return direct.verified?.(...args);
+      },
+    },
+  } as typeof owner.session;
+  const show = (query: string) => (
+    <SearchResults session={session} query={query} {...operatorProps} />
+  );
+  try {
+    const view = render(show("deploy to:@R"));
+    view.rerender(show("deploy to:@Rob"));
+    await screen.findByRole("option", { name: /Robin/ });
+    expect(asked).toEqual([]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it.each(["Robinexample", "robinz"])(
+  "finds direct messages to:@%s by a verified name, and asks which of two people it means",
+  async (name) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      person = keypair(),
+      namesake = keypair();
+    const head = eventDto(
+      signed(relay, {
+        kind: 30382,
+        content: "",
+        tags: [
+          ["d", person.pubkey],
+          ["p", person.pubkey],
+          ["active", "true"],
+          ["display_name", "robinz"],
+          ["username", "robinz"],
+          ["full_name", "Robinexample"],
+          ["issuer_label", "Example"],
+          ["verified_at", "1700000000"],
+        ],
+      }),
+    );
+    for (const shared of [false, true]) {
+      const discovery = [
+        ...directMessage(relay, viewer, "dm-person", [person]),
+        ...directMessage(relay, viewer, "dm-namesake", [namesake]),
+        profile(person, { name: "Robin" }),
+        profile(namesake, { name: shared ? name : "Sam" }),
+        head,
+      ];
+      const reads: Filter[] = [];
+      const owner = createRelaySession({
+        ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+        verifiedProfiles: { pubkey: relay.pubkey, multipleIssuers: false },
+        async query(filters) {
+          if (filters.some((filter) => filter.kinds?.includes(9))) {
+            reads.push(...(filters as Filter[]));
+            return [
+              message(viewer, "dm-person", "deploy to Robin", 1700000001),
+            ];
+          }
+          return discovery.filter((event) =>
+            filters.some((filter) => matchFilter(filter as Filter, event)),
+          );
+        },
+      });
+      try {
+        render(
+          <SearchResults
+            session={owner.session}
+            query={`deploy to:@${name} `}
+            {...operatorProps}
+          />,
+        );
+        if (shared) {
+          expect(
+            await screen.findByText(
+              `More than one person is named “${name}”. Pick one with to:@.`,
+            ),
+          ).toBeVisible();
+          expect(reads).toEqual([]);
+        } else {
+          expect(
+            await screen.findByRole("option", { name: /deploy to Robin/ }),
+          ).toBeVisible();
+          expect(reads).toEqual([
+            expect.objectContaining({ "#h": ["dm-person"] }),
+          ]);
+        }
+      } finally {
+        cleanup();
+        owner.dispose();
+      }
+    }
+  },
+);
+
+it.each(["another Robin", "a failed read"])(
+  "waits for every name before to:@Robin picks one person, then finds %s",
+  async (outcome) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      first = keypair(),
+      second = keypair();
+    const discovery = [
+      ...directMessage(relay, viewer, "dm-first", [first]),
+      ...directMessage(relay, viewer, "dm-second", [second]),
+      profile(first, { name: "Robin" }),
+    ];
+    const late = profile(second, { name: "Robin" });
+    let finish = (_: unknown) => {};
+    const held = new Promise((done) => {
+      finish = done;
+    });
+    const reads: Filter[] = [];
+    const owner = createRelaySession({
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      async query(filters) {
+        if (filters.some((filter) => filter.kinds?.includes(9))) {
+          reads.push(...(filters as Filter[]));
+          return [];
+        }
+        const found = discovery.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        );
+        if (
+          !filters.some(
+            (filter) =>
+              filter.kinds?.includes(0) &&
+              filter.authors?.includes(second.pubkey),
+          )
+        )
+          return found;
+        await held;
+        if (outcome === "a failed read") throw new Error("offline");
+        return [...found, late];
+      },
+    });
+    const change = vi.fn();
+    try {
+      await owner.session.profiles.ensure([first.pubkey]);
+      render(
+        <SearchResults
+          session={owner.session}
+          query="deploy to:@Robin "
+          {...operatorProps}
+          onQueryChange={change}
+        />,
+      );
+      await act(
+        () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+      );
+      expect(change).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+      await act(async () => finish(undefined));
+      expect(
+        await screen.findByText(
+          outcome === "a failed read"
+            ? "Couldn’t check everyone’s names for “Robin”. Pick a person with to:@."
+            : "More than one person is named “Robin”. Pick one with to:@.",
+        ),
+      ).toBeVisible();
+      expect(change).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  ["to:me ", ["note to self"], ["self"]],
+  ["from:me to:me ", ["note to self"], ["self"]],
+  ["from:<alice> to:me ", ["from Alice", "group from Alice"], null],
+  ["from:@alice to:me ", ["from Alice", "group from Alice"], null],
+])(
+  "finds what %s names: your notes alone, or what someone sent you",
+  async (filter, found, scope) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      alice = keypair(),
+      bob = keypair();
+    const everything = [
+      message(viewer, "self", "deploy note to self", 1700000005),
+      message(alice, "dm-alice", "deploy from Alice", 1700000004),
+      message(alice, "group", "deploy group from Alice", 1700000003),
+      message(viewer, "dm-alice", "deploy from me", 1700000002),
+      message(alice, "crew", "deploy in the crew", 1700000001),
+    ];
+    const discovery = [
+      ...directMessage(relay, viewer, "self", []),
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      ...directMessage(relay, viewer, "group", [alice, bob]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+      profile(alice, { name: "Alice" }),
+      profile(bob, { name: "Bob" }),
+    ];
+    const reads: Filter[] = [];
+    const owner = createRelaySession({
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      async query(filters) {
+        const messages = filters.some((one) => one.kinds?.includes(9));
+        if (messages) reads.push(...(filters as Filter[]));
+        return (messages ? everything : discovery).filter((event) =>
+          filters.some((one) => {
+            const { search: _, ...rest } = one as Filter;
+            return matchFilter(rest, event);
+          }),
+        );
+      },
+    });
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={`deploy ${filter.replace("<alice>", alice.pubkey)}`}
+          {...operatorProps}
+        />,
+      );
+      for (const text of found)
+        expect(
+          await screen.findByRole("option", {
+            name: new RegExp(`deploy ${text}`),
+          }),
+        ).toBeVisible();
+      expect(screen.getAllByRole("option", { name: /deploy / })).toHaveLength(
+        found.length,
+      );
+      expect([...(reads.at(-1)?.["#h"] ?? [])].sort()).toEqual(
+        scope ?? ["dm-alice", "group", "self"],
+      );
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  ["deploy is:dm ", /is:dm doesn’t work in one conversation/, true],
+  ["deploy to:@alice ", /to: doesn’t work in one conversation/, true],
+  ["deploy to:@ali", /to: doesn’t work in one conversation/, true],
+  ["deploy to:me is:dm ", /to: and is:dm don’t work in one/, true],
+  ["is:dm ", /is:dm doesn’t work in one conversation/, false],
+])(
+  "ignores %s while searching one conversation, and says so",
+  async (query, note, searches) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      alice = keypair();
+    const { owner, reads } = operatorSession(
+      viewer,
+      relay,
+      [
+        metadata(relay, "crew", "crew"),
+        roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+        profile(alice, { name: "Alice" }),
+      ],
+      [message(alice, "crew", "deploy the crew", 1700000001)],
+    );
+    const change = vi.fn();
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={query}
+          {...operatorProps}
+          onQueryChange={change}
+          scopedChannelId="crew"
+        />,
+      );
+      if (searches)
+        expect(
+          await screen.findByRole("option", { name: /deploy the crew/ }),
+        ).toBeVisible();
+      else
+        expect(
+          await screen.findByText(
+            "Type to search messages in this conversation.",
+          ),
+        ).toBeVisible();
+      expect(document.querySelector(".search-peek-note")).toHaveTextContent(
+        note,
+      );
+      if (searches)
+        expect(reads.flat()[0]).toEqual(
+          expect.objectContaining({ search: "deploy", "#h": ["crew"] }),
+        );
+      else expect(reads).toEqual([]);
+      expect(reads.flat().some(({ authors }) => authors)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it("keeps the note about text it couldn't read as a filter when only a channel matches", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    metadata(relay, "saved", "is:saved"),
+    roster(relay, "saved", [viewer.pubkey]),
+  ]);
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="is:saved"
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /is:saved/ }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText(/isn’t a filter, so it was searched as text/),
+    ).toBeVisible();
+    expect(
+      screen.getByText("No matching messages in accessible conversations."),
+    ).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("shows to: and is: filters as chips that remove them", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    ...directMessage(relay, viewer, "dm-alice", [alice]),
+    profile(alice, { name: "Alice" }),
+  ]);
+  const change = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query={`to:@${alice.pubkey} is:dm deploy`}
+        {...operatorProps}
+        onQueryChange={change}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove filter is:dm" }),
+    );
+    expect(change).toHaveBeenLastCalledWith(`to:@${alice.pubkey} deploy`);
+    expect(
+      await screen.findByRole("button", { name: "Remove messages to Alice" }),
+    ).toHaveTextContent("to:@Alice");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("says when a date operator is not a date and was searched as text", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+    [message(viewer, "crew", "deploy after:soon", 1700000001)],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy after:soon "
+        {...operatorProps}
+      />,
+    );
+    await screen.findByRole("option", { name: /deploy after:soon/ });
+    expect(
+      screen.getByText(/isn’t a date, so it was searched as text/),
+    ).toBeVisible();
+    expect(reads.flat()[0]).toEqual(
+      expect.objectContaining({ search: "deploy after:soon" }),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it.each([
+  ["deploy after:soon ", undefined, /after:soon isn’t a date/, /today or/],
+  ["deploy during:soon ", undefined, /during:soon isn’t a date/, /month name/],
+  ["deploy is:saved ", undefined, /is:saved isn’t a filter/, /Use is:dm/],
+  ["deploy is:saved ", "crew", /is:saved isn’t a filter/, /as text\.$/],
+])(
+  "says above the results that part of %s was searched as text",
+  async (query, scope, what, use) => {
+    const relay = keypair(),
+      viewer = keypair();
+    const { owner } = operatorSession(
+      viewer,
+      relay,
+      [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+      [message(viewer, "crew", query.trim(), 1700000001)],
+    );
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query={query}
+          {...operatorProps}
+          {...(scope ? { scopedChannelId: scope } : {})}
+        />,
+      );
+      const row = await screen.findByRole("option", { name: /deploy/ });
+      const note = document.querySelector(".search-peek-note");
+      expect(note).toHaveTextContent(what);
+      expect(note).toHaveTextContent(use);
+      expect(note?.compareDocumentPosition(row)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
+it.each([
+  [undefined, true],
+  ["crew", false],
+])(
+  "offers is:dm only outside one conversation (%s)",
+  async (scope, offered) => {
+    const relay = keypair(),
+      viewer = keypair();
+    const { owner } = operatorSession(viewer, relay, [
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey]),
+    ]);
+    try {
+      render(
+        <SearchResults
+          session={owner.session}
+          query="is:"
+          {...operatorProps}
+          {...(scope ? { scopedChannelId: scope } : {})}
+        />,
+      );
+      await waitFor(() =>
+        expect(owner.session.channels.get?.("crew")).toBeDefined(),
+      );
+      const name = /Direct messages and group chats/;
+      if (offered)
+        expect(await screen.findByRole("option", { name })).toBeVisible();
+      else expect(screen.queryByRole("option", { name })).toBeNull();
+    } finally {
+      cleanup();
+      owner.dispose();
+    }
+  },
+);
+
 it.each([
   [
     "deploy in:#crew ",
@@ -13394,7 +13830,8 @@ it("shows a recent search's filters by name, and searches again with them as chi
   }
 });
 
-it("holds an early Enter while only Ask is offered, until message search answers", async () => {
+it("keeps Enter off Ask until message search answers", async () => {
+  vi.useFakeTimers();
   const relay = keypair(),
     viewer = keypair(),
     agent = keypair();
@@ -13429,6 +13866,7 @@ it("holds an early Enter while only Ask is offered, until message search answers
   } as typeof owner.session;
   const openAsk = vi.fn();
   try {
+    await owner.session.channels.ensureList();
     render(
       <SearchResults
         session={session}
@@ -13442,14 +13880,23 @@ it("holds an early Enter while only Ask is offered, until message search answers
         sidebarScope={`wss://relay.example:${viewer.pubkey}`}
       />,
     );
-    await screen.findByRole("option", { name: /Aria/ });
-    await waitFor(() => expect(answer).toBeDefined());
+    // Long enough that only the message search is still pending.
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByRole("option", { name: /Aria/ })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
     expect(openAsk).not.toHaveBeenCalled();
     await act(async () => answer());
-    await waitFor(() => expect(openAsk).toHaveBeenCalledOnce());
+    await afterShift();
+    expect(openAsk).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openAsk).toHaveBeenCalledOnce();
   } finally {
     cleanup();
     owner.dispose();
@@ -13600,6 +14047,7 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
       .getAllByRole("group")
       .map((group) => group.getAttribute("aria-label"));
     expect(groups.indexOf("Docs")).toBeLessThan(groups.indexOf("Pages"));
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -13716,6 +14164,12 @@ it.each([
     order: ["Chats", "Channels", "Docs"],
     opens: "chat",
   },
+  {
+    when: "Enter hasn't already opened the chat",
+    channel: "release notes",
+    order: ["Docs", "Chats", "Channels"],
+    opens: "chat before the plugin answers",
+  },
 ] as const)(
   "lets an exact plugin row that arrives late take Enter from a same-name chat only when $when",
   async ({ channel, order, opens }) => {
@@ -13802,18 +14256,26 @@ it.each([
       await screen.findByRole("group", { name: "Chats" });
       await screen.findByRole("group", { name: "Channels" });
       expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
-      // Enter with the chat showing, before the plugin answers: it waits
-      // only where the plugin could still take Enter.
-      enter();
-      expect(openConversation).toHaveBeenCalledTimes(opens === "chat" ? 1 : 0);
-      expect(open).not.toHaveBeenCalled();
+      if (opens === "chat before the plugin answers") {
+        await afterShift();
+        enter();
+        expect(openConversation.mock.calls.map(([id]) => id)).toEqual([
+          "release-chat",
+        ]);
+        return;
+      }
       await act(async () => answer({ items: [doc] }));
       await screen.findByRole("group", { name: "Docs" });
       // Only the plugin moves, and only past a lone exact chat; the host
       // groups keep their order.
       expect(groupNames().slice(0, 3)).toEqual(order);
       if (opens === "plugin") {
-        await waitFor(() => expect(open).toHaveBeenCalledOnce());
+        // The row that just took the chat's place doesn't take its Enter.
+        enter();
+        expect(open).not.toHaveBeenCalled();
+        await afterShift();
+        enter();
+        expect(open).toHaveBeenCalledOnce();
         expect(openConversation).not.toHaveBeenCalled();
         const moved = {
           ...doc,
@@ -13832,6 +14294,8 @@ it.each([
           expect(openConversation).not.toHaveBeenCalled();
         }
       } else {
+        await afterShift();
+        enter();
         expect(openConversation).toHaveBeenCalledOnce();
         expect(open).not.toHaveBeenCalled();
       }
@@ -13841,187 +14305,6 @@ it.each([
     }
   },
 );
-
-it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time, despite change notices", async () => {
-  vi.useFakeTimers();
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "release-chat", "Release", 1700000002, [
-      ["t", "stream"],
-      ["private"],
-      ["t", "buzz.solo"],
-    ]),
-    roster(relay, "release-chat", [viewer.pubkey]),
-    metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [];
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const scope = {
-    viewer: viewer.pubkey,
-    communityOrigin: "wss://relay.test",
-  };
-  const asked: number[] = [];
-  let changed = () => {};
-  const entry = {
-    key: "example.docs/docs",
-    pluginId: "example.docs",
-    revision: "one",
-    id: "docs",
-    title: "Docs",
-    search: () => {
-      asked.push(Date.now());
-      return new Promise<SearchSupplementResult>(() => {});
-    },
-    subscribe: (notify: () => void) => {
-      changed = notify;
-      return () => {};
-    },
-  };
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="release"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        supplements={{
-          entries: [entry],
-          scope,
-          pagePresentation: () => ({ icon: ChatCircleIcon }),
-          open: vi.fn(),
-        }}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    screen.getByRole("group", { name: "Chats" });
-    screen.getByRole("group", { name: "Channels" });
-    expect(asked).toHaveLength(1);
-    const deadline = (asked[0] ?? 0) + SUPPLEMENT_WAIT;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    // The plugin might still lead, so Enter waits for it, but not for good:
-    // a change notice asks again without restarting the wait.
-    for (const at of [deadline - 400, deadline - 100]) {
-      await act(async () => vi.advanceTimersByTimeAsync(at - Date.now()));
-      await act(async () => changed());
-      expect(openConversation).not.toHaveBeenCalled();
-    }
-    expect(asked).toHaveLength(3);
-    await act(async () =>
-      vi.advanceTimersByTimeAsync(deadline - 1 - Date.now()),
-    );
-    expect(openConversation).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTimeAsync(1));
-    expect(openConversation).toHaveBeenCalledOnce();
-    expect(openConversation.mock.calls[0]?.[0]).toBe("release-chat");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("opens a row of a chosen group at once while a plugin still answers a same-name chat", async () => {
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "release-chat", "Release", 1700000002, [
-      ["t", "stream"],
-      ["private"],
-      ["t", "buzz.solo"],
-    ]),
-    roster(relay, "release-chat", [viewer.pubkey]),
-    metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [];
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const scope = {
-    viewer: viewer.pubkey,
-    communityOrigin: "wss://relay.test",
-  };
-  const entry = {
-    key: "example.docs/docs",
-    pluginId: "example.docs",
-    revision: "one",
-    id: "docs",
-    title: "Docs",
-    // The plugin never answers: no Enter here may wait for it.
-    search: () => new Promise<SearchSupplementResult>(() => {}),
-  };
-  const open = vi.fn();
-  const openConversation = vi.fn();
-  const results = (query: string) => (
-    <SearchResults
-      session={owner.session}
-      query={query}
-      onQueryChange={() => {}}
-      input={createRef()}
-      pages={[]}
-      supplements={{
-        entries: [entry],
-        scope,
-        pagePresentation: () => ({ icon: ChatCircleIcon }),
-        open,
-      }}
-      openNewMessage={() => {}}
-      openConversation={openConversation}
-    />
-  );
-  try {
-    const { rerender } = render(results("rele"));
-    await screen.findByRole("group", { name: "Channels" });
-    fireEvent.click(
-      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
-        "button",
-        { name: /^Channels/ },
-      ),
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
-        "button",
-        { name: /^Channels/ },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
-    // Typing on keeps Channels chosen. The exact chat would wait for the
-    // plugin in Top results, but no plugin row can lead this group.
-    rerender(results("release"));
-    await screen.findByRole("option", { name: /^release notes/ });
-    expect(screen.queryByRole("group", { name: "Chats" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    expect(openConversation).toHaveBeenCalledOnce();
-    expect(openConversation.mock.calls[0]?.[0]).toBe("release-channel");
-    expect(open).not.toHaveBeenCalled();
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
 
 it("keeps each plugin's group apart and drops rows whose page is gone", async () => {
   const relay = keypair();
@@ -14282,6 +14565,7 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
   try {
     const { rerender } = render(results(true));
     await screen.findByRole("group", { name: "Docs" });
+    await afterShift();
     act(() => {
       // The change notice retires the answer before React renders it busy.
       changed();
@@ -14534,6 +14818,7 @@ it("leads a plugin group with the row that ranks it, and gives a failed group no
       expect.stringMatching(/^Zebra notes/),
       expect.stringMatching(/^Ship zebra/),
     ]);
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -14552,7 +14837,7 @@ it("leads a plugin group with the row that ranks it, and gives a failed group no
   }
 });
 
-it("holds Enter and offers no Ask while a plugin still answers, then opens its row", async () => {
+it("offers no Ask while a plugin still answers, and opens its row only once shown", async () => {
   const relay = keypair(),
     viewer = keypair(),
     agent = keypair();
@@ -14592,26 +14877,44 @@ it("holds Enter and offers no Ask while a plugin still answers, then opens its r
   };
   const open = vi.fn();
   const openAsk = vi.fn();
+  const place: SearchPlace = { top: 0, key: "" };
+  const doc = (id: string, label: string) => ({
+    id,
+    label,
+    target: {
+      version: 1 as const,
+      kind: "page" as const,
+      pluginId: "example.docs",
+      pageId: id,
+      scope,
+    },
+  });
+  const docs = {
+    items: [doc("doc", "Zebra release"), doc("more", "Zebra notes")],
+  };
   try {
-    render(
-      <SearchResults
-        session={session}
-        query="zebra"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        supplements={{
-          entries: [entry],
-          scope,
-          pagePresentation: () => ({ icon: ChatCircleIcon }),
-          open,
-        }}
-        openNewMessage={vi.fn()}
-        openConversation={vi.fn()}
-        openAsk={openAsk}
-        sidebarScope={`wss://relay.example:${viewer.pubkey}`}
-      />,
-    );
+    const search = () =>
+      render(
+        <SearchResults
+          session={session}
+          query="zebra"
+          onQueryChange={() => {}}
+          input={createRef()}
+          pages={[]}
+          supplements={{
+            entries: [entry],
+            scope,
+            pagePresentation: () => ({ icon: ChatCircleIcon }),
+            open,
+          }}
+          openNewMessage={vi.fn()}
+          openConversation={vi.fn()}
+          openAsk={openAsk}
+          views={{ resultsLabel: "Search results", place }}
+          sidebarScope={`wss://relay.example:${viewer.pubkey}`}
+        />,
+      );
+    const first = search();
     await waitFor(() =>
       expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
         /No /,
@@ -14622,25 +14925,30 @@ it("holds Enter and offers no Ask while a plugin still answers, then opens its r
       key: "Enter",
     });
     expect(openAsk).not.toHaveBeenCalled();
-    await act(async () =>
-      answer({
-        items: [
-          {
-            id: "doc",
-            label: "Zebra release",
-            target: {
-              version: 1,
-              kind: "page",
-              pluginId: "example.docs",
-              pageId: "doc",
-              scope,
-            },
-          },
-        ],
-      }),
-    );
-    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    await act(async () => answer(docs));
+    await screen.findByRole("group", { name: "Docs" });
+    await afterShift();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledOnce();
     expect(openAsk).not.toHaveBeenCalled();
+
+    // Reopened on the second, it is still the one highlighted when the plugin
+    // answers after everything else.
+    fireEvent.click(screen.getByRole("option", { name: /Zebra notes/ }));
+    first.unmount();
+    search();
+    await waitFor(() =>
+      expect(screen.getByRole("group", { name: "Messages" })).toHaveTextContent(
+        /No /,
+      ),
+    );
+    await act(async () => answer(docs));
+    expect(
+      await screen.findByRole("option", { name: /Zebra notes/ }),
+    ).toHaveAttribute("aria-selected", "true");
   } finally {
     cleanup();
     owner.dispose();
@@ -14799,7 +15107,7 @@ it("drops a plugin row chosen while it refreshes once the Filters guide opens", 
   }
 });
 
-it("keeps a chosen plugin group in Peek past the Enter wait until its restarted search answers", async () => {
+it("keeps a chosen plugin group in Peek past the Ask wait until its restarted search answers", async () => {
   vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const relay = keypair();
@@ -14882,7 +15190,7 @@ it("keeps a chosen plugin group in Peek past the Enter wait until its restarted 
       vi.advanceTimersByTimeAsync(start + 750 - Date.now()),
     );
     await act(async () => changed());
-    // Enter and Ask stop waiting at the deadline, but the group the user
+    // Ask stops waiting at the deadline, but the group the user
     // chose waits for the search still running.
     await act(async () =>
       vi.advanceTimersByTimeAsync(start + SUPPLEMENT_WAIT + 1 - Date.now()),

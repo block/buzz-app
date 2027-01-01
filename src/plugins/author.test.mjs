@@ -59,10 +59,16 @@ export const inject = ["agents", "browser", "decisions", "host", "identityNames"
 export function apply(ctx: Context) {
   const browser: Browser = ctx.browser;
   const supportsPark: true | undefined = browser.supportsPark;
+  const supportsActions: true | undefined = browser.supportsActions;
+  const preferExternalBrowser: boolean = browser.openLinksInBrowser?.() === true;
+  void preferExternalBrowser;
+  // @ts-expect-error Older hosts omit openLinksInBrowser; callers must check it first.
+  browser.openLinksInBrowser();
   const browserProps: BrowserViewProps = {
     url: "https://example.org/report",
     storage: "example-storage",
     park: supportsPark === true ? false : undefined,
+    actions: supportsActions === true ? createElement("button", { type: "button" }, "Open") : undefined,
   };
   createElement(browser.View, browserProps);
   // @ts-expect-error park must be a boolean or undefined.
@@ -199,6 +205,21 @@ export function apply(ctx: Context) {
         // @ts-expect-error A checkbox reports its changes; it has no onSelect.
         { kind: "checkbox", label: "Compact", checked: false, onSelect: () => {} },
       ] });
+    if (ui.Select) {
+      void createElement(ui.Select, {
+        label: "Region",
+        variant: "compact",
+        appearance: "subtle",
+        value: "eu",
+        onValueChange: (value: string) => void value,
+        options: [
+          { value: "us", label: "US" },
+          { value: "eu", label: "EU" },
+        ],
+      });
+      // @ts-expect-error Internal select appearances are not part of the plugin contract.
+      void createElement(ui.Select, { label: "Region", variant: "compact", appearance: "glass-ghost", value: "us", onValueChange: () => {}, options: [] });
+    }
   }
   const dockBadge: NotificationDockBadge = {
     id: "attention",

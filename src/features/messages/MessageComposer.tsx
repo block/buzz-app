@@ -347,6 +347,32 @@ const writableChannel = (channel: ChannelSummary | undefined) =>
 
 type DraftSaveResult = "saved" | "changed" | "failed";
 type FlushDraft = () => DraftSaveResult | undefined;
+type DeclinedTags = {
+  holders: number;
+  targets: Map<string, Set<string>>;
+  chosen?: string | undefined;
+};
+const declinedTags = new WeakMap<object, Map<string, DeclinedTags>>();
+/** The seeded tags the viewer removed, shared by the composers of one draft
+ * that are mounted together, so that none puts back what another took out. */
+function useDeclinedTags(session: object, key: string): DeclinedTags {
+  const drafts = declinedTags.get(session) ?? new Map<string, DeclinedTags>();
+  declinedTags.set(session, drafts);
+  const entry = useMemo(
+    () => drafts.get(key) ?? { holders: 0, targets: new Map() },
+    [drafts, key],
+  );
+  drafts.set(key, entry);
+  useEffect(() => {
+    entry.holders += 1;
+    drafts.set(key, entry);
+    return () => {
+      entry.holders -= 1;
+      if (!entry.holders) drafts.delete(key);
+    };
+  }, [drafts, key, entry]);
+  return entry;
+}
 const pendingDraftSaves = new Map<string, Set<FlushDraft>>();
 
 function registerDraftSave(key: string, flush: FlushDraft) {
@@ -1198,6 +1224,7 @@ function Composer({
   );
   const seedKey = (source: Pick<ChannelMessage, "id">) =>
     `${draftKey}\n${source.id}`;
+  const declinedShared = useDeclinedTags(session, `${scope}:${draftKey}`);
   const [initial] = useState(() => {
     if (reopenedConflict)
       return { value: reopenedConflict, applied: undefined, automatic: false };
@@ -1225,7 +1252,14 @@ function Composer({
     const applied = seedEvidenceSettled(session, source)
       ? seedKey(source)
       : undefined;
-    const seed = seedMentions(session, source, replyParentId);
+    const declined = declinedShared.targets.get(replyParentId ?? "");
+    const seed = seedMentions(
+      session,
+      declined?.size
+        ? { mentions: source.mentions.filter((key) => !declined.has(key)) }
+        : source,
+      replyParentId,
+    );
     return seed.recipients.length
       ? { value: seed, applied, automatic: true }
       : { value: saved, applied, automatic: false };
@@ -1255,7 +1289,8 @@ function Composer({
   // the thread's own box): that target's seed does not tag them again,
   // whatever was seeded in between. It lasts until a send, until the composer
   // is shown again, or, for a message, until Reply is chosen on it again.
-  const seedDeclined = useRef(new Map<string, Set<string>>());
+  const seedDeclined = useRef(declinedShared.targets);
+  seedDeclined.current = declinedShared.targets;
   // Set once Buzz itself swapped the tags it seeded in a draft the viewer
   // typed in, even for no one: a later target may tag again. `pending` while
   // that target's seed was not final. The viewer removing a seeded tag ends it.
@@ -3670,7 +3705,12 @@ function Composer({
   // removals until the composer is shown again. Like the window's seed, the
   // tag is this composer's own prefill and isn't saved until the viewer edits
   // the draft, so showing the chat again tags the current default agent.
-  const seedMention = defaultMention;
+  // A default another composer of this draft saw the viewer remove stays out.
+  const declinedDefault = declinedShared.targets.get(replyParentId ?? "");
+  const seedMention =
+    defaultMention && declinedDefault?.has(defaultMention.pubkey)
+      ? undefined
+      : defaultMention;
   // Alone with agents, the toolbar holds every agent of the viewer's latest
   // message instead, keys joined so the snapshot keeps its identity.
   const seekingAgents =
@@ -3801,7 +3841,12 @@ function Composer({
           ? seedMentions(session, own).recipients
           : []
         : recipientSet.recipients
-    ).filter(({ pubkey }) => members.includes(pubkey) && admitted(pubkey));
+    ).filter(
+      ({ pubkey }) =>
+        members.includes(pubkey) &&
+        admitted(pubkey) &&
+        !declinedDefault?.has(pubkey),
+    );
     return candidates.length <= 32 ? candidates : [];
   };
   useEffect(() => {
@@ -4098,9 +4143,12 @@ function Composer({
     replyParentId && (!sourceRootId || replyParentId !== threadRootId)
       ? replyParentId
       : undefined;
+  // A composer mounting beside one already aimed there has not chosen it again.
   useEffect(() => {
-    if (chosenTarget) seedDeclined.current.delete(chosenTarget);
-  }, [chosenTarget]);
+    if (chosenTarget && chosenTarget !== declinedShared.chosen)
+      seedDeclined.current.delete(chosenTarget);
+    declinedShared.chosen = chosenTarget;
+  }, [chosenTarget, declinedShared]);
   // The seed's message or the evidence classifying its agents may arrive
   // after mount (the window or thread page lands; mentioned profiles are
   // ensured on open; the library is idle until a chooser runs), and each send
@@ -4116,7 +4164,8 @@ function Composer({
     if (!presented) {
       seedApplied.current = undefined;
       seedClosed.current = false;
-      seedDeclined.current.clear();
+      // Another composer of this draft may still be showing it.
+      if (declinedShared.holders <= 1) seedDeclined.current.clear();
       return;
     }
     // A message being edited, sent or scheduled, keeps its own recipients.
@@ -6625,6 +6674,25 @@ function Composer({
                     // shown again, while a newer message of the viewer's, sent
                     // elsewhere, still seeds.
                     if (seedSource) seedApplied.current = seedKey(seedSource);
+                    // A default's tag taken out is declined as a seed's is.
+                    const byDefault = recipientSet
+                      ? recipientSet.kind === "latest-message"
+                        ? []
+                        : recipientSet.recipients
+                      : defaultMention
+                        ? [defaultMention]
+                        : [];
+                    for (const { pubkey } of byDefault) {
+                      const holds = (draft: MentionDraft) =>
+                        draft.recipients.some((item) => item.pubkey === pubkey);
+                      if (holds(valueRef.current) === holds(next)) continue;
+                      const target = replyParentId ?? "";
+                      const declined =
+                        seedDeclined.current.get(target) ?? new Set<string>();
+                      seedDeclined.current.set(target, declined);
+                      if (holds(next)) declined.delete(pubkey);
+                      else declined.add(pubkey);
+                    }
                     // A seeded tag the viewer took out is declined: its seed
                     // does not tag again, nor does a later target. Putting it
                     // back, as by undo, accepts the seed again.

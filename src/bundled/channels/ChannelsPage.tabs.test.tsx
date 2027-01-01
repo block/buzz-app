@@ -36,6 +36,7 @@ import {
   metadata,
   roster,
   signed,
+  threadWindowQuery,
 } from "../../features/relay/testing";
 import { writeView } from "../../shared/view-state";
 import type { Navigation } from "../../features/navigation/controller";
@@ -135,12 +136,17 @@ async function page(
   linkedPanel?: Partial<RegisteredPanel>,
   menuPanel = false,
   focus?: FocusPublisher,
+  /** The routed root carries an image, and the viewer's reply tagged this agent. */
+  tagged?: ReturnType<typeof keypair>,
 ) {
   const viewer = keypair(),
     authority = keypair();
   const channelId = "alpha";
   const events = [
-    roster(authority, channelId, [viewer.pubkey]),
+    roster(authority, channelId, [
+      viewer.pubkey,
+      ...(tagged ? [tagged.pubkey] : []),
+    ]),
     metadata(
       authority,
       channelId,
@@ -163,9 +169,21 @@ async function page(
     {
       viewer: viewer.pubkey,
       relayAuthor: authority.pubkey,
-      media: () => undefined,
+      media: (url) => (tagged ? url : undefined),
+      ...(tagged && { scope: "https://relay.test" }),
       ...(uploadAttachment && { uploadAttachment }),
-      query: async (filters) => relayQuery(authority, events, filters),
+      query: async (filters) =>
+        (tagged &&
+          threadWindowQuery(
+            {
+              relay: authority,
+              scope: "https://relay.test",
+              viewer: viewer.pubkey,
+            },
+            filters,
+            events,
+          )) ||
+        relayQuery(authority, events, filters),
       writer: {
         sign: async (template) => signed(viewer, template),
         publish: async () => {},
@@ -175,14 +193,43 @@ async function page(
   );
   owners.push(owner);
   const scope = `https://relay.test:${viewer.pubkey}`;
-  const root = routed
-    ? signed(viewer, {
-        kind: 9,
-        tags: [["h", channelId]],
-        content: "Initiating thread",
-      })
-    : undefined;
+  const root =
+    routed || tagged
+      ? signed(viewer, {
+          kind: 9,
+          tags: [
+            ["h", channelId],
+            ...(tagged
+              ? [["imeta", "url https://fixture.test/cut.png", "m image/png"]]
+              : []),
+          ],
+          content: "Initiating thread",
+        })
+      : undefined;
   if (root) events.push(root);
+  if (root && tagged)
+    events.push(
+      signed(viewer, {
+        kind: 9,
+        tags: [
+          ["h", channelId],
+          ["e", root.id, "", "reply"],
+          ["p", tagged.pubkey],
+        ],
+        content: "Please look",
+        created_at: root.created_at + 1,
+      }),
+      signed(viewer, {
+        kind: 30177,
+        tags: [["d", tagged.pubkey]],
+        content: JSON.stringify({ name: "Comment agent" }),
+      }),
+      signed(tagged, {
+        kind: 0,
+        tags: [],
+        content: JSON.stringify({ name: "Comment agent", is_agent: true }),
+      }),
+    );
   writeView(scope, "selected-channel", channelId);
   owner.session.channels.ensureList();
   await vi.waitFor(() =>
@@ -268,32 +315,33 @@ async function page(
       };
     },
   };
-  const navigation: PageNavigation | undefined = root
-    ? {
-        entryId: "thread-visit",
-        openingId: "thread-visit",
-        target: {
-          version: 1,
-          kind: "conversation",
-          scope: {
-            viewer: viewer.pubkey,
-            communityOrigin: "https://relay.test",
+  const navigation: PageNavigation | undefined =
+    routed && root
+      ? {
+          entryId: "thread-visit",
+          openingId: "thread-visit",
+          target: {
+            version: 1,
+            kind: "conversation",
+            scope: {
+              viewer: viewer.pubkey,
+              communityOrigin: "https://relay.test",
+            },
+            channelId,
+            messageId: root.id,
+            threadRootId: root.id,
           },
-          channelId,
-          messageId: root.id,
-          threadRootId: root.id,
-        },
-        signal: new AbortController().signal,
-        position: () => undefined,
-        savePosition() {},
-        forSession() {
-          return this;
-        },
-        resolve: () => true,
-        complete: () => true,
-        passThrough: () => () => {},
-      }
-    : undefined;
+          signal: new AbortController().signal,
+          position: () => undefined,
+          savePosition() {},
+          forSession() {
+            return this;
+          },
+          resolve: () => true,
+          complete: () => true,
+          passThrough: () => () => {},
+        }
+      : undefined;
   const view = (navigation: PageNavigation | undefined) => (
     <ToastProvider>
       <ChannelsPage
@@ -561,6 +609,65 @@ it.each([
     host.dispose();
   },
 );
+
+it("tags the thread's agent from a picture opened in the channel's inline thread", async () => {
+  setThreadPlacementPreference("inline");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page(
+    "stream",
+    host.navigation,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    keypair(),
+  );
+  await act(() => h.session.agentLibrary.refresh());
+  act(
+    () =>
+      void host.navigation.open({
+        version: 1,
+        kind: "conversation",
+        scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+        channelId: "alpha",
+        inline: h.root as string,
+      }),
+  );
+  const { attempt } = host.navigation.snapshot();
+  h.present({
+    entryId: attempt.entry.id,
+    openingId: attempt.id,
+    target: attempt.entry.target,
+    signal: attempt.signal,
+    position: () => undefined,
+    savePosition() {},
+    forSession() {
+      return this;
+    },
+    passThrough: () => () => {},
+    complete: (result) => host.complete(attempt, result),
+    resolve: (target) => host.resolve(attempt, target),
+  });
+  const threadBox = await screen.findByRole("textbox", {
+    name: "Reply to thread",
+  });
+  await vi.waitFor(() => expect(threadBox).toHaveTextContent("@Comment agent"));
+  const [picture] = screen.getAllByRole("link", {
+    name: "Open image attachment",
+    hidden: true,
+  });
+  await h.user.click(picture as HTMLElement);
+  const viewer = await screen.findByRole("dialog", { name: "Image viewer" });
+  await vi.waitFor(() =>
+    expect(
+      within(viewer).getByRole("textbox", { name: "Reply to thread" }),
+    ).toHaveTextContent("@Comment agent"),
+  );
+  host.dispose();
+});
 
 it("reads a linked thread of another joined channel over the conversation, and goes to a channel not joined", async () => {
   setThreadPlacementPreference("inline");

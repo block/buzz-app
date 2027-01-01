@@ -8,7 +8,7 @@ use crate::federated_identity::{
 use crate::identity::{EventTemplate, IdentityHost};
 pub(crate) use agent::{
     relay_agent_control, relay_agent_library, relay_agent_log_proof, relay_agent_memories_read,
-    relay_agent_observer, relay_agent_resolve,
+    relay_agent_observer_batch, relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::ARTIFACT_MAX_EVENT_BYTES;
@@ -16,6 +16,7 @@ pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Hud
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
     time::{Duration, Instant},
@@ -599,10 +600,12 @@ const PARALLEL_VERIFY_MIN: usize = 16;
 const MAX_VERIFY_WORKERS: usize = 8;
 const MAX_CONCURRENT_VERIFY_CALLS: usize = 4;
 const MAX_VERIFY_CLAIMS: usize = 4096;
+const MAX_QUERY_VERIFY_EVENTS: usize = 16_384;
+const MAX_QUERY_VERIFY_TAG_SLOTS: usize = 131_072;
 const MAX_VERIFY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
 
-static VERIFY_CALL_SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+static VERIFY_CALL_SLOTS: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
 static ACTIVE_VERIFY_HELPERS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -634,11 +637,16 @@ impl Drop for VerifyHelperSlot {
     }
 }
 
-fn verify_call_slots() -> &'static tokio::sync::Semaphore {
-    VERIFY_CALL_SLOTS.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFY_CALLS))
+fn verify_call_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    VERIFY_CALL_SLOTS.get_or_init(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFY_CALLS))
+    })
 }
 
-fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> Vec<bool> {
+pub(crate) fn parallel_map<T: Sync, R: Send, F: Fn(&T) -> R + Sync>(
+    items: &[T],
+    work: F,
+) -> Vec<R> {
     let len = items.len();
     if len == 0 {
         return Vec::new();
@@ -648,57 +656,59 @@ fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> 
         .unwrap_or(1);
     let max_helpers = cores.saturating_sub(1).min(MAX_VERIFY_WORKERS);
     if len < PARALLEL_VERIFY_MIN || max_helpers == 0 {
-        return items.iter().map(&check).collect();
+        return items.iter().map(&work).collect();
     }
     let workers = (max_helpers + 1).min(len.div_ceil(PARALLEL_VERIFY_MIN / 2));
     if workers <= 1 {
-        return items.iter().map(&check).collect();
+        return items.iter().map(&work).collect();
     }
     let chunk_size = len.div_ceil(workers);
-    let results: Vec<std::sync::atomic::AtomicBool> = (0..len)
-        .map(|_| std::sync::atomic::AtomicBool::new(false))
-        .collect();
-    let results_ref = results.as_slice();
-    let mut inline_ranges = Vec::new();
+    let mut inline_chunks: Vec<(usize, &[T])> = Vec::new();
     let mut start = 0usize;
+    let mut outputs: Vec<(usize, Vec<R>)> = Vec::new();
     std::thread::scope(|scope| {
+        let mut handles = Vec::new();
         while start < len {
             let end = (start + chunk_size).min(len);
-            let range = (start, end);
+            let chunk = &items[start..end];
+            let offset = start;
             start = end;
-            if inline_ranges.is_empty() {
-                inline_ranges.push(range);
+            if inline_chunks.is_empty() {
+                inline_chunks.push((offset, chunk));
                 continue;
             }
             let Some(slot) = VerifyHelperSlot::try_acquire(max_helpers) else {
-                inline_ranges.push(range);
+                inline_chunks.push((offset, chunk));
                 continue;
             };
-            let check = &check;
-            let spawned = std::thread::Builder::new()
+            let work = &work;
+            match std::thread::Builder::new()
                 .name("relay-verify".into())
                 .spawn_scoped(scope, move || {
                     let _slot = slot;
-                    for index in range.0..range.1 {
-                        results_ref[index]
-                            .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
-                    }
-                });
-            if spawned.is_err() {
-                inline_ranges.push(range);
+                    chunk.iter().map(work).collect::<Vec<R>>()
+                }) {
+                Ok(handle) => handles.push((offset, handle)),
+                Err(_) => inline_chunks.push((offset, chunk)),
             }
         }
-        for (chunk_start, chunk_end) in inline_ranges {
-            for index in chunk_start..chunk_end {
-                results_ref[index]
-                    .store(check(&items[index]), std::sync::atomic::Ordering::Relaxed);
-            }
+        for (offset, chunk) in inline_chunks {
+            outputs.push((offset, chunk.iter().map(&work).collect()));
+        }
+        for (offset, handle) in handles {
+            outputs.push((offset, handle.join().expect("relay-verify helper panicked")));
         }
     });
+    outputs.sort_by_key(|(offset, _)| *offset);
+    let mut results = Vec::with_capacity(len);
+    for (_, chunk) in outputs {
+        results.extend(chunk);
+    }
     results
-        .into_iter()
-        .map(std::sync::atomic::AtomicBool::into_inner)
-        .collect()
+}
+
+fn verify_parallel<T: Sync, F: Fn(&T) -> bool + Sync>(items: &[T], check: F) -> Vec<bool> {
+    parallel_map(items, check)
 }
 
 fn signature_claims_bytes(claims: &[SignatureClaim]) -> usize {
@@ -742,13 +752,17 @@ pub(crate) async fn relay_verify_signatures(claims: Vec<SignatureClaim>) -> Resu
     if signature_claims_bytes(&claims) > MAX_VERIFY_BYTES {
         return Err("Signature verification request is too large".into());
     }
-    let _permit = verify_call_slots()
-        .acquire()
+    let permit = verify_call_slots()
+        .clone()
+        .acquire_owned()
         .await
         .map_err(|_| "Signature verification could not complete")?;
-    tauri::async_runtime::spawn_blocking(move || verify_parallel(&claims, signs))
-        .await
-        .map_err(|_| "Signature verification could not complete".into())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        verify_parallel(&claims, signs)
+    })
+    .await
+    .map_err(|_| "Signature verification could not complete".into())
 }
 
 fn signs(claim: &SignatureClaim) -> bool {
@@ -773,7 +787,7 @@ pub(crate) struct EventClaim {
     sig: String,
 }
 
-struct HashWriter(Sha256);
+pub(crate) struct HashWriter(pub(crate) Sha256);
 
 impl std::io::Write for HashWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -793,29 +807,211 @@ fn hex_sig(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn verify_event_claim(claim: &EventClaim) -> bool {
-    if claim.created_at > MAX_SAFE_INTEGER
-        || !hex_key(&claim.id)
-        || !hex_key(&claim.pubkey)
-        || !hex_sig(&claim.sig)
-    {
+#[derive(serde::Deserialize, Serialize)]
+#[serde(transparent)]
+struct BorrowedStr<'a>(#[serde(borrow)] Cow<'a, str>);
+
+struct BorrowedEventClaim<'a> {
+    id: &'a str,
+    pubkey: &'a str,
+    created_at: u64,
+    kind: u16,
+    tags: Vec<Vec<BorrowedStr<'a>>>,
+    content: Cow<'a, str>,
+    sig: &'a str,
+}
+
+fn deserialize_bounded_event_array(
+    raw: &str,
+) -> std::result::Result<Vec<BorrowedEventClaim<'_>>, serde_json::Error> {
+    use serde::de::{
+        DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
+    };
+
+    struct TagSeed<'s>(&'s mut usize);
+    impl<'de> DeserializeSeed<'de> for TagSeed<'_> {
+        type Value = Vec<BorrowedStr<'de>>;
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<Self::Value, D::Error> {
+            if *self.0 >= MAX_QUERY_VERIFY_TAG_SLOTS {
+                return Err(D::Error::custom("too many event tags"));
+            }
+            *self.0 += 1;
+            struct TagVisitor<'s>(&'s mut usize);
+            impl<'de> Visitor<'de> for TagVisitor<'_> {
+                type Value = Vec<BorrowedStr<'de>>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("event tag")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let mut tag = Vec::new();
+                    while let Some(item) = seq.next_element::<BorrowedStr<'de>>()? {
+                        if *self.0 >= MAX_QUERY_VERIFY_TAG_SLOTS {
+                            return Err(A::Error::custom("too many event tag items"));
+                        }
+                        *self.0 += 1;
+                        tag.push(item);
+                    }
+                    Ok(tag)
+                }
+            }
+            deserializer.deserialize_seq(TagVisitor(self.0))
+        }
+    }
+
+    struct TagsSeed<'s>(&'s mut usize);
+    impl<'de> DeserializeSeed<'de> for TagsSeed<'_> {
+        type Value = Vec<Vec<BorrowedStr<'de>>>;
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<Self::Value, D::Error> {
+            struct TagsVisitor<'s>(&'s mut usize);
+            impl<'de> Visitor<'de> for TagsVisitor<'_> {
+                type Value = Vec<Vec<BorrowedStr<'de>>>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("event tags")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let mut tags = Vec::new();
+                    while let Some(tag) = seq.next_element_seed(TagSeed(self.0))? {
+                        tags.push(tag);
+                    }
+                    Ok(tags)
+                }
+            }
+            deserializer.deserialize_seq(TagsVisitor(self.0))
+        }
+    }
+
+    struct EventSeed<'s>(&'s mut usize);
+    impl<'de> DeserializeSeed<'de> for EventSeed<'_> {
+        type Value = BorrowedEventClaim<'de>;
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<Self::Value, D::Error> {
+            struct EventVisitor<'s>(&'s mut usize);
+            impl<'de> Visitor<'de> for EventVisitor<'_> {
+                type Value = BorrowedEventClaim<'de>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("event object")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let (
+                        mut id,
+                        mut pubkey,
+                        mut created_at,
+                        mut kind,
+                        mut tags,
+                        mut content,
+                        mut sig,
+                    ) = (None, None, None, None, None, None, None);
+                    macro_rules! set_once {
+                        ($slot:ident, $name:literal, $val:expr) => {{
+                            if $slot.is_some() {
+                                return Err(A::Error::duplicate_field($name));
+                            }
+                            $slot = Some($val);
+                        }};
+                    }
+                    while let Some(key) = map.next_key::<BorrowedStr<'de>>()? {
+                        match key.0.as_ref() {
+                            "id" => set_once!(id, "id", map.next_value()?),
+                            "pubkey" => set_once!(pubkey, "pubkey", map.next_value()?),
+                            "created_at" => set_once!(created_at, "created_at", map.next_value()?),
+                            "kind" => set_once!(kind, "kind", map.next_value()?),
+                            "tags" => {
+                                set_once!(tags, "tags", map.next_value_seed(TagsSeed(self.0))?)
+                            }
+                            "content" => {
+                                set_once!(
+                                    content,
+                                    "content",
+                                    map.next_value::<BorrowedStr<'de>>()?.0
+                                )
+                            }
+                            "sig" => set_once!(sig, "sig", map.next_value()?),
+                            _ => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(BorrowedEventClaim {
+                        id: id.ok_or_else(|| A::Error::missing_field("id"))?,
+                        pubkey: pubkey.ok_or_else(|| A::Error::missing_field("pubkey"))?,
+                        created_at: created_at
+                            .ok_or_else(|| A::Error::missing_field("created_at"))?,
+                        kind: kind.ok_or_else(|| A::Error::missing_field("kind"))?,
+                        tags: tags.ok_or_else(|| A::Error::missing_field("tags"))?,
+                        content: content.ok_or_else(|| A::Error::missing_field("content"))?,
+                        sig: sig.ok_or_else(|| A::Error::missing_field("sig"))?,
+                    })
+                }
+            }
+            deserializer.deserialize_map(EventVisitor(self.0))
+        }
+    }
+
+    struct EventArrayVisitor;
+    impl<'de> Visitor<'de> for EventArrayVisitor {
+        type Value = Vec<BorrowedEventClaim<'de>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("event array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut claims = Vec::new();
+            let mut tag_slots = 0usize;
+            while let Some(claim) = seq.next_element_seed(EventSeed(&mut tag_slots))? {
+                if claims.len() >= MAX_QUERY_VERIFY_EVENTS {
+                    return Err(A::Error::custom("too many events"));
+                }
+                claims.push(claim);
+            }
+            Ok(claims)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let claims = de.deserialize_seq(EventArrayVisitor)?;
+    de.end()?;
+    Ok(claims)
+}
+
+fn verify_event_fields<T: Serialize>(
+    id: &str,
+    pubkey_hex: &str,
+    created_at: u64,
+    kind: u16,
+    tags: &T,
+    content: &str,
+    sig_hex: &str,
+) -> bool {
+    if created_at > MAX_SAFE_INTEGER || !hex_key(id) || !hex_key(pubkey_hex) || !hex_sig(sig_hex) {
         return false;
     }
     let mut id_bytes = [0u8; 32];
-    if hex::decode_to_slice(&claim.id, &mut id_bytes).is_err() {
+    if hex::decode_to_slice(id, &mut id_bytes).is_err() {
         return false;
     }
     let mut writer = HashWriter(Sha256::new());
     if serde_json::to_writer(
         &mut writer,
-        &(
-            0u8,
-            &claim.pubkey,
-            claim.created_at,
-            claim.kind,
-            &claim.tags,
-            &claim.content,
-        ),
+        &(0u8, pubkey_hex, created_at, kind, tags, content),
     )
     .is_err()
     {
@@ -826,12 +1022,89 @@ fn verify_event_claim(claim: &EventClaim) -> bool {
         return false;
     }
     let (Ok(pubkey), Ok(sig)) = (
-        claim.pubkey.parse::<secp256k1::XOnlyPublicKey>(),
-        claim.sig.parse::<secp256k1::schnorr::Signature>(),
+        pubkey_hex.parse::<secp256k1::XOnlyPublicKey>(),
+        sig_hex.parse::<secp256k1::schnorr::Signature>(),
     ) else {
         return false;
     };
     sig.verify(&id_bytes, &pubkey).is_ok()
+}
+
+fn verify_event_claim(claim: &EventClaim) -> bool {
+    verify_event_fields(
+        &claim.id,
+        &claim.pubkey,
+        claim.created_at,
+        claim.kind,
+        &claim.tags,
+        &claim.content,
+        &claim.sig,
+    )
+}
+
+fn verify_borrowed_claim(claim: &BorrowedEventClaim<'_>) -> bool {
+    verify_event_fields(
+        claim.id,
+        claim.pubkey,
+        claim.created_at,
+        claim.kind,
+        &claim.tags,
+        &claim.content,
+        claim.sig,
+    )
+}
+
+/// Verifies a raw relay JSON event array in place: every element must be a JSON
+/// object (not array-encoded) within event and tag caps, with no duplicate
+/// fields, no lone surrogates, safe integer timestamp, valid lowercase hex
+/// id/pubkey/sig, and valid NIP-01 SHA-256 + BIP-340 signature. Short-circuits
+/// on the first failure or cancellation signal so workers exit promptly.
+fn verify_event_array_json(raw: &str, stop: &std::sync::atomic::AtomicBool) -> bool {
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(claims) = deserialize_bounded_event_array(raw) else {
+        return false;
+    };
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    if claims.is_empty() {
+        return true;
+    }
+    verify_parallel(&claims, |claim| {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        if verify_borrowed_claim(claim) {
+            true
+        } else {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+    });
+    !stop.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn relay_byte_frame(
+    status: u16,
+    headers: BTreeMap<String, String>,
+    verified: bool,
+    body: Vec<u8>,
+) -> Result<Vec<u8>> {
+    let metadata = serde_json::to_vec(&serde_json::json!({
+        "status": status,
+        "headers": headers,
+        "verified": verified,
+    }))
+    .map_err(|_| "Could not encode relay response")?;
+    let meta_len =
+        u32::try_from(metadata.len()).map_err(|_| "Relay response metadata is too large")?;
+    let mut frame = Vec::with_capacity(4 + metadata.len() + body.len());
+    frame.extend_from_slice(&meta_len.to_be_bytes());
+    frame.extend_from_slice(&metadata);
+    frame.extend_from_slice(&body);
+    Ok(frame)
 }
 
 /// NIP-01 SHA-256 ID and BIP-340 checks off the webview's main thread; one result per event, in order.
@@ -843,13 +1116,37 @@ pub(crate) async fn relay_verify_events(events: Vec<EventClaim>) -> Result<Vec<b
     if event_claims_bytes(&events) > MAX_VERIFY_BYTES {
         return Err("Event verification request is too large".into());
     }
-    let _permit = verify_call_slots()
-        .acquire()
+    let permit = verify_call_slots()
+        .clone()
+        .acquire_owned()
         .await
         .map_err(|_| "Event verification could not complete")?;
-    tauri::async_runtime::spawn_blocking(move || verify_parallel(&events, verify_event_claim))
-        .await
-        .map_err(|_| "Event verification could not complete".into())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let checked = verify_parallel(&events, verify_event_claim);
+        let cacheable = events
+            .iter()
+            .zip(&checked)
+            .filter_map(|(claim, &ok)| {
+                if !ok || !matches!(claim.kind, 24200 | 44200 | 30174) {
+                    return None;
+                }
+                let mut id = [0u8; 32];
+                let mut pubkey = [0u8; 32];
+                let mut sig = [0u8; 64];
+                hex::decode_to_slice(&claim.id, &mut id).ok()?;
+                hex::decode_to_slice(&claim.pubkey, &mut pubkey).ok()?;
+                hex::decode_to_slice(&claim.sig, &mut sig).ok()?;
+                Some((id, pubkey, sig))
+            })
+            .collect::<Vec<_>>();
+        if !cacheable.is_empty() {
+            agent::remember_verified_signatures(cacheable);
+        }
+        checked
+    })
+    .await
+    .map_err(|_| "Event verification could not complete".into())
 }
 
 fn verify_signature(event: &serde_json::Value) -> Result<()> {
@@ -969,6 +1266,7 @@ pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
         .ok_or_else(|| "Invalid event kind".into())
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn relay_http(
     host: tauri::State<'_, IdentityHost>,
@@ -978,7 +1276,39 @@ pub(crate) async fn relay_http(
     method: String,
     body: Option<String>,
     id: Option<String>,
-) -> Result<RelayResponse> {
+    verify_events: Option<bool>,
+) -> Result<tauri::ipc::Response> {
+    let (response, verified) = relay_http_response(
+        host.inner(),
+        fi.inner(),
+        community,
+        path,
+        method,
+        body,
+        id,
+        verify_events.unwrap_or(false),
+    )
+    .await?;
+    relay_byte_frame(
+        response.status,
+        response.headers,
+        verified,
+        response.body.into_bytes(),
+    )
+    .map(tauri::ipc::Response::new)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_http_response(
+    host: &IdentityHost,
+    fi: &FederatedIdentity,
+    community: String,
+    path: String,
+    method: String,
+    body: Option<String>,
+    id: Option<String>,
+    verify_events: bool,
+) -> Result<(RelayResponse, bool)> {
     let url = request_url(&community, &path, &method)?;
     if body.as_ref().is_some_and(|b| b.len() > MAX_BODY)
         || (method == "GET" && body.is_some())
@@ -998,16 +1328,16 @@ pub(crate) async fn relay_http(
             return Err("Choose between one and eight other people.".into());
         }
         if kind == Some(30078) {
-            admit_app_data(host.inner(), &event, &community).await?;
+            admit_app_data(host, &event, &community).await?;
         }
         if kind == Some(30300) {
-            reminders::admit_reminder(host.inner(), &event).await?;
+            reminders::admit_reminder(host, &event).await?;
         }
         if kind == Some(u64::from(scheduled::INSTRUCTION_KIND)) {
-            scheduled::admit_schedule(host.inner(), &community, &event).await?;
+            scheduled::admit_schedule(host, &community, &event).await?;
         }
         if kind == Some(9007) {
-            verify_owned_event(host.inner(), &event).await?;
+            verify_owned_event(host, &event).await?;
             let template = template(
                 &event,
                 "Agent enrollment or channel operation unavailable or invalid",
@@ -1020,25 +1350,72 @@ pub(crate) async fn relay_http(
             return Err("Invalid outgoing signature".into());
         }
     }
-    let request = send(
-        host.inner(),
-        Some(fi.inner()),
-        url,
-        &method,
-        body,
-        signed_http(&method, &path),
-        MAX_RESPONSE,
-    );
-    cancellable(id.as_deref(), &method, &path, request).await
+    let should_verify =
+        verify_events && method == "POST" && matches!(path.as_str(), "/query" | "/profiles/search");
+    let request = async {
+        let mut response = send(
+            host,
+            Some(fi),
+            url,
+            &method,
+            body,
+            signed_http(&method, &path),
+            MAX_RESPONSE,
+        )
+        .await?;
+        let verified = if should_verify && response.status == 200 {
+            let permit = verify_call_slots()
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "Event verification could not complete")?;
+            struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for StopOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _stop_on_drop = StopOnDrop(std::sync::Arc::clone(&stop));
+            let raw = std::mem::take(&mut response.body);
+            let (raw, ok) = tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                let ok = verify_event_array_json(&raw, &stop);
+                (raw, ok)
+            })
+            .await
+            .map_err(|_| "Event verification could not complete")?;
+            response.body = raw;
+            ok
+        } else {
+            false
+        };
+        Ok((response, verified))
+    };
+    cancellable_with(id.as_deref(), &method, &path, request, || {
+        (cancelled_read(), false)
+    })
+    .await
 }
 
 /// Runs `request`, or for a read with an `id`, until `relay_http_cancel` names it.
+#[cfg(test)]
 async fn cancellable(
     id: Option<&str>,
     method: &str,
     path: &str,
     request: impl std::future::Future<Output = Result<RelayResponse>>,
 ) -> Result<RelayResponse> {
+    cancellable_with(id, method, path, request, cancelled_read).await
+}
+
+async fn cancellable_with<T>(
+    id: Option<&str>,
+    method: &str,
+    path: &str,
+    request: impl std::future::Future<Output = Result<T>>,
+    on_cancel: impl FnOnce() -> T,
+) -> Result<T> {
     let Some(id) = id else {
         return request.await;
     };
@@ -1050,13 +1427,13 @@ async fn cancellable(
         .start(id)
         .map_err(|_| "Relay reads are busy")?
     else {
-        return Ok(cancelled_read());
+        return Ok(on_cancel());
     };
     let _entry = ReadEntry(id);
     // Dropping the request future closes its connection.
     tokio::select! {
         biased;
-        _ = cancelled => Ok(cancelled_read()),
+        _ = cancelled => Ok(on_cancel()),
         result = request => result,
     }
 }
@@ -2325,10 +2702,12 @@ pub(crate) fn mark_download(_file: &std::fs::File, _path: &std::path::Path) -> s
 
 /// `filename`, then `stem (1).ext` up to `stem (999).ext`: the names a
 /// download tries in turn while each is taken. `Ada.agent.png` counts as
-/// `Ada (1).agent.png`, which still reads as a snapshot by its suffix.
+/// `Ada (1).agent.png`, which still reads as a snapshot by its suffix, and a
+/// team's likewise.
 pub(crate) fn download_names(filename: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, ext) = filename
         .find(".agent.")
+        .or_else(|| filename.find(".team."))
         .or_else(|| filename.rfind('.'))
         .filter(|&at| at > 0)
         .map_or((filename, ""), |at| (&filename[..at], &filename[at + 1..]));
@@ -2670,7 +3049,7 @@ pub(crate) async fn save_media(
         .map_err(|_| "Media download interrupted".to_owned())?
 }
 
-/// Saves an agent snapshot the app built to Downloads as media is saved, and
+/// Saves an agent or team snapshot the app built to Downloads as media is saved, and
 /// returns where. WKWebView cannot save a `blob:` link without a sandbox failure.
 #[tauri::command]
 pub(crate) async fn file_download<R: tauri::Runtime>(
@@ -2689,7 +3068,9 @@ pub(crate) async fn file_download<R: tauri::Runtime>(
         })
         .filter(|name| {
             safe_download_name(name)
-                && (name.ends_with(".agent.png") || name.ends_with(".agent.json"))
+                && [".agent.png", ".agent.json", ".team.png", ".team.json"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
         })
         .ok_or("Invalid file name")?
         .into_owned();

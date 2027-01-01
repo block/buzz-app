@@ -226,6 +226,7 @@ it("saves a newer saved roster over an older incoming one, whoever signed it", (
 it("counts an unjoined directory channel's members from its authority's roster", async () => {
   const open = "55555555-5555-4555-8555-555555555555";
   const browsed = metadata(relay, open, "browsed", undefined, [
+    ["public"],
     ["t", "stream"],
     ["membership_authority", authority.pubkey],
   ]);

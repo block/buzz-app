@@ -59,6 +59,7 @@ import {
   workflowOf,
 } from "../../features/agents/owner-attestation";
 import { compactAt } from "../../features/agents/compact-at";
+import { MODEL_TAG } from "../../features/relay/messages";
 import { failureTags } from "../../features/agents/failure-words";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import {
@@ -120,11 +121,28 @@ import {
   type ToolCall,
   type ToolResult,
 } from "./pi";
-import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
+import { DEFAULT_THINKING, type PiModel, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
 import { readUsage, reportAnswer } from "./usage";
 import { parseBinding } from "../../features/agents/gateway/contract";
-import { answerGateway, gatewayRoute, type GatewaySeam } from "./gateway";
+import {
+  answerGateway,
+  gatewayProvider,
+  gatewayRoute,
+  type GatewaySeam,
+} from "./gateway";
+
+// A pick from another provider has to travel through the existing model tag.
+// Plain IDs still mean the agent's provider. Escape the provider so extension
+// names and model IDs (which may themselves contain slashes) stay distinct.
+const qualified = (provider: string, model: string) =>
+  `pi:${encodeURIComponent(provider)}/${model}`;
+const turnModel = (model: string | undefined) => {
+  const match = model?.match(/^pi:([^/]+)\/(.+)$/s);
+  return match?.[1] && match[2]
+    ? { provider: decodeURIComponent(match[1]), model: match[2] }
+    : { model };
+};
 
 export type Config = Readonly<{
   /** A Pi provider; empty uses the one Pi's settings name. */
@@ -464,24 +482,65 @@ export class PiRuntime {
     }
   }
 
-  /** The models of the agent's provider, with the thinking levels each has.
-   * Without a pick, a turn runs the configured model and level. */
-  async models(agent: Agent<Config>): Promise<Models> {
+  /** Keep the agent's own catalog first, even when only the gateway or the
+   * agent's own environment can authenticate it. Other connections are
+   * explicit picks for this message or Solo chat, and only the one a turn
+   * picked holds up the list. */
+  async models(agent: Agent<Config>, picked?: string): Promise<Models> {
     const { provider, model, effort } = config(agent.config);
-    const defaults = await this.setup.defaults();
+    const { providers, defaults } = await this.setup.providers();
     const id = provider || defaults.provider;
     if (!id) return { current: "", models: [] };
-    const listed = await this.setup.models(id);
+    const current =
+      model || (id === defaults.provider ? (defaults.model ?? "") : "");
     const level = effort || defaults.thinking || DEFAULT_THINKING;
+    const gateway =
+      this.seam && gatewayRoute(this.seam.routeFor(agent.key))
+        ? this.seam
+        : undefined;
+    const others = providers.filter(
+      (item) =>
+        item.id !== id &&
+        item.configured &&
+        (!gateway || gatewayProvider(gateway, item.id)),
+    );
+    const active = providers.find((p) => p.id === id) ?? { id, name: id };
+    const awaited = turnModel(picked).provider;
+    let incomplete = false as boolean;
+    const catalogs = await Promise.all(
+      [active, ...others].map(async (source) => {
+        let items: readonly PiModel[];
+        if (source === active)
+          items = await this.setup.mentionModels(source.id);
+        // A failed secondary catalog shouldn't take down the agent's own picker.
+        else if (source.id === awaited)
+          items = await this.setup.mentionModels(source.id).catch(() => []);
+        else {
+          const ready = await this.setup.readyModels(source.id);
+          items = ready.models;
+          if (ready.incomplete) incomplete = true;
+        }
+        const name =
+          gateway && gatewayProvider(gateway, source.id)
+            ? `${source.name} (gateway)`
+            : source.name;
+        return items.map((item) => ({
+          ...(source !== active || item.id.startsWith("pi:")
+            ? { id: qualified(source.id, item.id), resolvedModel: item.id }
+            : { id: item.id, aliases: [qualified(source.id, item.id)] }),
+          ...((others.length || gateway || item.id.startsWith("pi:")) && {
+            provider: { id: source.id, name },
+          }),
+          label: item.label,
+          efforts: item.thinking.map((id) => ({ id, label: effortLabel(id) })),
+          effort: runsAt(item.thinking, level),
+        }));
+      }),
+    );
     return {
-      current:
-        model || (id === defaults.provider ? (defaults.model ?? "") : ""),
-      models: listed.map((item) => ({
-        id: item.id,
-        label: item.label,
-        efforts: item.thinking.map((id) => ({ id, label: effortLabel(id) })),
-        effort: runsAt(item.thinking, level),
-      })),
+      current: current.startsWith("pi:") ? qualified(id, current) : current,
+      models: catalogs.flat(),
+      ...(incomplete && { incomplete }),
     };
   }
 
@@ -897,6 +956,22 @@ export class PiRuntime {
     const handoff = this.controls.deliver(control, async () => {
       await wait;
       if (interrupted || (wake && current && !current())) return;
+      // The runner drops unlisted choices. If the owner explicitly picked
+      // another provider that has since disappeared, don't send to our default.
+      if (
+        !model &&
+        trigger.type === "mention" &&
+        event.pubkey === agent.owner &&
+        event.tags.some(
+          ([name, target, id]) =>
+            name === MODEL_TAG &&
+            target === agent.pubkey &&
+            id?.startsWith("pi:"),
+        )
+      )
+        throw new Error(
+          "That Pi provider or model is no longer available. Choose another model beside Send and try again.",
+        );
       this.live(entry, agent.key);
       await this.open(agent.key);
       await this.adopted(entry, agent.key, { current: request });
@@ -1904,7 +1979,7 @@ export class PiRuntime {
         compactAt: compactAt(entry.config.compactAt),
       }),
       // Apart, so a request that steers a working run changes only these.
-      pick: { model, thinking: effort },
+      pick: { ...turnModel(model), thinking: effort },
       cwd,
       instructions: systemPrompt({
         scope,

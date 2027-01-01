@@ -15,7 +15,7 @@ import {
   useInlinePanelTitle,
 } from "../panels/PanelWorkspace";
 import { PanelView } from "../panels/PanelView";
-import { panelOpening, type PanelOpening } from "../panels/service";
+import type { PanelOpening } from "../panels/service";
 import type { ThreadPanelProps } from "../messages/ThreadPanel";
 import { useConversationPresentation } from "./ConversationPresentation";
 import type { MediaReview } from "./Conversation";
@@ -51,6 +51,7 @@ type Overlay =
         | "hasComments"
         | "initialAttachments"
         | "branch"
+        | "replyBox"
       >;
       panel?: undefined;
     };
@@ -134,11 +135,16 @@ export function ConversationHost({
         void host.navigation.open(target);
         return true;
       }
-      const next = panelOpening(host.panels, channelId, url, rootId);
+      const panel = host.panels.resolve(url);
       // This host only has a dialog. Leave tab-only links to the normal URL fallback.
-      if (!next || next.panel.inline === false) return false;
+      if (!panel || panel.inline === false) return false;
       enter();
-      setOverlay(next);
+      setOverlay({
+        channelId,
+        ...(rootId && { rootId }),
+        panel,
+        target: url,
+      });
       return true;
     },
     [active, enter, host, channelId, viewer, relayUrl],
@@ -157,6 +163,7 @@ export function ConversationHost({
       hasComments = false,
       initialAttachments,
       branch,
+      replyBox,
     ) => {
       if (active()) {
         enter();
@@ -168,6 +175,7 @@ export function ConversationHost({
             hasComments,
             initialAttachments,
             branch,
+            replyBox,
           },
         });
       }

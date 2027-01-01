@@ -218,7 +218,7 @@ it("keeps one provider footer across tabs and measures its changing height for t
   act(() => callbacks.get(footer)?.());
   expect(screen.queryByRole("region", { name: "Account access" })).toBeNull();
   await waitFor(() =>
-    expect(scroll.style.getPropertyValue("--agent-footer-height")).toBe("0px"),
+    expect(scroll.style.getPropertyValue("--agent-footer-height")).toBe(""),
   );
   await waitFor(() => expect(selected).toHaveFocus());
   box.mockRestore();

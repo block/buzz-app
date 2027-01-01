@@ -1193,6 +1193,32 @@ function linuxWheel(options) {
   return c;
 }
 
+it("fills the viewport when a Linux WebKit wheel to the start ends holding a shrink", () => {
+  const c = linuxWheel();
+  c.viewport.max = 1500; // a browser stops the offset at the start
+  let mounted;
+  // As React does: render the range, then run the layout effect.
+  c.store.M((flag) => {
+    if (!(flag & 1)) return;
+    mounted = c.store.$(0);
+    c.driver.te();
+  });
+  c.scroll(650);
+  // Rows above the reader measure shorter than their estimate mid-wheel.
+  c.store.h(
+    3,
+    Array.from({ length: 6 }, (_, index) => [index, 40]),
+  );
+  c.scroll(0);
+  c.viewport.dispatchEvent(new Event("scrollend"));
+  // The offset was at the start already, so no scroll event follows.
+  expect(c.viewport.scrollTop).toBe(0);
+  const [first, last] = mounted;
+  expect(first).toBe(0);
+  expect(c.store.i(last + 1)).toBeGreaterThanOrEqual(500);
+  c.driver.U();
+});
+
 it("holds nothing for a Linux WebKit wheel the scroller never moves for", () => {
   const c = linuxWheel();
   c.store.h(3, [[0, 150]]);

@@ -20,19 +20,27 @@ export function selectProfiles(
     const empty = previous.size ? new Map<string, Profile>() : previous;
     return { snapshot: () => empty, subscribe: () => () => {} };
   }
+  const uniqueIds = [...new Set(ids)];
   let snapshot = previous;
+  let lastAll: ReadonlyMap<string, Profile> | undefined;
   const read = () => {
     const all = queries.snapshot();
+    if (all === lastAll) return snapshot;
+    lastAll = all;
+    let changed = false;
+    let count = 0;
+    for (const id of uniqueIds) {
+      const value = all.get(id);
+      if (value !== undefined) count++;
+      if (snapshot.get(id) !== value) changed = true;
+    }
+    if (!changed && count === snapshot.size) return snapshot;
     const next = new Map<string, Profile>();
-    for (const id of ids) {
+    for (const id of uniqueIds) {
       const value = all.get(id);
       if (value) next.set(id, value);
     }
-    if (
-      next.size !== snapshot.size ||
-      [...next].some(([id, value]) => snapshot.get(id) !== value)
-    )
-      snapshot = next;
+    snapshot = next;
     return snapshot;
   };
   return {

@@ -5,7 +5,6 @@ import { afterEach, expect, it } from "vitest";
 import { InboxRowButton } from "../../bundled/inbox/InboxRow";
 import type { Contribution } from "../../plugins/contributions";
 import type { InboxItem } from "../relay/inbox";
-import type { InboxFeedSnapshot } from "../relay/inbox-feed";
 import type { RelaySession } from "../relay/session";
 import type { MessageRenderer } from "./contracts";
 import { MessagePreviewProvider } from "./MessagePreviewContent";
@@ -55,7 +54,6 @@ function showRow(
         item={shown}
         identity={{ sender: "Sender", context: "DM", profile: undefined }}
         session={session}
-        feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
         time="now"
       />
     </MessagePreviewProvider>,

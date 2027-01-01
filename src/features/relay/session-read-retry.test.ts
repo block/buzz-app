@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
 import { ReadError } from "./errors";
-import { keypair, profile } from "./testing";
+import { keypair, message, metadata, profile, roster } from "./testing";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 
@@ -44,7 +44,7 @@ function setup(options?: Parameters<typeof createRelaySession>[1]) {
     live?.established?.(undefined);
     await vi.advanceTimersByTimeAsync(0);
   };
-  return { owner, query, viewer, filter, establish, live: () => live };
+  return { owner, query, viewer, relay, filter, establish, live: () => live };
 }
 
 it("retries a finite public read without changing transport edge classification", async () => {
@@ -365,3 +365,63 @@ it("recovers reactions when the pass queued by establishment fails", async () =>
   await vi.advanceTimersByTimeAsync(30_000);
   expect(reactions.snapshot().status).toBe("ready");
 });
+
+it.each([true, false])(
+  "leaves failed mention update reads to recovery only once connected (connected=%s)",
+  async (connected) => {
+    const h = setup();
+    const { inboxFeed: feed, unread } = h.owner.session;
+    const alice = keypair();
+    const room = [
+      roster(h.relay, "room", [h.viewer.pubkey, alice.pubkey], 10),
+      metadata(h.relay, "room", "Room", 10),
+    ];
+    h.live()?.receive(room);
+    const mention = message(alice, "room", "mention", 20, [
+      ["p", h.viewer.pubkey],
+    ]);
+    let down = true;
+    let updateReads = 0;
+    h.query.mockImplementation(async (filters) => {
+      if (initialRead(filters) === 0) return [mention];
+      if (
+        !filters[0]?.["#e"]?.includes(mention.id) ||
+        !filters[0].kinds?.includes(40003)
+      )
+        return room.filter(({ kind }) => filters[0]?.kinds?.includes(kind));
+      updateReads++;
+      if (down) throw unavailable();
+      return [];
+    });
+    const shown = () => unread.inbox().items.map((item) => item.preview);
+    if (connected) await h.establish();
+    void feed.refresh();
+    await vi.advanceTimersByTimeAsync(5_250);
+    expect(updateReads).toBe(4);
+    expect(feed.snapshot()).toMatchObject({
+      status: "error",
+      transient: connected || undefined,
+    });
+    expect(shown()).toEqual([]);
+    if (connected) {
+      // Each tick reads once; recovery's own backoff spaces them.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(updateReads).toBe(5);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(updateReads).toBe(5);
+      down = false;
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
+      // The first reconnect refresh reads it, not recovery beside it.
+      down = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(updateReads).toBe(4);
+      await h.establish();
+    }
+    expect(feed.snapshot()).toMatchObject({
+      status: "ready",
+      transient: undefined,
+    });
+    expect(shown()).toEqual(["mention"]);
+  },
+);

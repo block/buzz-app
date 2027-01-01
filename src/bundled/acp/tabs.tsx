@@ -2,6 +2,7 @@
 // the screen where the owner confirms the exact launch before it can run.
 import {
   type FocusEvent,
+  useContext,
   useEffect,
   useReducer,
   useRef,
@@ -12,6 +13,12 @@ import type { Transcript } from "../../features/agents/activity-transcript";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { useOpenTranscript } from "../../features/agents/OpenedConversation";
 import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
+import {
+  OpenTranscriptTab,
+  rowAt,
+  TranscriptSubview,
+  TranscriptTab,
+} from "../../features/agents/transcript-tab";
 import {
   COMMON_SETTINGS,
   type Setting,
@@ -24,7 +31,6 @@ import type {
   AgentViewProps,
 } from "../../features/agents/service";
 import type { AgentKey } from "../../features/agents/membership";
-import { PanelSubview } from "../../features/panels/PanelSubview";
 import { useClockFormat } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -986,13 +992,17 @@ export function createTabs({
           row.root === root,
       );
     const from = conversation && (at(conversation.rootId) ?? at());
+    const tab = useContext(TranscriptTab);
+    const openTab = useContext(OpenTranscriptTab);
     const transcript = useOpenTranscript(
       conversation,
       label,
-      initialTranscript && { initial: from, ...initialTranscript },
+      tab
+        ? undefined
+        : initialTranscript && { initial: from, ...initialTranscript },
       close,
     );
-    const shown = transcript.open;
+    const shown = tab ? rowAt(rows, tab.address) : transcript.open;
     const open = shown?.key;
     // Read again once the open conversation's session changes, and as its
     // work starts and ends: never on a timer, since each read starts a
@@ -1001,7 +1011,9 @@ export function createTabs({
     const working = openRow?.status === "Working";
     return (
       <>
-        {rows.length ? (
+        {tab ? (
+          !shown && <p>This transcript isn't available here right now.</p>
+        ) : rows.length ? (
           <fieldset aria-label="Conversations" className="grid gap-2">
             {replays === false && (
               <p>This harness can't replay its transcripts.</p>
@@ -1017,7 +1029,9 @@ export function createTabs({
                   {replays !== false && row.replayable && (
                     <Button
                       variant="ghost"
-                      onClick={() => transcript.show(row)}
+                      onClick={() => {
+                        if (!openTab(row)) transcript.show(row);
+                      }}
                     >
                       Transcript
                     </Button>
@@ -1030,7 +1044,7 @@ export function createTabs({
           <p>No conversations on this device yet.</p>
         )}
         {shown && (
-          <PanelSubview
+          <TranscriptSubview
             key={shown.key}
             title={openRow ? label(shown) : "Transcript"}
             backLabel="Back to profile"
@@ -1061,7 +1075,7 @@ export function createTabs({
             ) : (
               <p>You can't read this conversation right now.</p>
             )}
-          </PanelSubview>
+          </TranscriptSubview>
         )}
       </>
     );

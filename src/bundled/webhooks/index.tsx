@@ -10,7 +10,7 @@ import {
   messageCard,
 } from "./message-data";
 import { executeUserAction } from "./user-actions";
-import { webhookSettings } from "./WebhookSettings";
+import { recoverWebhookTests, webhookSettings } from "./WebhookSettings";
 
 export const inject = [
   "conversation",
@@ -56,17 +56,18 @@ export function apply(ctx: Context) {
   });
   ctx.panels.register({
     id: "webhook-subscriptions",
-    title: "Webhooks",
+    title: "Integrations",
     matches: () => false,
     channelLauncher: subscriptions.Launcher,
     channelPlacement: "side",
     component: subscriptions.Panel,
   });
   if (ctx.federatedIdentity.apiAvailable) {
+    ctx.effect(() => recoverWebhookTests(ctx));
     const create = createTrigger();
     const listed = registerWhereGatewayAdvertised(ctx, ctx.host, {
       id: "webhooks",
-      title: "Webhooks",
+      title: "Integrations",
       primary: true,
       placement: "topbar",
       component: webhookSettings({
@@ -78,7 +79,7 @@ export function apply(ctx: Context) {
     });
     ctx.shortcuts.register({
       id: "create-webhook",
-      title: "Create a webhook",
+      title: "Create an integration",
       binding: { key: "i", mod: true, shift: true },
       allowInEditable: true,
       when: listed,

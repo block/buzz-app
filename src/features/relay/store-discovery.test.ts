@@ -9,7 +9,12 @@ import { RelayReadTooLarge } from "./errors";
 import { tag, type RelayEvent } from "./events";
 import { createRelaySession } from "./session";
 import type { ChannelSummary } from "./contracts";
-import type { ChannelStoreOptions } from "./store";
+import {
+  PUBLIC_CHANNEL_OVERLAP,
+  PUBLIC_CHANNEL_RECONCILE,
+  type ChannelStoreOptions,
+} from "./store";
+import type { SavedPublicDirectory } from "./public-directory-persistence";
 import { isRetryableRead } from "./read-retry";
 import {
   flush,
@@ -782,7 +787,14 @@ it("ranks public name matches before the cut and reuses one metadata page while 
           kinds: [39000],
           authors: [relay.pubkey],
           limit: 500,
-          ...(clock === 1_000_000 ? {} : { since: 880 }),
+          ...(clock === 1_000_000
+            ? {}
+            : {
+                since: Math.max(
+                  0,
+                  Math.floor((1_000_000 - PUBLIC_CHANNEL_OVERLAP) / 1000),
+                ),
+              }),
         },
       ]);
       request.respond(page);
@@ -832,7 +844,7 @@ it.each(["complete", "fail"])(
     const warm = h.channels.searchPublic?.("zzz");
     (await h.next(39000)).respond([open]);
     await warm;
-    clock += 5 * 60_000;
+    clock += PUBLIC_CHANNEL_RECONCILE;
     const progress = vi.fn();
     const search = h.channels.searchPublic?.("release", { progress });
     assert.exists(search);
@@ -880,7 +892,7 @@ it.each(["renamed", "private", "archived", "missing"])(
     const warm = h.channels.searchPublic?.("zzz");
     (await h.next(39000)).respond([old]);
     await warm;
-    clock += 5 * 60_000;
+    clock += PUBLIC_CHANNEL_RECONCILE;
     const progress = vi.fn();
     const search = h.channels.searchPublic?.("release", { progress });
     assert.exists(search);
@@ -1015,7 +1027,7 @@ it.each(["stalls", "fails"])(
     const warm = h.channels.searchPublic?.("zzz");
     (await h.next(39000)).respond([old]);
     await warm;
-    clock += 5 * 60_000;
+    clock += PUBLIC_CHANNEL_RECONCILE;
     const progress = vi.fn();
     const search = h.channels.searchPublic?.("release", { progress });
     assert.exists(search);
@@ -1175,7 +1187,9 @@ it("merges incremental metadata and periodically replaces the full directory", a
   await first.search;
   clock += 30_000;
   const delta = await read();
-  expect(delta.request.filters[0]).toMatchObject({ since: start / 1000 - 120 });
+  expect(delta.request.filters[0]).toMatchObject({
+    since: start / 1000 - PUBLIC_CHANNEL_OVERLAP / 1000,
+  });
   delta.request.respond([
     open("renamed", "after", start / 1000 + 1),
     open("archived", "active", start / 1000 + 2, [["archived", "true"]]),
@@ -1190,16 +1204,18 @@ it("merges incremental metadata and periodically replaces the full directory", a
   ]);
   clock += 30_000;
   const empty = await read();
-  expect(empty.request.filters[0]?.since).toBe(start / 1000 + 30 - 120);
+  expect(empty.request.filters[0]?.since).toBe(
+    start / 1000 + 30 - PUBLIC_CHANNEL_OVERLAP / 1000,
+  );
   empty.request.respond([]);
   await empty.search;
   expect(h.channels.openDirectory?.()).toHaveLength(4);
-  clock = start + 5 * 60_000 - 1000;
+  clock = start + PUBLIC_CHANNEL_RECONCILE - 1000;
   const recent = await read();
   expect(recent.request.filters[0]?.since).toBeDefined();
   recent.request.respond([]);
   await recent.search;
-  clock = start + 5 * 60_000;
+  clock = start + PUBLIC_CHANNEL_RECONCILE;
   const full = await read();
   expect(full.request.filters[0]?.since).toBeUndefined();
   full.request.respond([open("new", "new-channel", start / 1000 + 3)]);
@@ -1678,7 +1694,7 @@ it("keeps the prior directory's names while a refresh reads, and when the refres
   await expect(third.search).rejects.toThrow("relay unavailable");
   expect(h.channels.openDirectory?.()).toBe(grown);
   // ...and is not reused: the next keystroke reads again.
-  clock += 5 * 60_000;
+  clock += PUBLIC_CHANNEL_RECONCILE;
   const fourth = await read();
   expect(fourth.page.filters).toEqual([
     { kinds: [39000], authors: [relay.pubkey], limit: 500 },
@@ -2732,4 +2748,273 @@ it("keeps the channel list and its known groups when a group scan fails, but not
   await drain();
   expect(h.channels.list().status).toBe("ready");
   expect(h.channels.get?.(id)?.viewerRole).toBeUndefined();
+});
+
+function directoryStore(state: {
+  disk: SavedPublicDirectory | undefined;
+  writes: number;
+  onClear?: () => Promise<void> | void;
+}): NonNullable<ChannelStoreOptions["persistence"]> {
+  return {
+    read: async () => [],
+    write: async () => {},
+    remove: async () => {},
+    retain: async () => {},
+    clear: async () => {
+      state.disk = undefined;
+      await state.onClear?.();
+    },
+    close() {},
+    publicDirectory: {
+      read: async (author, now = Date.now()) =>
+        state.disk &&
+        state.disk.relayAuthor === author &&
+        state.disk.started <= now &&
+        now - state.disk.fullAt < PUBLIC_CHANNEL_RECONCILE
+          ? state.disk
+          : undefined,
+      write: async (snapshot) => {
+        state.writes += 1;
+        state.disk = snapshot;
+      },
+      remove: async (ids) => {
+        if (!state.disk) return;
+        const drop = new Set(ids);
+        state.disk = {
+          ...state.disk,
+          channels: state.disk.channels.filter((ch) => !drop.has(ch.id)),
+        };
+      },
+      clear: async () => {
+        state.disk = undefined;
+      },
+    },
+  };
+}
+
+it("persists open channels across restarts, covers late channels via the 1-hour overlap, skips unchanged writes, and fences mid-clear searches", async () => {
+  const start = 1_700_000_000_000;
+  let clock = start;
+  const state: {
+    disk: SavedPublicDirectory | undefined;
+    writes: number;
+    onClear?: () => Promise<void> | void;
+  } = { disk: undefined, writes: 0 };
+
+  const h1 = setup({ now: () => clock, persistence: directoryStore(state) });
+  h1.channels.ensureList();
+  await h1.rosters(0);
+  await h1.settled();
+
+  const kept = metadata(relay, "kept", "release-kept", start / 1000, [
+    ["public"],
+    ["t", "stream"],
+  ]);
+  const priv = metadata(relay, "priv", "release-priv", start / 1000, [
+    ["public"],
+    ["t", "stream"],
+  ]);
+  const unlisted = metadata(relay, "hidden", "release-hidden", start / 1000, [
+    ["public"],
+    ["unlisted"],
+    ["t", "stream"],
+  ]);
+  const secret = metadata(relay, "secret", "secret-room", start / 1000, [
+    ["private"],
+    ["t", "stream"],
+  ]);
+  const warm = h1.channels.searchPublic?.("zzz");
+  (await h1.next(39000)).respond([kept, priv, unlisted, secret]);
+  await warm;
+  await flush();
+  // Private and unlisted channels never reach disk.
+  expect(state.disk?.channels.map(({ id }) => id).sort()).toEqual([
+    "kept",
+    "priv",
+  ]);
+  expect(state.writes).toBe(1);
+
+  // Unchanged delta skips redundant disk writes.
+  clock += 30_000;
+  const noop = h1.channels.searchPublic?.("zzz");
+  (await h1.next(39000)).respond([]);
+  await noop;
+  await flush();
+  expect(state.writes).toBe(1);
+
+  // Restart: 1-hour overlap covers a channel timestamped 4 minutes before the
+  // baseline, evicts privatized channels, and persists delta changes.
+  clock = start + 30 * 60_000;
+  const h2 = setup({ now: () => clock, persistence: directoryStore(state) });
+  h2.channels.ensureList();
+  await h2.rosters(0);
+  await h2.settled();
+
+  const late = metadata(relay, "late", "release-late", start / 1000 - 240, [
+    ["public"],
+    ["t", "stream"],
+  ]);
+  const s2 = h2.channels.searchPublic?.("release");
+  const d2 = await h2.next(39000);
+  expect(d2.filters[0]?.since).toBeLessThanOrEqual(late.created_at);
+  d2.respond([
+    late,
+    metadata(relay, "priv", "release-priv", clock / 1000, [
+      ["private"],
+      ["t", "stream"],
+    ]),
+  ]);
+  const exact = await h2.next(39000);
+  expect([...(exact.filters[0]?.["#d"] ?? [])].sort()).toEqual([
+    "kept",
+    "late",
+  ]);
+  exact.respond([kept, late]);
+  expect(await s2).toMatchObject({
+    channels: [{ id: "kept" }, { id: "late" }],
+    partial: false,
+  });
+  await flush();
+  expect(state.writes).toBe(2);
+
+  // Mid-clear search cannot hydrate pre-clear disk or re-persist.
+  let midClear: Promise<unknown> | undefined;
+  state.onClear = async () => {
+    midClear = h2.channels.searchPublic?.("zzz").catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  await h2.clearCache();
+  await flush();
+  while (h2.pending.length) h2.pending.shift()?.respond([]);
+  await midClear;
+  expect(state.disk).toBeUndefined();
+});
+
+it("withholds newly unlisted channels from provisional results, keeps other #name links during refresh, and evicts deleted previously-previewed channels", async () => {
+  const start = 1_700_000_000_000;
+  let clock = start;
+  const kept = metadata(relay, "kept", "alpha-kept", start / 1000, [
+    ["public"],
+    ["t", "stream"],
+  ]);
+  const doomed = metadata(relay, "doomed", "beta-doomed", start / 1000, [
+    ["public"],
+    ["t", "stream"],
+  ]);
+  const state = {
+    disk: {
+      relayAuthor: relay.pubkey,
+      fullAt: start,
+      started: start,
+      channels: [
+        {
+          id: "kept",
+          eventId: kept.id,
+          createdAt: start / 1000,
+          name: "alpha-kept",
+          channelType: "stream" as const,
+        },
+        {
+          id: "doomed",
+          eventId: doomed.id,
+          createdAt: start / 1000,
+          name: "beta-doomed",
+          channelType: "stream" as const,
+        },
+        {
+          id: "unlist",
+          eventId: "2".repeat(64),
+          createdAt: start / 1000,
+          name: "zirunlisted",
+          channelType: "stream" as const,
+        },
+      ],
+    } as SavedPublicDirectory | undefined,
+    writes: 0,
+  };
+  clock = start + 10 * 60_000;
+  const h = setup({ now: () => clock, persistence: directoryStore(state) });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+
+  // Held delta: links warm from disk immediately; unlisted exact read is
+  // withheld from provisional results & matchPublic, pruned from disk, and
+  // leaves unrelated #name links intact.
+  const progress = vi.fn();
+  const s1 = h.channels.searchPublic?.("zirunlisted", { progress });
+  const delta = await h.next(39000);
+  expect(
+    h.channels
+      .openDirectory?.()
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(["doomed", "kept", "unlist"]);
+  (await h.next(39000)).respond([
+    metadata(relay, "unlist", "zirunlisted", clock / 1000, [
+      ["public"],
+      ["unlisted"],
+      ["t", "stream"],
+    ]),
+  ]);
+  await vi.waitFor(() => expect(progress).toHaveBeenCalled());
+  expect(progress).toHaveBeenLastCalledWith({ channels: [], partial: false });
+  expect(h.channels.matchPublic?.("zirunlisted")).toEqual([]);
+  expect(
+    h.channels
+      .openDirectory?.()
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(["doomed", "kept"]);
+  await flush();
+  expect(state.disk?.channels.map(({ id }) => id).sort()).toEqual([
+    "doomed",
+    "kept",
+  ]);
+  delta.respond([]);
+  expect(await s1).toEqual({ channels: [], partial: false });
+
+  // Preview `doomed`, then delete it on the relay: next search evicts it from
+  // both `#name` links and disk instead of trusting stale retained metadata.
+  const s2 = h.channels.searchPublic?.("beta-doomed");
+  (await h.next(39000)).respond([doomed]);
+  expect(await s2).toMatchObject({ channels: [{ id: "doomed" }] });
+
+  clock += 30_000;
+  const s3 = h.channels.searchPublic?.("beta-doomed");
+  (await h.next(39000)).respond([]);
+  (await h.next(39000)).respond([]);
+  // Denied preview triggers epoch++ and restarts search; disk was pruned and
+  // the retry delta sees only `kept`.
+  const retry = await h.next(39000);
+  retry.respond([]);
+  expect(await s3).toEqual({ channels: [], partial: false });
+  await flush();
+  expect(h.channels.openDirectory?.().map(({ id }) => id)).toEqual(["kept"]);
+  expect(state.disk?.channels.map(({ id }) => id)).toEqual(["kept"]);
+
+  // Preview `kept`, then a later refresh fails after an exact lookup unlists
+  // it: rollback does not restore `kept` in `#name` links or `matchPublic`.
+  const s4 = h.channels.searchPublic?.("alpha-kept");
+  (await h.next(39000)).respond([kept]);
+  expect(await s4).toMatchObject({ channels: [{ id: "kept" }] });
+  expect(h.channels.matchPublic?.("alpha-kept")).toHaveLength(1);
+
+  clock += 30_000;
+  const failing = h.channels
+    .searchPublic?.("alpha-kept", { progress: () => {} })
+    .catch((error: unknown) => error);
+  const failedDelta = await h.next(39000);
+  (await h.next(39000)).respond([
+    metadata(relay, "kept", "alpha-kept", clock / 1000, [
+      ["public"],
+      ["unlisted"],
+      ["t", "stream"],
+    ]),
+  ]);
+  await flush();
+  failedDelta.fail(new Error("offline"));
+  expect(await failing).toEqual(new Error("offline"));
+  expect(h.channels.openDirectory?.()).toEqual([]);
+  expect(h.channels.matchPublic?.("alpha-kept")).toEqual([]);
 });

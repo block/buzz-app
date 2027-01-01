@@ -213,6 +213,10 @@ it("measures only this viewer and relay's saved records", async () => {
     "viewer:relay": { bytes: 17 },
     "viewer:other": { bytes: 19 },
   };
+  const directories: Record<string, { bytes: number }> = {
+    "viewer:relay": { bytes: 23 },
+    "viewer:other": { bytes: 29 },
+  };
   vi.stubGlobal("indexedDB", {
     open: (name: string) => ({
       set onsuccess(handler: () => void) {
@@ -223,7 +227,9 @@ it("measures only this viewer and relay's saved records", async () => {
           objectStore: () =>
             name === "buzz-channel-roster-v1"
               ? { get: (key: string) => answer(manifests[key]) }
-              : store,
+              : name === "buzz-public-directory-v1"
+                ? { get: (key: string) => answer(directories[key]) }
+                : store,
           set oncomplete(complete: () => void) {
             queueMicrotask(complete);
           },
@@ -234,7 +240,7 @@ it("measures only this viewer and relay's saved records", async () => {
   });
   vi.stubGlobal("IDBKeyRange", { lowerBound: () => ({}) });
   const usage = createHeadPersistence("viewer", "relay").usage?.();
-  await expect(usage).resolves.toBe(40);
+  await expect(usage).resolves.toBe(63);
 });
 
 it("saves optional events whole in the room saved rosters leave, the earliest giving way", async () => {

@@ -329,10 +329,13 @@ test.describe("Inline", () => {
     await expect(side(page).getByRole("tab")).toBeFocused();
     await activate(link);
     await expect(opened).toBeFocused();
+    // The sheet's background catch-up can still arrive after focus. Count
+    // root lookups and window reads, which would reopen the loaded thread.
     const threadReads = () =>
       app.report.queries.filter(
         ({ filter }) =>
-          filter.ids?.includes(root.id) || filter["#e"]?.includes(root.id),
+          filter.ids?.includes(root.id) ||
+          (filter.thread_window && filter["#e"]?.includes(root.id)),
       ).length;
     const beforeMove = threadReads();
     await thread(page)

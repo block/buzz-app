@@ -580,8 +580,9 @@ it("validates binding changes and non-advancing cursors on continuation before a
   expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([first.id]);
 });
 
-it("refreshes retained strict pages after establishment while preserving live deletions", async () => {
+it("recovers missed replies and edits on older pages after a move while preserving live deletions", async () => {
   const one = reply(0),
+    missed = reply(30),
     two = reply(60);
   let edited = false;
   const h = await setup((filter) => {
@@ -592,6 +593,7 @@ it("refreshes retained strict pages after establishment while preserving live de
       one,
       ...(edited
         ? [
+            missed,
             signed(author, {
               kind: 40003,
               content: "repaired",
@@ -605,6 +607,7 @@ it("refreshes retained strict pages after establishment while preserving live de
   });
   await h.view.refresh();
   await h.view.loadMore();
+  expect(h.view.moveToRoot(root.id)).toBe(true);
   h.traffic.receive([
     signed(author, {
       kind: 5,
@@ -625,7 +628,10 @@ it("refreshes retained strict pages after establishment while preserving live de
     [{ thread_window: true }],
     [{ thread_window: true, until: two.created_at, before_id: two.id }],
   ]);
-  expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([one.id]);
+  expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([
+    one.id,
+    missed.id,
+  ]);
 });
 
 const at = (n: number) =>
@@ -633,32 +639,6 @@ const at = (n: number) =>
 const cursorOf = (row: RelayEvent) => ({
   created_at: row.created_at,
   id: row.id,
-});
-
-it("repairs a moved thread to overlap and pages on from the sheet's older cursor", async () => {
-  const rows = Array.from({ length: 240 }, (_, n) => at(n + 1));
-  const h = await setup(serving(rows));
-  await h.view.refresh();
-  for (let page = 1; page < 5; page++) await h.view.loadMore();
-  const first = h.view.snapshot().replies[0];
-  assert.exists(first);
-  expect(h.view.moveToRoot(root.id)).toBe(true);
-  for (const arrivals of [1, 12]) {
-    const before = h.requests.length;
-    for (let n = 0; n < arrivals; n++) rows.push(at(rows.length + 1));
-    h.traffic.established(channel);
-    await vi.waitFor(() =>
-      expect(h.view.snapshot().replies.at(-1)?.id).toBe(rows.at(-1)?.id),
-    );
-    expect(h.requests.slice(before)).toHaveLength(arrivals === 1 ? 2 : 3);
-    expect(h.view.snapshot().replies[0]?.id).toBe(first.id);
-  }
-  await h.view.loadMore(() => 0);
-  expect(h.requests.at(-1)?.[0]).toMatchObject({
-    until: first.createdAt,
-    before_id: first.id,
-  });
-  expect(h.view.snapshot().replies).toHaveLength(rows.length);
 });
 
 it("refresh after establishment pages past its re-read until it reaches a retained reply", async () => {

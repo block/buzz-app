@@ -73,7 +73,7 @@ const repeatedTime =
 export type TimeDraft = {
   text: string;
   error?: string;
-  /** Block submission immediately, but announce unfinished input on blur. */
+  /** Block submission immediately, but announce unfinished input on blur or Enter. */
   deferError?: boolean;
   day: number;
   zone: string | undefined;
@@ -564,6 +564,16 @@ function TimeButton({
         onFocus={(event) => event.currentTarget.select()}
         aria-describedby={showError ? entry.errorId : undefined}
         onValueChange={(text) => typeTime(text)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            !event.nativeEvent.isComposing &&
+            draft?.deferError
+          ) {
+            event.preventDefault();
+            entry.edit({ ...draft, deferError: false });
+          }
+        }}
         onBlur={() => {
           if (draft?.deferError) entry.edit({ ...draft, deferError: false });
           else if (!draft?.error) entry.edit(undefined);

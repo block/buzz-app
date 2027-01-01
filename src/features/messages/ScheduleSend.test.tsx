@@ -971,9 +971,13 @@ it("offers manual selection after a failed read and reloads after a directory cl
   );
 });
 
-it.each([false, true])(
-  "keeps focused time entry usable when inventory resolves (agent: %s)",
-  async (agent) => {
+it.each([
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  "keeps focused time entry usable when inventory resolves (agent: %s, edited: %s)",
+  async (agent, edited) => {
     if (agent)
       vi.stubGlobal("matchMedia", () => ({
         matches: true,
@@ -1027,12 +1031,12 @@ it.each([false, true])(
     }
     const field = within(picker).getByRole("textbox", { name: /time/i });
     field.focus();
-    if (!agent) await user.keyboard("1620");
+    if (edited) await user.keyboard("1620");
     act(() => publish("idle"));
     expect(field).toHaveFocus();
-    if (agent) await user.keyboard("1620");
+    if (!edited) await user.keyboard("1620");
     expect(field).toHaveValue("1620");
-    if (agent) {
+    if (agent && !edited) {
       expect(within(picker).queryByRole("combobox")).toBeNull();
       return;
     }
@@ -1132,7 +1136,8 @@ it("blocks partial, invalid and skipped times even after a valid edit", async ()
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByRole("status", { name: "Send times" })).toBeVisible();
     }
-    fireEvent.blur(input);
+    if (value === "162") fireEvent.keyDown(input, { key: "Enter" });
+    else fireEvent.blur(input);
     expect(screen.getByRole("alert")).toBeVisible();
     expect(submit).toBeDisabled();
     const form = submit.closest("form");

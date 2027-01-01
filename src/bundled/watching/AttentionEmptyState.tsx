@@ -2,10 +2,12 @@ import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { AttentionSonar } from "./AttentionSonar";
 
 export function AttentionEmptyState({
+  action,
   name,
   picture,
   community,
 }: {
+  action?: React.ReactNode;
   name: string;
   picture?: string | undefined;
   community?: string | undefined;
@@ -13,6 +15,7 @@ export function AttentionEmptyState({
   return (
     <section aria-label="Start watching">
       <EmptyState
+        action={action}
         icon={
           <AttentionSonar
             name={name}

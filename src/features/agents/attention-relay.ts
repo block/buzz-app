@@ -28,7 +28,11 @@ import {
   type SnapshotRead,
 } from "./agent-config-artifacts";
 import { unconfirmedAgentEvent } from "./native";
-import { AttentionError, canonical } from "./attention-objects";
+import {
+  applyAttentionEdit,
+  AttentionError,
+  canonical,
+} from "./attention-objects";
 import { setAttention, type AgentRecord, type SkippedObject } from "./store";
 import type { ConfigChannel } from "./config-channels";
 import type { RelayEvent } from "../relay/events";
@@ -191,7 +195,7 @@ export function mirrored(
   for (const [slug, object] of Object.entries(set.attention)) {
     const current = next.attention[slug];
     if (current && sameValue(current.value, object.value)) continue;
-    next = setAttention(next, slug, object.value, now);
+    next = applyAttentionEdit(next, slug, object.value, now);
     next = {
       ...next,
       attention: { ...next.attention, [slug]: object },

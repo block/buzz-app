@@ -269,6 +269,15 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
     nextDue: 3700,
     used: 0,
   });
+  // Without cached progress, count past wakes at the old interval.
+  expect(
+    setAttention(
+      { ...armed, timers: {} },
+      "watch/t",
+      { ...timer, interval_secs: 60 },
+      4000,
+    ).timers?.["watch/t"],
+  ).toEqual({ armedAt: 100, used: 1, nextDue: 7300 });
   const ran = {
     ...armed,
     timers: { "watch/t": { armedAt: 100, nextDue: 7300, used: 1 } },

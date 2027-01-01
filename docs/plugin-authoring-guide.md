@@ -643,8 +643,8 @@ if (ctx.conversation.summaryAccessories)
 ```
 
 - The host owns the line: it wraps the accessories below the summary on a
-  narrow row and mirrors the line on the viewer's own right-aligned messages.
-  Render only the control, with no margins or positioning of your own.
+  narrow row. Render only the control, with no margins or positioning of your
+  own.
 - The line shows only while the message shows a reply summary, and never on a
   one-line thread title row. Return `null` for messages you don't decorate.
 - Every matching accessory renders, ordered by `order`, then contribution key.

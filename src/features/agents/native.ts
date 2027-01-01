@@ -1,3 +1,4 @@
+import type { ClaimAnswer, MovesNative } from "./agent-moves";
 import {
   parseArtifactSummaries,
   type ArtifactSummary,
@@ -272,7 +273,15 @@ export type AgentsNative = {
   /** Whether this app runs the agent: every copy of the app on this machine
    * shares the agent list, and one runs each agent. The installed app always
    * runs what it can; a dev build lets go while it does. */
-  claim(pubkey: string, revision?: number): Promise<boolean>;
+  /** It also answers where the agent's record says it runs, from a read at
+   * most `maxAge` seconds old (0 reads it now), or from any read without it. */
+  claim(
+    pubkey: string,
+    revision?: number,
+    maxAge?: number,
+  ): Promise<ClaimAnswer>;
+  /** Absent where agents can't move between computers. */
+  moves?: MovesNative;
   /** Lets another copy run it. */
   release(pubkey: string): Promise<void>;
   /** Keeps this Mac from idle sleep, or lets it sleep again. */
@@ -438,8 +447,24 @@ export const nativeAgents = (): AgentsNative | undefined =>
           invoke("app_agent_remember", { pubkey, relay, slug, body, after }),
         publishProfile: ({ pubkey, relay }, force) =>
           invoke("app_agent_publish_profile", { pubkey, relay, force }),
-        claim: (pubkey, revision) =>
-          invoke("app_agent_claim", { pubkey, revision: revision ?? 0 }),
+        claim: (pubkey, revision, maxAge) =>
+          invoke("app_agent_claim", {
+            pubkey,
+            revision: revision ?? 0,
+            maxAge: maxAge ?? null,
+          }),
+        moves: {
+          records: (community) => invoke("app_agent_records", { community }),
+          moveHere: (request) => invoke("app_agent_move_here", { request }),
+          resumeMoves: (community) =>
+            invoke("app_agent_resume_moves", { community }),
+          moveAway: (pubkey) => invoke("app_agent_move_away", { pubkey }),
+          forgetMoved: (pubkey) => invoke("app_agent_forget_moved", { pubkey }),
+          recordReady: (pubkey, ready) =>
+            invoke("app_agent_record_ready", { pubkey, ready }),
+          recordDeleted: (pubkey) =>
+            invoke("app_agent_record_deleted", { pubkey }),
+        },
         release: (pubkey) => invoke("app_agent_release", { pubkey }),
         keepAwake: (hold) => invoke("keep_awake_set", { hold }),
       }

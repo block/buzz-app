@@ -83,6 +83,11 @@ import {
   inSeveral,
   sharedAgentSettings,
 } from "../../features/agents/AgentManage";
+import {
+  AgentElsewhere,
+  AgentKeysNotice,
+  runsOn,
+} from "../../features/agents/AgentMove";
 import { AttentionSummary } from "../../features/agents/AttentionPanel";
 import {
   AgentSaveState,
@@ -185,9 +190,16 @@ const names = (agents: readonly Agent[]) =>
 const importReminderKey = "agent-community-import:dismissed";
 
 /** The type's one-line summary of an agent; its title when it has none. */
-function summaryOf(agent: Agent, type: RegisteredAgentType | undefined) {
+function summaryOf(
+  agents: Pick<Agents, "moves">,
+  agent: Agent,
+  type: RegisteredAgentType | undefined,
+) {
   if (agent.place === "elsewhere")
-    return type && !type.remote ? "On another device" : "Harness unavailable";
+    return (
+      runsOn(agents, agent) ??
+      (type && !type.remote ? "On another device" : "Harness unavailable")
+    );
   if (agent.unfinished) return "Setup unfinished";
   if (!type) return "Type unavailable";
   try {
@@ -950,7 +962,14 @@ export function AgentsPage({
           aria-labelledby={`agents-${tab}-tab`}
         >
           {tab === "yours" ? (
-            yours
+            <div className="grid gap-4">
+              <AgentKeysNotice
+                moves={agents.moves}
+                agents={snapshot.agents}
+                viewer={connection.viewer}
+              />
+              {yours}
+            </div>
           ) : tab === "marketplace" ? (
             <AgentBrowse
               relay={relay}
@@ -1388,7 +1407,7 @@ function Inventory({ scope, agents, typeOf, ...props }: InventoryProps) {
             agent={agent}
             community={agent.relay || undefined}
             icon={<TypeIcon type={typeOf(agent)} />}
-            detail={summaryOf(agent, typeOf(agent))}
+            detail={summaryOf(props.service, agent, typeOf(agent))}
           />
         )}
       >
@@ -1559,7 +1578,7 @@ function InventoryGrid({
                   agent={agent}
                   community={agent.relay || undefined}
                   icon={<TypeIcon type={type} />}
-                  detail={summaryOf(agent, type)}
+                  detail={summaryOf(service, agent, type)}
                 />
               </DraggableAgentRow>
             );
@@ -1608,7 +1627,7 @@ function InventoryCard({
   const Model = editable ? type?.CreateModel : undefined;
   const automatic =
     !!type && !type.remote && onAutomatic(agent.config, type.id);
-  const summary = summaryOf(agent, type);
+  const summary = summaryOf(service, agent, type);
   const modelLabel =
     automatic && type
       ? (candidatesFor(type.id).find(
@@ -1836,27 +1855,31 @@ function AgentPeek({
     <div className={styles.sideBody}>
       <PeekIdentity
         agent={agent}
-        detail={summaryOf(agent, type)}
+        detail={summaryOf(agents, agent, type)}
         onClose={onClose}
       />
       {notice}
       {agent.place === "elsewhere" ? (
-        <p className="m-0 text-body-sm text-secondary">
-          {type && !type.remote ? (
-            <>
-              Its key is on another of your devices, which runs it. Open Agents
-              there to change or delete it.
-            </>
-          ) : (
-            <>
-              This agent’s harness is unavailable in this client. Check{" "}
-              <SettingsSectionLink section="plugins" open={openSettings}>
-                Manage plugins
-              </SettingsSectionLink>{" "}
-              or use a build with this harness configured.
-            </>
-          )}
-        </p>
+        agents.moves && runsOn(agents, agent) ? (
+          <AgentElsewhere moves={agents.moves} agent={agent} />
+        ) : (
+          <p className="m-0 text-body-sm text-secondary">
+            {type && !type.remote ? (
+              <>
+                Its key is on another of your devices, which runs it. Open
+                Agents there to change or delete it.
+              </>
+            ) : (
+              <>
+                This agent’s harness is unavailable in this client. Check{" "}
+                <SettingsSectionLink section="plugins" open={openSettings}>
+                  Manage plugins
+                </SettingsSectionLink>{" "}
+                or use a build with this harness configured.
+              </>
+            )}
+          </p>
+        )
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">

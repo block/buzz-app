@@ -1,3 +1,4 @@
+import type { AgentMoves } from "./agent-moves";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type {
@@ -2333,6 +2334,9 @@ export type Agents = {
    * communities, after a Delete that couldn't finish: it may stay in their
    * channels. Throws while any of it remains here. */
   removeFromDevice(pubkey: string): Promise<void>;
+  /** Where each agent runs, and moving one to this computer; absent where
+   * agents don't run. */
+  moves?: AgentMoves | undefined;
   /** Deletes the agent from a community Delete cannot reach without leaving
    * it there: it may stay in that community's channels. */
   forget(agent: AgentKey): Promise<void>;

@@ -18,6 +18,8 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+pub(crate) mod record;
+
 use crate::federated_identity::{
     agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
@@ -88,7 +90,7 @@ impl AppAgentHost {
         tokens.watch(move || {
             Ok(listed
                 .clone()?
-                .list()?
+                .with_moved_away()?
                 .into_iter()
                 .map(|agent| (agent.owner, agent.pubkey))
                 .collect())
@@ -788,21 +790,19 @@ pub(crate) async fn app_agent_set_protection_defaults(
 #[tauri::command]
 pub(crate) async fn app_agent_set_protection(
     state: tauri::State<'_, AppAgentHost>,
+    records: tauri::State<'_, record::RecordHost>,
     pubkey: String,
     revision: u64,
     provider: String,
     policy: Option<Value>,
 ) -> Result<(), String> {
     let agents = state.agents.clone()?;
-    let hosting = state.hosting.clone();
     let prompt = state.protection_upgrade.clone();
-    blocking(move || {
-        confirm_protection_storage(&agents, &prompt, protection_upgrade_dialog)?;
-        hosting.protecting(&pubkey, || {
-            agents.set_protection(&pubkey, revision, &provider, policy)
-        })
-    })
-    .await
+    blocking(move || confirm_protection_storage(&agents, &prompt, protection_upgrade_dialog))
+        .await?;
+    records
+        .set_protection(&pubkey, revision, provider, policy)
+        .await
 }
 
 /// Identities earlier agent systems saved on this machine, as Agents could take
@@ -1060,21 +1060,26 @@ pub(crate) async fn app_agent_forget(
     blocking(move || agents.forget(&pubkey, &relay)).await
 }
 
-/// Whether this copy of the app runs the agent; see `Hosting`.
+/// Whether this copy of the app runs the agent: no other copy here does (see
+/// `Hosting`), and its record names this computer, from a read at most
+/// `max_age` seconds old (see `record`).
 #[tauri::command]
 pub(crate) async fn app_agent_claim(
     state: tauri::State<'_, AppAgentHost>,
+    records: tauri::State<'_, record::RecordHost>,
     pubkey: String,
     revision: Option<u64>,
-) -> Result<bool, String> {
+    max_age: Option<u64>,
+) -> Result<record::Claim, String> {
     let hosting = state.hosting.clone();
     let agents = state.agents.clone()?;
-    blocking(move || {
-        hosting.claim_validated(&pubkey, || {
+    let agent = pubkey.clone();
+    let held = blocking(move || {
+        hosting.claim_validated(&agent, || {
             let current = agents
                 .list()?
                 .into_iter()
-                .find(|agent| agent.pubkey == pubkey && !agent.deleted)
+                .find(|row| row.pubkey == agent && !row.deleted)
                 .ok_or("No such agent on this device")?;
             if current.protection_revision != revision.unwrap_or(0) {
                 return Err("Agent protection changed; refresh before running this agent".into());
@@ -1082,7 +1087,11 @@ pub(crate) async fn app_agent_claim(
             Ok(())
         })
     })
-    .await
+    .await?;
+    if !held {
+        return Ok(record::Claim::Held(false));
+    }
+    records.decide(&pubkey, max_age).await.map(Into::into)
 }
 
 /// Lets another copy of the app run the agent, as when this one cannot.
@@ -1370,6 +1379,7 @@ fn publish_error(event_id: &str, error: String) -> String {
 #[tauri::command]
 pub(crate) async fn app_agent_publish_profile(
     state: tauri::State<'_, AppAgentHost>,
+    records: tauri::State<'_, record::RecordHost>,
     pubkey: String,
     relay: String,
     force: Option<bool>,
@@ -1380,6 +1390,10 @@ pub(crate) async fn app_agent_publish_profile(
     let agent = state.agent(pubkey, relay).await?;
     if !agent.profile_due(force.unwrap_or(false)) {
         return Ok(());
+    }
+    // Leaving a community publishes one last profile, after a Delete's record.
+    if !agent.deleting && records.decide(&agent.pubkey, None).await? != record::Answer::Here {
+        return Err("This agent doesn't run on this computer".into());
     }
     let (agent, key) = state.key(agent).await?;
     let evidence = state.tokens.authorize(&agent, &key, incarnation).await?;
@@ -2482,7 +2496,7 @@ mod tests {
 
     /// Saved keys in memory; `gate` holds the next read once it is called.
     #[derive(Default)]
-    struct Gated(
+    pub(super) struct Gated(
         Mutex<HashMap<String, String>>,
         Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     );
@@ -2517,7 +2531,7 @@ mod tests {
     }
 
     /// The owner's NIP-OA tag for `agent`, from a fixed owner key.
-    fn attestation(agent: &str) -> Vec<String> {
+    pub(super) fn attestation(agent: &str) -> Vec<String> {
         use secp256k1::{schnorr, Keypair, SecretKey};
         use sha2::{Digest, Sha256};
         let mut bytes = [0; 32];

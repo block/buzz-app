@@ -1022,6 +1022,38 @@ export function agentConfigs(
       }
       return results;
     },
+    /** Whether the relay has every side a new computer starts the agent
+     * from, read without creating or binding anything. */
+    async saved(pubkey: string, settings: boolean) {
+      const channel = await channels.find(
+        "agent-config",
+        agentSubject(pubkey),
+        signal,
+      );
+      if (!channel || channel.archived) return false;
+      const found = await Promise.all(
+        (settings ? SIDES : (["instructions"] as const)).map(async (side) => {
+          const type = SIDE_TYPE[side];
+          const expected = {
+            channel: channel.id,
+            type,
+            d: await artifactD(type, channel.id),
+          };
+          const head = await readHead(
+            input.read,
+            channel.id,
+            expected.d,
+            signal,
+          );
+          return (
+            !!head &&
+            artifactOp(head) !== "delete" &&
+            !("problem" in checkedHead(head, expected))
+          );
+        }),
+      );
+      return found.every(Boolean);
+    },
     /** Another device's agent's synced instructions, read without creating
      * or binding anything; undefined when there are none to read. */
     async readInstructions(pubkey: string) {

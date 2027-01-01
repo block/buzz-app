@@ -11,6 +11,8 @@ use crate::{Credentials, ProtectionBinding, ProtectionDefaults, Result, Secret};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod moves;
+
 /// What a plugin agent may publish: a deletion (5), a reaction (7), a message
 /// (9), a channel member change (9000, 9001), edit (9002), creation (9007),
 /// deletion (9008), join (9021) or leave (9022), typing (20002), an edit of its
@@ -871,50 +873,33 @@ impl AppAgents {
         provider: &str,
         policy: Option<serde_json::Value>,
     ) -> Result<()> {
-        ProtectionBinding {
-            provider: provider.into(),
-            policy: serde_json::json!({}),
-        }
-        .validate()?;
-        let binding = policy.map(|policy| ProtectionBinding {
-            provider: provider.into(),
-            policy,
-        });
-        if let Some(value) = &binding {
-            value.validate()?;
-        }
+        let binding = protection_binding(provider, policy)?;
         self.update_state(|agents, format| {
-            if format.version != PROTECTED_IDENTITIES {
-                return Err(PROTECTION_UPGRADE_REQUIRED.into());
-            }
-            let members: Vec<_> = agents
+            check_protection(agents, *format, pubkey, revision, provider)?;
+            let next = format.next_revision()?;
+            for agent in agents
                 .iter_mut()
                 .filter(|a| a.pubkey == pubkey && !a.deleted)
-                .collect();
-            if members.is_empty() {
-                return Err("No such agent on this device".into());
-            }
-            if members
-                .iter()
-                .any(|agent| agent.deleting || agent.protection_revision != revision)
             {
-                return Err("Agent protection changed; refresh and retry".into());
-            }
-            if members.iter().any(|agent| {
-                agent
-                    .protection
-                    .as_ref()
-                    .is_some_and(|b| b.provider != provider)
-            }) {
-                return Err("Another protection plugin owns this agent".into());
-            }
-            let next = format.next_revision()?;
-            for agent in members {
                 agent.protection = binding.clone();
                 agent.protection_revision = next;
             }
             Ok(())
         })
+    }
+    /// What [`Self::set_protection`] would save, refusing what it would
+    /// refuse, for a change that must be saved elsewhere first.
+    pub fn plan_protection(
+        &self,
+        pubkey: &str,
+        revision: u64,
+        provider: &str,
+        policy: Option<serde_json::Value>,
+    ) -> Result<Option<ProtectionBinding>> {
+        let binding = protection_binding(provider, policy)?;
+        let (agents, format) = self.read()?;
+        check_protection(&agents, format, pubkey, revision, provider)?;
+        Ok(binding)
     }
     pub fn prepare(
         destination: &str,
@@ -1331,7 +1316,11 @@ impl AppAgents {
     /// before the rows go with app data. Absence is success, so it repeats safely.
     pub fn delete_keys(&self, credentials: &dyn Credentials) -> Result<()> {
         let _keys = self.keys_lock()?;
-        for agent in self.list()?.into_iter().filter(|agent| !agent.deleted) {
+        for agent in self
+            .with_moved_away()?
+            .into_iter()
+            .filter(|agent| !agent.deleted)
+        {
             credentials.delete(&agent.credential_id(), &agent.pubkey)?;
         }
         Ok(())
@@ -1398,6 +1387,56 @@ fn parse_rows(mut rows: Vec<serde_json::Value>) -> Result<Vec<AppAgent>> {
         serde_json::from_value(serde_json::Value::Array(rows)).map_err(|_| malformed())?;
     validate_protection(&agents)?;
     Ok(agents)
+}
+fn protection_binding(
+    provider: &str,
+    policy: Option<serde_json::Value>,
+) -> Result<Option<ProtectionBinding>> {
+    ProtectionBinding {
+        provider: provider.into(),
+        policy: serde_json::json!({}),
+    }
+    .validate()?;
+    let binding = policy.map(|policy| ProtectionBinding {
+        provider: provider.into(),
+        policy,
+    });
+    if let Some(value) = &binding {
+        value.validate()?;
+    }
+    Ok(binding)
+}
+/// Whether the plugin `provider` may replace the policy saved as `revision`.
+fn check_protection(
+    agents: &[AppAgent],
+    format: IdentityFormat,
+    pubkey: &str,
+    revision: u64,
+    provider: &str,
+) -> Result<()> {
+    if format.version != PROTECTED_IDENTITIES {
+        return Err(PROTECTION_UPGRADE_REQUIRED.into());
+    }
+    let mut members = agents
+        .iter()
+        .filter(|a| a.pubkey == pubkey && !a.deleted)
+        .peekable();
+    if members.peek().is_none() {
+        return Err("No such agent on this device".into());
+    }
+    for agent in members {
+        if agent.deleting || agent.protection_revision != revision {
+            return Err("Agent protection changed; refresh and retry".into());
+        }
+        if agent
+            .protection
+            .as_ref()
+            .is_some_and(|b| b.provider != provider)
+        {
+            return Err("Another protection plugin owns this agent".into());
+        }
+    }
+    Ok(())
 }
 fn validate_protection(agents: &[AppAgent]) -> Result<()> {
     let malformed = || "Saved agent identities are malformed".to_owned();

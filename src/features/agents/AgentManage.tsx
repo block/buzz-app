@@ -58,6 +58,8 @@ export function AgentDelete({
   // Removing it from Buzz without its provider.
   const [dropping, setDropping] = useState(false);
   const busy = removing || dropping;
+  // Its relay holds its key too, until Delete says otherwise there.
+  const saved = agents.moves?.record(agent.pubkey)?.state === "here";
   const [error, setError] = useState("");
   const alert = error || agent.strandedError;
   // Forgot where it couldn't reach, so Delete is what is left to press.
@@ -291,7 +293,10 @@ export function AgentDelete({
             {abandonable && (
               <>
                 <p className="m-0 text-body-sm text-secondary">
-                  Remove from this device anyway deletes its key here for good.
+                  Remove from this device anyway deletes its key here
+                  {saved
+                    ? ". Its key stays on the relay, so you can move it back here later."
+                    : " for good."}{" "}
                   It may still be a member of channels, and its records may
                   remain in its communities.
                 </p>

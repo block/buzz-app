@@ -1918,3 +1918,94 @@ fn the_last_membership_ignores_unfinished_joins_and_counts_live_ones() {
     assert!(!agents.is_last_membership(&agent.pubkey, RELAY).unwrap());
     assert!(!agents.is_last_membership(&agent.pubkey, OTHER).unwrap());
 }
+
+#[test]
+fn an_agent_that_moves_away_keeps_its_key_and_comes_back_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    agents.move_away(&agent.pubkey).unwrap();
+    assert!(agents.list().unwrap().is_empty());
+    assert_eq!(agents.with_moved_away().unwrap().len(), 1);
+    assert!(agent.read_key(&credentials).is_ok());
+
+    let back = [agent.clone()];
+    for _ in 0..2 {
+        agents
+            .move_here(&agent.owner, &back, &key, &credentials)
+            .unwrap();
+        assert_eq!(rows(&agents), [(agent.pubkey.clone(), false)]);
+        assert!(agents.moved_away().unwrap().is_empty());
+    }
+    // The key of one that runs here is never taken for a leftover.
+    assert!(agents.forget_moved(&agent.pubkey, &credentials).is_err());
+    agents.move_away(&agent.pubkey).unwrap();
+    agents.forget_moved(&agent.pubkey, &credentials).unwrap();
+    assert!(agents.with_moved_away().unwrap().is_empty());
+    assert!(credentials.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_back_leaves_no_key_of_a_community_it_left() {
+    const OTHER: &str = "wss://other.example";
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    let join = || agents.join(&agent.pubkey, RELAY, OTHER, None, &credentials);
+    let back = [agent.clone()];
+    let here = || agents.move_here(&agent.owner, &back, &key, &credentials);
+    // From the list, and from the rows kept apart.
+    join().unwrap();
+    here().unwrap();
+    assert_eq!(credentials.0.lock().unwrap().len(), 1);
+    join().unwrap();
+    agents.move_away(&agent.pubkey).unwrap();
+    here().unwrap();
+    assert_eq!(credentials.0.lock().unwrap().len(), 1);
+    assert!(agent.read_key(&credentials).is_ok());
+    assert!(agents.moved_away().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_cut_short_loses_no_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    // Away: saved apart, and the list not yet written.
+    FAIL_RENAME.with(|fail| fail.set(2));
+    assert!(agents.move_away(&agent.pubkey).is_err());
+    assert_eq!(rows(&agents), [(agent.pubkey.clone(), false)]);
+    agents.move_away(&agent.pubkey).unwrap();
+
+    // Here: listed, and the key not yet saved.
+    credentials.0.lock().unwrap().clear();
+    set(&credentials.1.add, true);
+    let back = [agent.clone()];
+    assert!(agents
+        .move_here(&agent.owner, &back, &key, &credentials)
+        .is_err());
+    set(&credentials.1.add, false);
+    agents
+        .move_here(&agent.owner, &back, &key, &credentials)
+        .unwrap();
+    assert!(agent.read_key(&credentials).is_ok());
+    assert!(agents.moved_away().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_here_refuses_another_key_owner_or_unfinished_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let key = agent.read_key(&credentials).unwrap();
+    let back = [agent.clone()];
+    let check = |owner: &str, key: &Secret| agents.check_move_here(owner, &back, key, &credentials);
+    check(&agent.owner, &key).unwrap();
+    assert!(check(&"b".repeat(64), &key).is_err());
+    assert!(check(&agent.owner, &Secret::generate().unwrap()).is_err());
+    agents.begin_delete(&agent.pubkey).unwrap();
+    assert!(check(&agent.owner, &key).is_err());
+}

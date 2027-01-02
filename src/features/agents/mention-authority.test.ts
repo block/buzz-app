@@ -178,3 +178,35 @@ it("takes a sibling's unnamed workflow as a mention once its profile is read", (
   );
   expect(may(sibling.pubkey, new Map([[sibling.pubkey, note]]))).toBe(false);
 });
+
+it("takes only the owner and the agents they name, once narrowed", async () => {
+  const other = keypair();
+  const cases: [string, ReturnType<typeof message>, boolean][] = [
+    ["the owner", message(owner), true],
+    ["a named sibling", message(sibling, [auth(sibling)]), true],
+    ["a named key that isn't the owner's agent", message(sibling), false],
+    ["a sibling not named", message(other, [auth(other)]), false],
+    ["a stranger", message(stranger), false],
+    ["the owner's workflow", workflow(owner.pubkey), false],
+  ];
+  const direction = { agents: [sibling.pubkey] };
+  for (const [who, event, passes] of cases) {
+    expect(
+      await mentionAuthority(event, owner.pubkey, check(), direction),
+      who,
+    ).toBe(passes ? "owner" : undefined);
+    expect(
+      mayDirect(event, owner.pubkey, agent.pubkey, undefined, direction),
+      who,
+    ).toBe(passes);
+  }
+  // Naming nobody leaves the owner alone.
+  expect(
+    await mentionAuthority(
+      message(sibling, [auth(sibling)]),
+      owner.pubkey,
+      check(),
+      { agents: [] },
+    ),
+  ).toBeUndefined();
+});

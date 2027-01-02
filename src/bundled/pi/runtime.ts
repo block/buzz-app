@@ -877,6 +877,7 @@ export class PiRuntime {
         trigger.event,
         agent.owner,
         workflowOf(reads, agent.pubkey),
+        agent.direction,
       );
       if (authority !== "owner") return ignored?.(authority);
     }

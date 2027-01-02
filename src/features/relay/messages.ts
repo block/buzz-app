@@ -1164,7 +1164,7 @@ export function createMessages(
       return unconfirmedReactions(snapshot).get(messageId) ?? NO_OPERATIONS;
     },
     retry(id: string) {
-      outbox?.retry(id);
+      return outbox?.retry(id);
     },
   });
 }

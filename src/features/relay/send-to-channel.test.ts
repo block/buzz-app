@@ -12,7 +12,7 @@ import {
 } from "../messages/message-tokens";
 import { createOutbox } from "./outbox";
 import { foldMessages } from "./fold";
-import { keypair, message, signed } from "./testing";
+import { keypair, message, sendQueue, signed } from "./testing";
 import type { EventData, ReadFilter, RelayEvent } from "./events";
 
 const author = keypair();
@@ -60,7 +60,7 @@ it("signs a fresh top-level message and folds its provenance, emoji, attachment 
     content: "<!-- private draft -->",
   });
   await vi.waitFor(() => expect(writer.publish).toHaveBeenCalledOnce());
-  const event = outbox.snapshot()[0]?.event;
+  const event = writer.publish.mock.calls[0]?.[0];
   assert.exists(event);
   expect(event.id).not.toBe(reply.id);
   expect(event.pubkey).toBe(author.pubkey);
@@ -619,18 +619,24 @@ it("a host reply signs its chips once and retries the exact bytes; the public AP
   const id = signMessageTokens([token], () =>
     h.messages.reply("channel", root.id, "Review", [author.pubkey]),
   );
-  await vi.waitFor(() =>
-    expect(
-      h.outbox.snapshot().find((item) => item.event.id === id)?.delivery,
-    ).toBe("unknown"),
-  );
-  const saved = h.outbox
-    .snapshot()
-    .find((item) => item.event.id === id)?.signed;
+  await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledOnce());
+  const saved = h.writer.publish.mock.calls[0]?.[0];
   assert.exists(saved);
+  expect(saved.id).toBe(id);
   expect(saved.tags).toContainEqual(messageTokenTags([token])[0]);
-  h.outbox.retry(id);
-  await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledTimes(2));
+  // With the send queue an uncertain outcome retries on its own after a
+  // backoff. The journal waits for Retry.
+  if (!sendQueue) {
+    await vi.waitFor(() =>
+      expect(
+        h.outbox.snapshot().find((item) => item.event.id === id)?.delivery,
+      ).toBe("unknown"),
+    );
+    h.outbox.retry(id);
+  }
+  await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledTimes(2), {
+    timeout: 3000,
+  });
   expect(JSON.stringify(h.writer.publish.mock.calls[1]?.[0])).toBe(
     JSON.stringify(saved),
   );

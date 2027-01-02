@@ -3,6 +3,7 @@ import type { EventTemplate } from "nostr-tools";
 import { createRelaySession } from "./session";
 import { foldMessages } from "./fold";
 import { PublishNotSent, PublishRejected, type OutgoingEvent } from "./outbox";
+import { memorySendQueueStorage } from "./send-queue-storage";
 import { ReadError, RelayReadTooLarge } from "./errors";
 import type { RelayEvent } from "./events";
 import {
@@ -13,6 +14,7 @@ import {
   metadata,
   profile,
   roster,
+  sendQueue,
   signed,
 } from "./testing";
 
@@ -42,6 +44,7 @@ function fixture(
       records = structuredClone(items);
     },
   };
+  const queued = memorySendQueueStorage();
   const signings: {
     input: EventTemplate;
     result: ReturnType<typeof deferred<RelayEvent>>;
@@ -144,12 +147,14 @@ function fixture(
   const owner = createRelaySession(transport, {
     ...options,
     outboxStorage: storage,
+    sendQueueStorage: queued,
   });
   owners.push(owner);
   return {
     ...owner,
     transport,
     storage,
+    queued,
     signings,
     publications,
     accepted,
@@ -384,6 +389,7 @@ it("restores a rejected reply still counted and settles it through retry, receip
   // for retry and the relay never counted it.
   const restored = createRelaySession(h.transport, {
     outboxStorage: h.storage,
+    sendQueueStorage: h.queued,
   });
   owners.push(restored);
   restored.session.channels.ensureList();
@@ -561,6 +567,7 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   // Device storage loads asynchronously, as the hosts' does.
   const restored = createRelaySession(h.transport, {
     outboxStorage: { ...h.storage, load: async () => h.storage.load() },
+    sendQueueStorage: h.queued,
   });
   owners.push(restored);
   restored.session.channels.ensureList();
@@ -686,7 +693,11 @@ it("copies the original reply to the channel while a refused edit awaits retry",
     includeReplies: true,
   }).find((item) => item.id === reply.id);
   assert.exists(row);
-  h.session.messages.edit(reply.id, "Refused correction", reply.id);
+  const refused = h.session.messages.edit(
+    reply.id,
+    "Refused correction",
+    reply.id,
+  );
   await h.sign();
   const publication = h.publications.shift();
   assert.exists(publication);
@@ -694,6 +705,8 @@ it("copies the original reply to the channel while a refused edit awaits retry",
   await flush();
 
   await h.session.messages.sendToChannel(row);
+  // The queue holds a channel's later writes behind a refused one.
+  if (sendQueue) await h.session.outbox?.dismiss(refused);
   const copy = await h.sign();
   expect(copy.content).toBe("Original");
   expect(copy.tags).toContainEqual(["buzz:copy-of", reply.id]);
@@ -911,7 +924,7 @@ it("keeps a send visible through confirmation when the head page is dated ahead 
   expect(h.session.channels.window("c").rows[0]?.id).toBe(event.id);
 });
 
-it("automatically retires more than 256 confirmed writes and restores confirmed evidence without publishing", async () => {
+it("delivers more than 256 messages and restores none of them as unsent", async () => {
   const h = fixture();
   const events: RelayEvent[] = [];
   for (let index = 0; index < 270; index++) {
@@ -923,17 +936,24 @@ it("automatically retires more than 256 confirmed writes and restores confirmed 
   assert.exists(h.session.outbox);
   expect(h.session.outbox.snapshot()).toHaveLength(0);
   h.dispose();
+  // Delivered messages leave the send queue; the relay holds them.
+  expect(h.queued.rows()).toEqual([]);
   const restored = createRelaySession(h.transport, {
     outboxStorage: h.storage,
+    sendQueueStorage: h.queued,
   });
   owners.push(restored);
   assert.exists(restored.session.outbox);
+  await restored.session.outbox.ready();
   expect(restored.session.outbox.snapshot()).toHaveLength(0);
+  expect(h.publications).toHaveLength(0);
+  expect(events).toHaveLength(270);
+  if (sendQueue) return;
+  // The journal keeps the messages it confirmed and restores them as seen.
   const view = restored.session.observe([
     { kinds: [9], "#h": ["c"], limit: 80 },
   ]);
   expect(view.snapshot().events).toHaveLength(270);
-  expect(h.publications).toHaveLength(0);
   expect(
     view.snapshot().events.find((event) => event.id === events[0]?.id)
       ?.delivery,
@@ -943,6 +963,7 @@ it("automatically retires more than 256 confirmed writes and restores confirmed 
 it("persists queued intent even if the session closes before asynchronous storage hydration", async () => {
   const load = deferred<readonly OutgoingEvent[]>();
   let saved: readonly OutgoingEvent[] = [];
+  const queued = memorySendQueueStorage();
   const sign = vi.fn();
   const owner = createRelaySession(
     {
@@ -959,6 +980,7 @@ it("persists queued intent even if the session closes before asynchronous storag
           saved = records;
         },
       },
+      sendQueueStorage: queued,
     },
   );
   const id = owner.session.messages.send("c", "queued before hydration");
@@ -966,7 +988,12 @@ it("persists queued intent even if the session closes before asynchronous storag
   load.resolve([]);
   await flush();
   await flush();
-  expect(saved.some((item) => item.event.id === id)).toBe(true);
+  // A new message is saved in the send queue, or in the journal.
+  expect(
+    (sendQueue ? (queued.rows() as OutgoingEvent[]) : saved).some(
+      (item) => item.event.id === id,
+    ),
+  ).toBe(true);
   expect(sign).not.toHaveBeenCalled();
 });
 

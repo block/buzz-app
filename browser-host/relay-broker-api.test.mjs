@@ -1835,7 +1835,12 @@ test("presence snapshot progresses while an ordinary response body is held", asy
     await h.close();
   }
 });
-test("real outbox creates, invites and sends", async () => {
+// As shipped builds send, through the journal, and with the send queue on.
+test.each([false, true])(
+  "real outbox creates, invites and sends (send queue %s)",
+  outboxSends,
+);
+async function outboxSends(sendQueue) {
   const h = await harness(
     (call) =>
       Response.json(
@@ -1851,10 +1856,12 @@ test("real outbox creates, invites and sends", async () => {
     const transport = await connectBrokerTransport(h.base);
     traffic = await openBrokerSocket(transport);
     expect(transport.writer.kinds).toContain(9007);
-    owner = createOutbox(transport.viewer, transport.writer, {
-      load: () => [],
-      save: () => {},
-    });
+    owner = createOutbox(
+      transport.viewer,
+      transport.writer,
+      { load: () => [], save: () => {} },
+      { sendQueue },
+    );
     const id = "11111111-1111-4111-8111-111111111111";
     const creationId = owner.outbox.send({
       kind: 9007,
@@ -1941,7 +1948,8 @@ test("real outbox creates, invites and sends", async () => {
       expect(
         owner.local.snapshot().find((row) => row.event.id === messageId)
           ?.delivery,
-      ).toBe("accepted"),
+        // The send queue settles a message on the relay's acceptance.
+      ).toBe(sendQueue ? "seen" : "accepted"),
     );
     expect(h.publications.map((event) => event.kind)).toEqual([
       9007, 9007, 9000, 9,
@@ -1958,7 +1966,7 @@ test("real outbox creates, invites and sends", async () => {
     traffic?.dispose();
     await h.close();
   }
-});
+}
 
 test("member and guest additions work without channel creation, while role elevation remains rejected", async () => {
   const h = await harness(success);

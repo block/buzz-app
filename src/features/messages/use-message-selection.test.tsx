@@ -4,7 +4,7 @@ import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import { createRelaySession, type RelaySession } from "../relay/session";
-import { keypair, metadata, roster, signed } from "../relay/testing";
+import { keypair, metadata, roster, sendQueue, signed } from "../relay/testing";
 import { MessageManagement } from "./MessageManagement";
 import { useMessageEditScope } from "./MessageEditScope";
 import { captureSelectedQuote, quoteSelection } from "./selection-quote";
@@ -146,11 +146,12 @@ it("keeps a managed quote through outbox settlement but rejects conversation and
     });
     await waitFor(() => expect(publish).toHaveBeenCalledOnce());
     await act(async () => accept());
+    // The send queue delivers an acknowledged send, which leaves the outbox.
     await waitFor(() =>
       expect(
         first.session.outbox?.snapshot().find((item) => item.event.id === id)
           ?.delivery,
-      ).toBe("accepted"),
+      ).toBe(sendQueue ? undefined : "accepted"),
     );
     expect(quoteSelection(quote)).toBe(true);
     expect(insertQuote).toHaveBeenCalledExactlyOnceWith(

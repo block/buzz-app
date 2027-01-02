@@ -290,6 +290,8 @@ function setup(available = true) {
     channelWrites,
     messages,
     channels: {
+      // The mention chooser asks for the channel list to read Solo member names.
+      ensureList() {},
       list: () => {
         // The chat a start last refreshed, or the one it just created.
         const id =

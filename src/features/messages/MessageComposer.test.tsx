@@ -15216,7 +15216,8 @@ it("says why pasted @.names for the agents a Solo chat sends to stay text, in on
 it("doesn't offer or settle a one-to-one DM's other member after @., since every message there notifies them, but holds someone outside the DM on Space", async () => {
   const honey = keypair(),
     zoe = keypair();
-  // The directory finds Zoe, who isn't in the DM, once the test lets it answer.
+  // The directory answers once the test lets it, and finds only Zoe, who
+  // isn't in the DM.
   const search = deferred<void>();
   const zoeProfile = signed(zoe, {
     kind: 0,
@@ -15228,9 +15229,8 @@ it("doesn't offer or settle a one-to-one DM's other member after @., since every
     {
       sourcePrivacy: "dm",
       search: async (text) => {
-        if (!/^zo/i.test(text)) return [];
         await search.promise;
-        return [zoeProfile];
+        return /^zo/i.test(text) ? [zoeProfile] : [];
       },
     },
   );
@@ -15242,6 +15242,10 @@ it("doesn't offer or settle a one-to-one DM's other member after @., since every
   await waitFor(() =>
     expect(screen.queryByRole("option", { name: /Honey/ })).toBeNull(),
   );
+  // Enter waits for the search, which may still list someone else.
+  await user.keyboard("ney{Enter}");
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("@.Honey");
   // A pasted `@.Honey` stays text too, rather than a chip the send refuses.
   await user.clear(h.input());
   pasteText(h.input(), "@.Honey");
@@ -23222,7 +23226,7 @@ function elsewhereAgent(agent: MentionRecipient) {
 
 it.each([
   ["at once when every member is named", true],
-  ["once the pending name resolves", false],
+  ["while another member's name read never settles", false],
 ])(
   "tags a member who shares its name with the owner's agent from another community, %s",
   async (_, named) => {
@@ -23232,6 +23236,10 @@ it.each([
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Mira" }),
       channel: { channelType: "stream" },
     });
+    if (!named)
+      vi.mocked(h.session.profiles.ensure).mockImplementation(
+        () => new Promise<void>(() => {}),
+      );
     h.setProfiles(
       new Map([
         [first.pubkey, { name: "Mira" }],
@@ -24603,10 +24611,17 @@ it.each([
  * over the real chooser. The chat's signed member list has the viewer and
  * `Claude`; the viewer also owns `Claude Code`, which the roster offers from
  * outside the chat. */
-function mountSavedSoloMention() {
+function mountSavedSoloMention(
+  options: {
+    member?: string;
+    people?: RelaySession["directMessages"]["people"];
+    ensure?: RelaySession["profiles"]["ensure"];
+  } = {},
+) {
   const viewer = "e".repeat(64);
   const claude = { pubkey: first.pubkey, name: "Claude" };
   const code = { pubkey: second.pubkey, name: "Claude Code" };
+  const person = { pubkey: "d".repeat(64), name: "Jo Example" };
   const completions: readonly Contribution<ComposerCompletion>[] = [
     {
       id: "mentions",
@@ -24620,6 +24635,7 @@ function mountSavedSoloMention() {
       component: MentionCompletion,
     },
   ];
+  completions.forEach(bundledContribution);
   const empty: [] = [];
   const none = { snapshot: () => empty, subscribe: () => () => {} };
   const h = mount(
@@ -24642,10 +24658,16 @@ function mountSavedSoloMention() {
   const saved = {
     id: "channel",
     channelType: "solo" as const,
-    members: [viewer, claude.pubkey],
+    members: [
+      viewer,
+      claude.pubkey,
+      ...(options.member ? [person.pubkey, options.member] : []),
+    ],
   };
   const list = { status: "ready" as const, channels: [saved] };
   const addAgents = vi.fn(async () => []);
+  if (options.ensure)
+    vi.mocked(h.session.profiles.ensure).mockImplementation(options.ensure);
   h.retarget({
     session: {
       ...h.session,
@@ -24655,6 +24677,7 @@ function mountSavedSoloMention() {
         ensureList: () => {},
       },
       channelWrites: { refreshMembership: async () => saved, addAgents },
+      directMessages: { ...h.session.directMessages, people: options.people },
     } as unknown as RelaySession,
   });
   h.setProfiles(
@@ -24662,6 +24685,7 @@ function mountSavedSoloMention() {
       [viewer, { name: "Viewer" }],
       [claude.pubkey, { name: claude.name, isAgent: true }],
       [code.pubkey, { name: code.name, isAgent: true }],
+      [person.pubkey, { name: person.name }],
     ]),
   );
   return {
@@ -24676,6 +24700,176 @@ function mountSavedSoloMention() {
       ),
   };
 }
+
+it.each([
+  {
+    outcome: "named",
+    name: "Sam Member",
+  },
+  {
+    outcome: "quiet",
+    name: "Sam Examples",
+  },
+  {
+    outcome: "failed",
+    name: "Sam Examples",
+  },
+])(
+  "releases the real PersonalComposer Solo roster after a $outcome member name read and Enter selects $name",
+  async ({ outcome, name }) => {
+    const member = { pubkey: "c".repeat(64), name: "Sam Member" };
+    const outside = { pubkey: "f".repeat(64), name: "Sam Examples" };
+    const names = deferred<void>();
+    const directory = deferred<{
+      people: MentionRecipient[];
+      hasMore: boolean;
+    }>();
+    onTestFinished(() => {
+      names.resolve();
+      directory.resolve({ people: [], hasMore: false });
+    });
+    const people = vi.fn(() => directory.promise);
+    const ensure = vi.fn<RelaySession["profiles"]["ensure"]>((ids) =>
+      ids.includes(member.pubkey) ? names.promise : Promise.resolve(),
+    );
+    const h = mountSavedSoloMention({ member: member.pubkey, people, ensure });
+    h.setLibrary([h.claude]);
+
+    // These rows prove the production completion and the personal roster mounted.
+    await h.user.type(h.input(), "@");
+    await screen.findByRole("option", { name: /^Claude/ });
+    await screen.findByRole("option", {
+      name: new RegExp(member.pubkey.slice(0, 12)),
+    });
+    await h.user.keyboard("sam");
+    await waitFor(() =>
+      expect(people).toHaveBeenCalledWith("sam", 1, expect.anything()),
+    );
+    await act(async () =>
+      directory.resolve({ people: [outside], hasMore: false }),
+    );
+
+    expect.soft(screen.queryByText("Loading recipients…")).toBeInTheDocument();
+    expect
+      .soft(screen.queryByRole("option", { name: /Sam Examples/ }))
+      .toBeNull();
+
+    if (outcome === "quiet") {
+      // A known person makes this a sendable shared chat even without a tag.
+      expect(
+        screen.getByRole("button", { name: "Send message" }),
+      ).toBeEnabled();
+      await h.user.keyboard("{Enter}");
+      expect.soft(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("@sam");
+    }
+
+    await act(async () => {
+      if (outcome === "failed") {
+        names.reject(new Error("Names unavailable"));
+        return;
+      }
+      if (outcome === "named")
+        h.setProfiles(
+          new Map([
+            ...h.session.profiles.snapshot(),
+            [member.pubkey, { name: member.name }],
+          ]),
+        );
+      else h.setProfiles(new Map(h.session.profiles.snapshot()));
+      names.resolve();
+    });
+    await screen.findByRole("option", { name: new RegExp(name) });
+    if (outcome === "failed") {
+      expect
+        .soft(
+          screen.queryByText("Could not load some names. Retry to refresh."),
+        )
+        .toHaveAttribute("role", "status");
+      expect
+        .soft(screen.queryByRole("option", { name: "Retry suggestions" }))
+        .toBeInTheDocument();
+    }
+    expect
+      .soft(screen.getAllByRole("option", { name: /Sam/ })[0])
+      .toHaveAccessibleName(new RegExp(name));
+    expect(screen.queryByText("Loading recipients…")).toBeNull();
+    await h.user.keyboard("{Enter}");
+    expect.soft(h.input()).toHaveValue(`@${name} `);
+    expect.soft(h.chips()).toEqual([`@${name}`]);
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["an outside Sam, then selects a member of that name", "Sam", "Sam", "@Sam "],
+  ["an outside Sam, then returns to text", "Sam", "Pat", "@sam "],
+  ["a longer outside name", "Sam Examples", "Sam", "@Sam "],
+  ["a failed directory search", undefined, "Sam", "@Sam "],
+])(
+  "holds a name on Space while a Solo member's name loads beside %s",
+  async (_, found, name, text) => {
+    const member = "c".repeat(64);
+    const names = deferred<void>();
+    onTestFinished(() => names.resolve());
+    const people = vi.fn(async () => {
+      if (!found) throw new Error("Directory unavailable");
+      return {
+        people: [{ pubkey: "f".repeat(64), name: found }],
+        hasMore: false,
+      };
+    });
+    const h = mountSavedSoloMention({
+      member,
+      people,
+      ensure: (ids) =>
+        ids.includes(member) ? names.promise : Promise.resolve(),
+    });
+    h.setLibrary([h.claude]);
+    await h.user.type(h.input(), "@sam");
+    await waitFor(() => expect(people).toHaveBeenCalled());
+    // Only the member's name is still loading.
+    await act(async () => {});
+    expect(screen.getByText("Loading recipients…")).toBeInTheDocument();
+    await h.user.keyboard(" ");
+    const chip = () =>
+      within(h.input()).queryByRole("img", {
+        name: "Resolving mention sam",
+      });
+    expect(chip()).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      h.setProfiles(
+        new Map([...h.session.profiles.snapshot(), [member, { name }]]),
+      );
+      names.resolve();
+    });
+    await waitFor(() => expect(chip()).toBeNull());
+    expect(h.input()).toHaveValue(text);
+  },
+);
+
+it("tags a named Solo member held on Space while another member's name read never settles", async () => {
+  const stalled = "c".repeat(64);
+  const search = deferred<{ people: MentionRecipient[]; hasMore: boolean }>();
+  const people = vi.fn(() => search.promise);
+  const h = mountSavedSoloMention({
+    member: stalled,
+    people,
+    ensure: (ids) =>
+      ids.includes(stalled) ? new Promise<void>(() => {}) : Promise.resolve(),
+  });
+  h.setLibrary([h.claude]);
+  await h.user.type(h.input(), "@claude");
+  await waitFor(() => expect(people).toHaveBeenCalled());
+  await h.user.keyboard(" ");
+  const chip = () =>
+    within(h.input()).queryByRole("img", { name: "Resolving mention claude" });
+  expect(chip()).toHaveAttribute("aria-busy", "true");
+  await act(async () => search.resolve({ people: [], hasMore: false }));
+  await waitFor(() => expect(chip()).toBeNull());
+  expect(h.chips()).toEqual(["@Claude"]);
+  expect(h.input()).toHaveValue("@Claude ");
+});
 
 it("mentions a saved Solo chat's member when the owner's longer-named agent outside it is typed out in full", async () => {
   const h = mountSavedSoloMention();

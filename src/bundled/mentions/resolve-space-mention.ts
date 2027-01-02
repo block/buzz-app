@@ -137,17 +137,29 @@ async function resolve(
   const channel = mentionChannel(session, channelId);
   const members = roster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   // A member a completed read finds no profile for is known unnamed; a failed
-  // read leaves its name missing, which only keeps the local step off.
-  if (!roster && members.length)
-    await session.profiles
-      .ensure(
-        members.slice(
-          0,
-          profileRosterRoom(session.profiles.limit?.() ?? PROFILE_CACHE_BASE),
-        ),
-        "background",
-      )
-      .catch(() => {});
+  // read leaves its name missing, which only keeps the local step off. A Solo
+  // roster's own names say nothing about the chat's other members.
+  // Solo names can hold Enter, so they are read ahead of background work.
+  const solo = channel?.channelType === "solo";
+  const missing = () => {
+    const profiles = session.profiles.snapshot();
+    const unnamed = session.profiles.unnamed?.();
+    return (channel?.members ?? []).filter(
+      (key) => !profiles.has(key) && !unnamed?.has(key),
+    );
+  };
+  const unread = !roster || solo ? missing() : [];
+  const names = unread.length
+    ? session.profiles
+        .ensure(
+          unread.slice(
+            0,
+            profileRosterRoom(session.profiles.limit?.() ?? PROFILE_CACHE_BASE),
+          ),
+          solo ? "foreground" : "background",
+        )
+        .catch(() => {})
+    : undefined;
   // The chooser holds the owner's agents from other communities until a
   // complete read lists the owner's agents here, for a name one of them
   // matches; invited agents may be partial.
@@ -179,11 +191,6 @@ async function resolve(
     !quiet &&
     teamBlocksSpace(kit?.snapshot() ?? { entries: [] }, query, teamNames?.());
   if (teamBlocks(name)) return null;
-  const profiles = session.profiles.snapshot();
-  const unnamed = session.profiles.unnamed?.();
-  const missingNames = channel?.members?.some(
-    (key) => !profiles.has(key) && !unnamed?.has(key),
-  );
   // Directory people named as the chooser names them: by the verified names
   // the shared profiles or lookups hold now.
   const named = (people: MentionDirectoryPage["people"]) =>
@@ -232,7 +239,7 @@ async function resolve(
     );
     const pubkey = spaceMention(choices, local, query, {
       pending: false,
-      missingNames,
+      missingNames: missing().length > 0,
       complete,
     });
     const choice = choices.find((c) => c.recipient.pubkey === pubkey);
@@ -273,21 +280,49 @@ async function resolve(
   // directory, as it does in the chooser.
   const direct = decide([], false, name);
   if (direct) return direct;
-  // A failed read keeps them held, and directory people with them: the full
-  // choice set stays unknown, as in the chooser.
-  if (elsewhereNamed && !session.agentChoices.snapshot().complete) return null;
-  // Where outside people only become references, the directory still names
-  // namesakes of members, as the chooser shows them.
-  const outside =
-    allowsOutsideMentions(channel, roster, inviteAgents) &&
-    !channel?.archived &&
-    !channel?.readOnly;
-  if (!outside) return decide([], true, name);
-  // Like the chooser, text too short to search leaves the directory unread.
-  if (!searchable(name)) return null;
+  const search = async (): Promise<SpaceMentionResolution> => {
+    // A failed read keeps them held, and directory people with them: the full
+    // choice set stays unknown, as in the chooser.
+    if (elsewhereNamed && !session.agentChoices.snapshot().complete)
+      return null;
+    // Where outside people only become references, the directory still names
+    // namesakes of members, as the chooser shows them.
+    const outside =
+      allowsOutsideMentions(channel, roster, inviteAgents) &&
+      !channel?.archived &&
+      !channel?.readOnly;
+    // Like the chooser, text too short to search leaves the directory unread.
+    if (outside && !searchable(name)) return null;
+    const people = outside
+      ? await completePage(session, name, signal)
+      : ([] as const);
+    if (!people) return null;
+    const found = decide(people, true, name);
+    // A complete match needs no other name (step 2). Anything else waits: a
+    // member still loading may have the exact name.
+    if (found && "pubkey" in found) return found;
+    await names;
+    return decide(people, true, name);
+  };
+  if (!names) return search();
+  const local = names.then(() => decide([], false, name));
+  const searched = search().catch(() => null);
+  return Promise.race([
+    local.then((found) => found ?? searched),
+    searched.then((found) => found ?? local),
+  ]);
+}
+
+/** Everyone the directory finds for `name`, with the verified names the
+ * chooser shows; undefined when more people match than one page holds. */
+async function completePage(
+  session: ComposerSession,
+  name: string,
+  signal: AbortSignal,
+): Promise<MentionDirectoryPage["people"] | undefined> {
   const page = await fetchMentionDirectoryPage(session, name, signal);
   // A truncated page may hide a namesake, as it does for Space in the chooser.
-  if (signal.aborted || page.more) return null;
+  if (signal.aborted || page.more) return undefined;
   // Namesakes are checked under the verified names the chooser shows. The
   // answers are kept where the chooser finds them, so a retry reads nothing.
   if (namesPending(session, page.people)) {
@@ -301,11 +336,11 @@ async function resolve(
     );
     const revision = session.profiles.verifiedRevision?.() ?? 0;
     const lookup = await session.directMessages.verified?.(unverified, signal);
-    if (signal.aborted) return null;
+    if (signal.aborted) return undefined;
     if (lookup)
       rememberVerified(session.profiles, lookup, unverified, revision);
   }
-  return decide(page.people, true, name);
+  return page.people;
 }
 
 /** Resolves once `done` holds for the store's snapshot; rejects on abort. */

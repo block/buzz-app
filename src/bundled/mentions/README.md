@@ -394,7 +394,8 @@ no recipient, shown as still resolving. When the full choice set is known it
 applies this section to the pending name as if Space had been typed then: a
 selection becomes the recipient (checked for admission as any selection is);
 anything else, including a failed or truncated search or a bounded wait
-expiring (desktop: 8 s), returns the text to prose. A name the client has
+expiring (desktop: 8 s), returns the text to prose. A member's name still
+loading does not hold back a name step 2 selects. A name the client has
 already declined is not pending: a trailing space or punctuation, a multi-word
 query that continues no name, a saved team with the same or a longer name, or
 a known choice whose name continues the query and blocks it whatever else
@@ -403,8 +404,11 @@ space. The next word may complete the longer name (`@mira Example ` selects
 the member), which a chip that ended the query could not. An outside choice's
 longer name declines Space only once every member's name is known or known to
 be absent: until then a member may still have the exact name, which an outside
-name does not block. A pending name that, once the full choice set is known,
-only longer known names keep from selecting (`Mira Example`, found by the
+name does not block. While no row is listed, a name the chooser leaves out
+(for `@.name`, a Solo toolbar agent with the same or a longer name) does not
+decline either, so that Enter and Tab do not fall through to Send while rows
+may still arrive. A pending name that, once the full choice set is known, only
+longer known names keep from selecting (`Mira Example`, found by the
 directory search for `mira` after the chip was held, while no member is named
 `mira`) MAY instead extend over the words typed after the chip when they spell
 one of those names up to a name boundary (`@mira Example hi` becomes a pending

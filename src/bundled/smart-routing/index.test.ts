@@ -230,6 +230,7 @@ function start() {
     matches: (message: { id: string }, session: unknown) => boolean;
     subscribe?: (listener: () => void) => () => void;
     marker?: ComponentType<{ message: { id: string }; session: unknown }>;
+    markerKey?: (message: { id: string }, session: unknown) => string | null;
   }[] = [];
   root.provide("conversation", {
     registerMessageAction: (action: (typeof actions)[number]) =>
@@ -747,6 +748,7 @@ describe("smart routing", () => {
     const action = f.actions.find((entry) => entry.id === "smart-routing");
     if (!action?.marker) throw new Error("No marker registered");
     const Marker = action.marker;
+    const key = (n: string) => action.markerKey?.({ id: hex(n) }, f.session);
 
     // Picked and delivered: marker renders with no hover title.
     const notified = vi.fn();
@@ -763,6 +765,7 @@ describe("smart routing", () => {
     );
     const pickedMark = screen.getByRole("img", { name: "Routed to ART" });
     expect(pickedMark.getAttribute("title")).toBeNull();
+    expect(key("1")).toEqual(expect.any(String));
     picked.unmount();
 
     // Picked but undelivered: marker flags delivery failure.
@@ -775,6 +778,7 @@ describe("smart routing", () => {
     expect(
       screen.getByRole("img", { name: "Routed to ART, not delivered" }),
     ).toBeTruthy();
+    expect(key("2")).not.toBe(key("1"));
     failed.unmount();
 
     // Tagged placement and below-threshold none stay silent in the timeline
@@ -785,6 +789,7 @@ describe("smart routing", () => {
       createElement(Marker, { message: { id: hex("3") }, session: f.session }),
     );
     expect(placed.container.firstChild).toBeNull();
+    expect(key("3")).toBeNull();
     placed.unmount();
 
     f.state.who = { ART: 0.2, mbot: 0.1, [EXPECTS_KEY]: 0.1 };
@@ -796,6 +801,7 @@ describe("smart routing", () => {
       createElement(Marker, { message: { id: hex("4") }, session: f.session }),
     );
     expect(none.container.firstChild).toBeNull();
+    expect(key("4")).toBeNull();
     none.unmount();
   });
 

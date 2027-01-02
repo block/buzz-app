@@ -39,6 +39,7 @@ export type ThreadReplyItemsOptions = Readonly<{
   lineRow?: string | null | undefined;
   joinsLive?: boolean | undefined;
   lastMessageId?: string | undefined;
+  continuesGroup?: typeof continuesMessageGroup;
   /** Fold activity/relayed/gutter runs and group consecutive normal messages (default true). */
   foldRuns?: boolean | undefined;
   rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
@@ -55,6 +56,7 @@ export type ThreadReplyItemsOptions = Readonly<{
 export function projectThreadReplyItems(
   options: ThreadReplyItemsOptions,
 ): ThreadProjection {
+  const continuesGroup = options.continuesGroup ?? continuesMessageGroup;
   const { root, tree, expanded, lineRow } = options;
   const expandedActivity = options.expandedActivity ?? EMPTY_SET;
   const foldRuns = options.foldRuns ?? true;
@@ -164,7 +166,7 @@ export function projectThreadReplyItems(
         !!previousReply &&
         previousReply !== root &&
         previousParent === parent &&
-        continuesMessageGroup(previousRow, row, options.minimized);
+        continuesGroup(previousRow, row, options.minimized);
       // Only the directly rendered row above: an activity group drawn in
       // between keeps its own gap.
       const previousOwnsSurface =
@@ -189,7 +191,7 @@ export function projectThreadReplyItems(
         ? presentation.bubbleAnchors.has(row.id) ||
           (!!options.joinsLive && row.id === options.lastMessageId) ||
           (!!nextRow &&
-            continuesMessageGroup(row, nextRow, options.minimized) &&
+            continuesGroup(row, nextRow, options.minimized) &&
             !children?.length)
         : stacksUnfolded(index + 1);
       const unreadLine = !parent && row.id === lineRow;

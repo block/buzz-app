@@ -283,6 +283,10 @@ describe("communityListing", () => {
       ],
       [{ deviceSettingWrites: true }, "Change Buzz settings on this device"],
       [
+        { pluginSettingWrites: true },
+        "Change other plugins' settings on this device",
+      ],
+      [
         { webhookGateway: true },
         "Create, list and delete your webhooks in a community",
       ],

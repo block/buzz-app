@@ -363,6 +363,32 @@ it("discloses device setting writes only when declared, and counts adding them a
   expect(screen.getByRole("button", label)).toBeVisible();
   expect(pluginAccessIncreases(writes(true), writes(false))).toBe(true);
 });
+it("discloses plugin setting writes apart from Buzz's, and asks again for a plugin already granted Buzz's", () => {
+  const writes = (
+    host: NonNullable<PluginManifest["host"]>,
+  ): PluginManifest => ({
+    ...manifest(false),
+    host,
+  });
+  const label = { name: /Change other plugins' settings on this device/ };
+  render(
+    <PluginAccessReview manifest={writes({ deviceSettingWrites: true })} />,
+  );
+  expect(screen.queryByRole("button", label)).toBeNull();
+  cleanup();
+  render(
+    <PluginAccessReview manifest={writes({ pluginSettingWrites: true })} />,
+  );
+  expect(screen.getByRole("button", label)).toBeVisible();
+  // A plugin that could already change Buzz's settings still needs review
+  // to change other plugins'.
+  expect(
+    pluginAccessIncreases(
+      writes({ deviceSettingWrites: true, pluginSettingWrites: true }),
+      writes({ deviceSettingWrites: true }),
+    ),
+  ).toBe(true);
+});
 it("discloses agent instruction reads only when declared, and counts adding them as more access", () => {
   const reads = (agentInstructionReads: boolean): PluginManifest => ({
     ...manifest(false),

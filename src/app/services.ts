@@ -56,7 +56,7 @@ import {
   AgentsService,
   agentRestartControls,
 } from "../features/agents/service";
-import { deviceSettings, provideDeviceSettings } from "./device-settings";
+import { provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
 import { messagePreviewText } from "../features/conversation/MessagePreviewContent";
 import { ConversationService } from "../features/conversation/service";
@@ -188,8 +188,7 @@ export function createServices() {
   const backdrops = new BackdropsService(ctx);
   const notices = new NoticesService(ctx);
   new SubjectLiftService(ctx);
-  const settings = deviceSettings(appearance);
-  provideDeviceSettings(ctx, settings);
+  const { settings } = provideDeviceSettings(ctx, appearance);
   const accountActions = new AccountActionsService(ctx);
   const conversation = new ConversationService(ctx);
   const settingsCards = new SettingsCardsService(ctx);

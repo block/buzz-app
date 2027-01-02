@@ -25,6 +25,8 @@ export type ReadOptions = {
    * whatever their kinds, so a readable one the session does not know yet is
    * not dropped. It waits for discovery: before it, the read fails. */
   resolveChannels?: boolean;
+  /** The caller retries, so a session read is tried once. */
+  once?: boolean;
 };
 /** Finite, verified event reads. No retained event cache or claim of live freshness. */
 export type RelayReader = {

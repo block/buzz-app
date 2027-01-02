@@ -1,7 +1,7 @@
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { describe, expect, it, vi } from "vitest";
 import type { RelayEvent } from "../relay/events";
-import { OBJECT_LIMIT, type AttentionValue } from "./attention";
+import { OBJECT_LIMIT, zoneProblem, type AttentionValue } from "./attention";
 import { AttentionError } from "./attention-objects";
 import {
   ATTENTION_TYPE,
@@ -19,6 +19,7 @@ import {
   publishChanges,
   readOnce,
   relayAttention,
+  relayZones,
   revision,
   type AttentionSet,
   type Revision,
@@ -86,8 +87,12 @@ function relay() {
     heads.set(tag(event, "d") ?? "", event);
     return { status: "accepted", id: event.id };
   };
-  const send = async (event: Revision) => {
+  const send = async (
+    event: Revision,
+    onSigned?: (id: string) => Promise<void>,
+  ) => {
     const signed = sign(event, 600 + sent.length);
+    await onSigned?.(signed.id);
     return answer?.(signed) ?? accept(signed);
   };
   const read: SnapshotRead = async ([filter]) => {
@@ -447,6 +452,107 @@ describe("the mirror", () => {
     expect([...after.settled].sort()).toEqual(["interest/x", "interest/y"]);
     expect(Object.keys(after.set.attention)).toEqual(["interest/y"]);
   });
+  it("reports each write as it lands, so one that stops partway names those that landed", async () => {
+    const r = relay();
+    let sends = 0;
+    const io = {
+      read: r.io.read,
+      send: (async (...args: Parameters<typeof r.io.send>) => {
+        if (sends++ === 1) throw new Error("offline");
+        return r.io.send(...args);
+      }) as typeof r.io.send,
+    };
+    const landed: [string, string | undefined, string | undefined, boolean][] =
+      [];
+    await expect(
+      publishChanges(
+        io,
+        await r.set(),
+        [
+          { slug: "interest/x", value: interest },
+          { slug: "interest/y", value: interest },
+        ],
+        undefined,
+        async (slug, prior, head, found) => {
+          landed.push([slug, prior, head, found]);
+        },
+      ),
+    ).rejects.toThrow();
+    const set = await r.set();
+    expect(landed).toEqual([
+      ["interest/x", undefined, set.heads["interest/x"]?.id, false],
+    ]);
+  });
+  it("tells a head another writer created with the same value from its own", async () => {
+    const r = relay();
+    const before = await r.set();
+    // Another writer creates it after this one read the set.
+    await publishChange(r.io, before, { slug: "interest/x", value: interest });
+    const landed: boolean[] = [];
+    await publishChanges(
+      r.io,
+      before,
+      [{ slug: "interest/x", value: interest }],
+      undefined,
+      async (_slug, _prior, _head, found) => {
+        landed.push(found);
+      },
+    );
+    expect(landed).toEqual([true]);
+  });
+  it("tells each revision's id and the head it replaces before sending it", async () => {
+    const r = relay();
+    const created = await publishChange(r.io, await r.set(), {
+      slug: "interest/x",
+      value: interest,
+    });
+    // The answer and the read after it are lost: the id told first is the
+    // head that landed.
+    r.answer((event) => {
+      r.accept(event);
+      return { status: "uncertain", message: "lost" };
+    });
+    const told: [string, string | undefined, string, number][] = [];
+    await expect(
+      publishChanges(
+        { ...r.io, read: async () => Promise.reject(new Error("offline")) },
+        await r.set(),
+        [{ slug: "interest/x", value: { ...interest, instructions: "More" } }],
+        undefined,
+        undefined,
+        async (slug, prior, id) => {
+          told.push([slug, prior, id, r.sent.length]);
+        },
+      ),
+    ).rejects.toThrow("may not have been saved");
+    const head = (await r.set()).heads["interest/x"]?.id;
+    expect(told).toEqual([["interest/x", created?.id, head, 1]]);
+  });
+  it("knows its own create, sent before with the answer lost, from another writer's", async () => {
+    const r = relay();
+    let first: RelayEvent | undefined;
+    // The first send's answer is lost before it lands; it lands as the
+    // second is sent, which the relay then refuses.
+    r.answer((event) => {
+      if (!first) {
+        first = event;
+        return { status: "uncertain", message: "lost" };
+      }
+      r.accept(first);
+      return { status: "refused", refusal: "conflict", message: "conflict" };
+    });
+    const landed: [string | undefined, boolean][] = [];
+    await publishChanges(
+      r.io,
+      await r.set(),
+      [{ slug: "interest/x", value: interest }],
+      undefined,
+      async (_slug, _prior, head, found) => {
+        landed.push([head, found]);
+      },
+    );
+    expect(landed).toEqual([[first?.id, false]]);
+  });
   it("counts a delete it publishes, so an add after it fits at the head limit", async () => {
     const r = relay();
     await publishChange(r.io, await r.set(), {
@@ -513,6 +619,45 @@ describe("one writer revision", () => {
     ]);
     await expect(alias).rejects.toThrow(/IANA time zone name/);
     expect(r.sent).toHaveLength(0);
+  });
+
+  it("maps each calendar timer's local zone to an IANA name that runs at the same times", () => {
+    const at = (time_zone: string) => ({
+      slug: `watch/${time_zone}`,
+      value: {
+        ...timer,
+        interval_secs: undefined,
+        schedule: { time: "09:00", time_zone },
+      } as AttentionValue,
+      modifiedAt: 1,
+    });
+    const zones = {
+      "America/New_York": "America/New_York",
+      "america/new_york": "America/New_York",
+      "us/eastern": "America/New_York",
+      utc: "UTC",
+      "-08": "Etc/GMT+8",
+      "+0300": "Etc/GMT-3",
+      "+00:00": "UTC",
+      "+05:30": "Asia/Kolkata",
+      "+05:45": "Asia/Kathmandu",
+      "+07:20": "Etc/GMT-7",
+    };
+    const local = Object.fromEntries(
+      Object.keys(zones).map((zone) => [`watch/${zone}`, at(zone)]),
+    );
+    const mapped = relayZones(local);
+    for (const [zone, iana] of Object.entries(zones)) {
+      const value = mapped[`watch/${zone}`]?.value;
+      expect([
+        zone,
+        (value as { schedule: { time_zone: string } }).schedule.time_zone,
+      ]).toEqual([zone, iana]);
+      expect(zoneProblem(value)).toBeUndefined();
+    }
+    // Nothing to map: the same record.
+    const iana = { "watch/x": at("Australia/Hobart") };
+    expect(relayZones(iana)).toBe(iana);
   });
 
   it("writes a calendar timer as v2 and every other value as v1", async () => {

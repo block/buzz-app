@@ -9,6 +9,7 @@ import {
   ATTENTION_SCHEMA,
   ATTENTION_SCHEMA_V2,
   attentionSchema,
+  isCalendarTimer,
   OBJECT_LIMIT,
   zoneProblem,
   type AttentionObject,
@@ -16,6 +17,7 @@ import {
 } from "./attention";
 import {
   CONTENT_BYTES,
+  group,
   recordProblem,
   settleRecords,
 } from "./attention-records";
@@ -30,6 +32,7 @@ import {
 import { unconfirmedAgentEvent } from "./native";
 import { AttentionError, canonical } from "./attention-objects";
 import { setAttention, type AgentRecord, type SkippedObject } from "./store";
+import { relayTimeZone, type CalendarSchedule } from "./calendar";
 import type { ConfigChannel } from "./config-channels";
 import type { RelayEvent } from "../relay/events";
 import type { RelayWriter } from "../relay/transport";
@@ -72,6 +75,9 @@ export type RelayHead = Readonly<{
   id: string;
   d: string;
   tags?: readonly (readonly string[])[];
+  /** A create found this head, another writer's of the same value, already
+   * there: this writer didn't write it. */
+  found?: true;
 }>;
 /** Tags each revision sets itself: NIP-AR's envelope, and the signer's own
  * NIP-OA `auth` and `ms`, which the relay checks against that signer. */
@@ -277,12 +283,28 @@ export const addWritten = (
 
 /** Publishes `changes` over `set`, the writer's fresh read, one revision at a
  * time (Writing attention, steps 3 to 5). Stops at the first that fails; those before it
- * stay published. Returns the heads each replaced. */
+ * stay published. Returns the heads each replaced. `removed` is awaited
+ * with each removal's revision once it lands. `written`, when given, is
+ * awaited after each one lands, before the next is sent; a head another
+ * writer's create left there, of the same value, is not one it wrote.
+ * `signed`, when given, is awaited with each revision's id and the head it
+ * replaces before the revision is sent, where the sender knows the id. */
 export async function publishChanges(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
   changes: readonly AttentionEdit[],
   removed?: (slug: string, revision: string) => Promise<void>,
+  written?: (
+    slug: string,
+    prior: string | undefined,
+    head: string | undefined,
+    found: boolean,
+  ) => Promise<void>,
+  signed?: (
+    slug: string,
+    prior: string | undefined,
+    id: string,
+  ) => Promise<void>,
 ): Promise<Replaced> {
   const replaced = new Map<
     string,
@@ -303,8 +325,10 @@ export async function publishChanges(
       current,
       change,
       removed && ((revision) => removed(change.slug, revision)),
+      signed && ((id) => signed(change.slug, prior?.id, id)),
     );
     replaced.set(change.slug, { prior: prior?.id, head: head?.id });
+    await written?.(change.slug, prior?.id, head?.id, !!head?.found);
     const { [change.slug]: _, ...heads } = current.heads;
     current = {
       ...current,
@@ -390,8 +414,12 @@ export type Sent =
   | Readonly<{ status: "refused"; refusal: Refusal; message: string }>
   | Readonly<{ status: "uncertain"; id?: string; message: string }>;
 /** Signs and sends one revision as the agent or its owner. Sending the same
- * `event` again may sign it again. */
-export type RevisionSender = (event: Revision) => Promise<Sent>;
+ * `event` again may sign it again. `signed`, when given, is awaited with the
+ * signed event's id before it is first sent, where the sender knows it. */
+export type RevisionSender = (
+  event: Revision,
+  signed?: (id: string) => Promise<void>,
+) => Promise<Sent>;
 
 /** An owner's send through its session's artifact writer: a resend sends the
  * same signed event (Writing attention, step 4). */
@@ -400,7 +428,7 @@ export function ownerSender(
   signal: AbortSignal,
 ): RevisionSender {
   const signed = new WeakMap<Revision, RelayEvent>();
-  return async (event) => {
+  return async (event, onSigned) => {
     let sent = signed.get(event);
     if (!sent) {
       sent = await writer.sign(
@@ -408,6 +436,7 @@ export function ownerSender(
         signal,
       );
       signed.set(event, sent);
+      await onSigned?.(sent.id);
     }
     const delivery = await deliver(writer, sent, signal);
     return delivery.status === "accepted"
@@ -451,12 +480,14 @@ export function agentDelivery(error: unknown, unconfirmed?: string): Sent {
 
 /** Publishes the one change of an edit (Writing attention, steps 3 to 5) over `set`, the
  * writer's fresh read. Settles with the record's new head, or null once it
- * is deleted; throws a conflict when another writer changed it first. */
+ * is deleted; throws a conflict when another writer changed it first.
+ * `signed` is passed to the sender with each revision. */
 export async function publishChange(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
   change: Readonly<{ slug: string; value: AttentionValue | null }>,
   removed?: (revision: string) => Promise<void>,
+  signed?: (id: string) => Promise<void>,
 ): Promise<RelayHead | null> {
   const { slug, value } = change;
   // It can't check what a record it skipped holds, so only a removal may
@@ -473,10 +504,21 @@ export async function publishChange(
       "conflict",
       `${slug} changed since it was read; show it again`,
     );
+  // The ids of what this change signed: a head with one of them is its own.
+  const ids = new Set<string>();
+  const sign = async (id: string) => {
+    ids.add(id);
+    await signed?.(id);
+  };
+  const sendOnce = async (event: Revision) => {
+    const sent = await io.send(event, sign);
+    if (sent.status !== "refused" && sent.id) ids.add(sent.id);
+    return sent;
+  };
   /** Sends once more when the first answer was lost, as long as the head
    * is still the one it revises; the head then tells what happened. */
   const send = async (event: Revision, prev: string | undefined) => {
-    let sent = await io.send(event);
+    let sent = await sendOnce(event);
     for (
       let attempt = 0;
       sent.status === "uncertain" && attempt < 2;
@@ -485,11 +527,11 @@ export async function publishChange(
       const current = await readHead(io.read, set.channel, d).catch(() => null);
       // An unread head tells nothing: no conflict, and no second send.
       if (current === null) break;
-      if (sent.id && current?.id === sent.id)
-        return { status: "accepted" as const, id: sent.id };
+      if (current && ids.has(current.id))
+        return { status: "accepted" as const, id: current.id };
       if (current?.id !== prev && !(prev === undefined && !current))
         throw changed();
-      sent = await io.send(event);
+      sent = await sendOnce(event);
     }
     if (sent.status === "accepted") return sent;
     if (sent.status === "uncertain")
@@ -572,10 +614,157 @@ export async function publishChange(
     if (restored.refusal === "conflict") throw changed();
     throw new Error(`${slug} was not saved: ${restored.message}`);
   }
+  // Its own create, sent before with the answer lost, is the head it wrote.
+  if (ids.has(current.id)) return headOf(current, d);
   const found = (await attentionSet(set.channel, [current])).attention[slug];
-  if (found && sameValue(found.value, value)) return headOf(current, d);
+  if (found && sameValue(found.value, value))
+    return { ...headOf(current, d), found: true };
   throw new AttentionError("conflict", `${slug} already exists; show it again`);
 }
+
+/** How a relay set differs from `attention`: objects missing or different
+ * there, objects only there, and records it skipped. */
+export function compareAttention(
+  attention: AgentRecord["attention"],
+  set: AttentionSet,
+): AttentionMigration {
+  const sorted = (slugs: Iterable<string>) => [...slugs].sort();
+  const extra = sorted(
+    Object.keys(set.attention).filter((slug) => !attention[slug]),
+  );
+  const named = namedInterests(attention);
+  const different = sorted(
+    Object.values(attention)
+      .filter(
+        ({ slug, value }) =>
+          !set.attention[slug] || !sameValue(set.attention[slug].value, value),
+      )
+      .map(({ slug }) => slug),
+  );
+  const skipped = sorted(Object.keys(set.skipped));
+  return {
+    // The same set, but for an Interest a watch here names, which it keeps.
+    migrated:
+      !different.length &&
+      !skipped.length &&
+      extra.every((slug) => named.has(slug)),
+    different,
+    extra,
+    kept: extra.filter((slug) => named.has(slug)),
+    skipped,
+  };
+}
+
+/** What moving an agent's attention to the relay found. It moved only when
+ * the relay set came back the same as the record. */
+export type AttentionMigration = Readonly<{
+  migrated: boolean;
+  /** Objects the relay is missing or holds another value of. */
+  different: readonly string[];
+  /** Objects only the relay holds. */
+  extra: readonly string[];
+  /** The Interests in `extra` that a watch here names: the move keeps them. */
+  kept: readonly string[];
+  /** Records the relay holds that it could not read. */
+  skipped: readonly string[];
+}>;
+
+/** What makes `set`, the set of an attention channel the agent is not in
+ * (Turning relay storage on, step 2), this device's set: each local object
+ * the community lacks or holds another value of, and a removal of each
+ * readable record only the community holds, but an Interest a watch here
+ * names. Nothing reads that channel (Reading attention, Find), so this
+ * reverts nothing live. The move calls it only on a set whose every record
+ * it wrote itself. */
+export function stagingWrites(
+  attention: AgentRecord["attention"],
+  set: AttentionSet,
+): AttentionEdit[] {
+  const found = compareAttention(attention, set);
+  const kept = Object.fromEntries(
+    found.kept.flatMap((slug) => {
+      const object = set.attention[slug];
+      return object ? [[slug, object]] : [];
+    }),
+  );
+  return ordered(attention, { ...kept, ...attention }, [
+    ...new Set([
+      ...found.different,
+      ...found.extra.filter((slug) => !found.kept.includes(slug)),
+      // A record this app can't read is replaced or removed too: staging is
+      // exactly this device's set.
+      ...found.skipped,
+    ]),
+  ]);
+}
+
+/** `attention` with each calendar timer's zone as the IANA name the relay
+ * requires (NIP-AP): a local timer may hold any zone Intl accepts, such as
+ * an offset or a name in another case, and runs at the same times after. */
+export function relayZones(
+  attention: AgentRecord["attention"],
+): AgentRecord["attention"] {
+  let changed = false;
+  const mapped = Object.fromEntries(
+    Object.entries(attention).map(([slug, object]) => {
+      if (!isCalendarTimer(object.value)) return [slug, object];
+      const schedule = (object.value as { schedule: CalendarSchedule })
+        .schedule;
+      const time_zone = relayTimeZone(schedule.time_zone);
+      if (time_zone === schedule.time_zone) return [slug, object];
+      changed = true;
+      return [
+        slug,
+        {
+          ...object,
+          value: { ...object.value, schedule: { ...schedule, time_zone } },
+        },
+      ];
+    }),
+  );
+  return changed ? mapped : attention;
+}
+
+/** The writes for `slugs`, each to its value in `attention` or a removal,
+ * after a check that `after`, the community's objects once they land, stays
+ * within its limits. */
+function ordered(
+  attention: AgentRecord["attention"],
+  after: AgentRecord["attention"],
+  slugs: readonly string[],
+): AttentionEdit[] {
+  // A writer refuses a change over a limit (NIP-AP Limits): count what the
+  // community holds once the move is done, before anything is written.
+  const counts = { Interests: 0, watches: 0 };
+  for (const { value } of Object.values(after)) counts[group(value)]++;
+  for (const [kind, count] of Object.entries(counts))
+    if (count > OBJECT_LIMIT)
+      throw new AttentionError(
+        "invalid",
+        `The move would leave ${count} ${kind} in its community, over the limit of ${OBJECT_LIMIT}; remove some first`,
+      );
+  // Removed watches, Interests, watches, then removed Interests, so a move
+  // that stops leaves no watch without its Interest.
+  return slugs
+    .map((slug) => ({ slug, value: attention[slug]?.value ?? null }))
+    .sort((a, b) =>
+      rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
+    );
+}
+
+/** The slug of each Interest a watch in `attention` names. */
+const namedInterests = (attention: AgentRecord["attention"]) =>
+  new Set(
+    Object.values(attention).flatMap(({ value }) =>
+      value.type === "interest" ? [] : [`interest/${value.interest_id}`],
+    ),
+  );
+
+/** Publish order: removed watches, Interests, watches, removed Interests. */
+const rank = ({ slug, value }: AttentionEdit) => {
+  const interest = slug.startsWith("interest/");
+  return value === null ? (interest ? 3 : 0) : interest ? 1 : 2;
+};
 
 /** The sync filter for one attention channel (Writing attention, step 1). */
 export const syncFilter = (channel: string) => ({
@@ -671,9 +860,12 @@ export function relayAttention(input: {
   reported(): void;
   signal: AbortSignal;
   retryMs?: number;
+  /** A complete set already read from the channel, which runs until the
+   * first sync here replaces it (Reader step 5: a kept complete set). */
+  initial?: AttentionSet;
 }): RelayAttention {
   const { signal, retryMs = 30_000 } = input;
-  let set: AttentionSet | undefined;
+  let set: AttentionSet | undefined = input.initial;
   const unsupported = input.artifactSync
     ? undefined
     : "This community can't store attention";
@@ -828,6 +1020,11 @@ export function relayAttention(input: {
     }
     if (run !== generation || signal.aborted) return;
     close();
+    // A kept set from another channel is not this one's.
+    if (set && set.channel !== id) {
+      set = undefined;
+      input.reported();
+    }
     let opened: ArtifactSyncView;
     try {
       opened = input.sync(syncFilter(id));

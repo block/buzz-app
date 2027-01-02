@@ -342,17 +342,21 @@ export function createConfigChannels(
     },
     /** Adds `pubkey` as a member of a system config channel it isn't in.
      * Only an agent whose newest profile carries one NIP-OA `auth` tag signed
-     * by this owner is added; a local row is no proof of ownership. */
+     * by this owner is added; a local row is no proof of ownership.
+     * `check` runs after the reads, just before the add is sent; what it
+     * throws stops the add. */
     async addMember(
       channel: string,
       pubkey: string,
       signal?: AbortSignal,
+      check?: () => void,
     ): Promise<MemberResult> {
       if (!(await owns(pubkey, signal)))
         return { status: "failed", error: "Not an agent you own" };
-      return administer(channel, pubkey, (role) =>
-        role ? undefined : { expectedRole: "none", role: "member" },
-      );
+      return administer(channel, pubkey, (role) => {
+        check?.();
+        return role ? undefined : { expectedRole: "none", role: "member" };
+      });
     },
     /** Removes `pubkey` with whatever role a fresh roster read verifies. */
     removeMember: (channel: string, pubkey: string) =>

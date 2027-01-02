@@ -153,6 +153,15 @@ it("prices OpenAI models, at their long-prompt rates past 272K tokens", () => {
   ).toBeCloseTo(0.4 + 15 + 0.04);
   // Codex's coding snapshot is priced as its base model.
   expect(estimateCost("gpt-5.2-codex", full(1e6))?.usd).toBeCloseTo(1.75);
+  const codexUsage = full(10_000, { output: 1_000 });
+  expect(estimateCost("gpt-6.2-sol", codexUsage)).toEqual({
+    usd: expect.closeTo(0.03),
+    partial: false,
+  });
+  expect(estimateCost("gpt-6.2-astra", codexUsage)).toEqual({
+    usd: expect.closeTo(0.12),
+    partial: false,
+  });
   // GPT-6.3 Astra: $8 in, $40 out, $0.40 read per million (≤272K prompt),
   // 2× input/cache and 1.5× output past 272K, plus dated snapshots.
   expect(

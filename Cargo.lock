@@ -1077,6 +1077,7 @@ dependencies = [
  "bech32",
  "buzz-credential-store",
  "buzz-fs",
+ "buzz-pairing",
  "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",

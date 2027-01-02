@@ -46,20 +46,24 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "today",
     title: "Today’s agent spend",
     placement: "send",
-    component: () => (
+    component: ({ channelId, threadRootId }) => (
       <TodaySpend
         store={today}
         agents={agents}
         openAgent={openAgent}
         openUsage={openUsage}
+        channelId={channelId}
+        threadRootId={threadRootId}
       />
     ),
-    menuComponent: ({ Row }) => (
+    menuComponent: ({ Row, channelId, threadRootId }) => (
       <TodaySpendRow
         store={today}
         agents={agents}
         openAgent={openAgent}
         openUsage={openUsage}
+        channelId={channelId}
+        threadRootId={threadRootId}
         Row={Row}
       />
     ),

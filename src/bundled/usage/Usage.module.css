@@ -261,6 +261,23 @@
   text-align: end;
   white-space: nowrap;
 }
+/* This conversation's share centered above today's total, inside the Send-row chip. */
+.spendStack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.spendHere {
+  color: var(--text-standard);
+  font-size: var(--text-body-sm);
+}
+.spendAll {
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+}
 .spendHeader {
   display: flex;
   align-items: baseline;
@@ -300,6 +317,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* This conversation's share, a line of its own above the agents. */
+.spendHereRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-block-size: var(--size-row);
+  margin: 0;
+  padding-inline: var(--space-control-inset);
+  color: var(--text-standard);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 /* The agents past the list, counted where their rows would be. */
 .spendMore {

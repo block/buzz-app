@@ -26,8 +26,8 @@ import {
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
 import { cost } from "./format";
-import type { Stats, Total } from "./stats";
-import type { TodayStore } from "./today";
+import { conversationCost, dayStart, type Stats, type Total } from "./stats";
+import type { Today, TodayStore } from "./today";
 import styles from "./Usage.module.css";
 
 /** Agents the card lists before it points to Usage for the rest. */
@@ -64,6 +64,34 @@ function useOrderAtOpen(keys: readonly string[], open?: boolean) {
 
 type SpendAgents = Pick<Agents, "relay">;
 
+/** The composer's conversation: its share of today shows first. */
+type Conversation = {
+  channelId?: string | undefined;
+  threadRootId?: string | undefined;
+};
+type Here = Readonly<{ where: string; total: Total }>;
+/** What agents spent today in the composer's conversation; undefined where
+ * they spent nothing, so today's total shows alone. */
+function spentHere(
+  today: Today,
+  { channelId, threadRootId }: Conversation,
+): Here | undefined {
+  if (!channelId) return undefined;
+  const spent = conversationCost(
+    today.usage,
+    channelId,
+    threadRootId,
+    dayStart(today.now),
+  );
+  if (!spent.value) return undefined;
+  return {
+    where: threadRootId ? "This thread" : "This channel",
+    // A read that failed, or a cost left unknown, makes today's total
+    // partial; the conversation's share is then uncertain too.
+    total: { ...spent, partial: spent.partial || today.result.cost.partial },
+  };
+}
+
 /** Today's estimated spend of the viewer's agents on this computer, in the
  * composer, with each agent's share a click away. */
 export function TodaySpend({
@@ -71,12 +99,13 @@ export function TodaySpend({
   agents,
   openAgent,
   openUsage,
+  ...conversation
 }: {
   store: TodayStore;
   agents: SpendAgents;
   openAgent: (agent: Agent) => void;
   openUsage: () => void;
-}) {
+} & Conversation) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [open, setOpen] = useState(false);
   // A composer coming into view reads again once the last read is stale.
@@ -87,6 +116,7 @@ export function TodaySpend({
   // Nothing shows before the first read, or without an agent here to read.
   if (!today?.agents) return null;
   const { result } = today;
+  const here = spentHere(today, conversation);
   const usage = () => {
     setOpen(false);
     openUsage();
@@ -108,10 +138,25 @@ export function TodaySpend({
           <Button
             variant="ghost"
             size="xs"
-            aria-label={`Estimated agent spend today: ${spoken(result.cost)}`}
+            aria-label={
+              here
+                ? `Estimated agent spend today: ${here.where.toLowerCase()} ${spoken(here.total)}, all ${spoken(result.cost)}`
+                : `Estimated agent spend today: ${spoken(result.cost)}`
+            }
           >
-            <span className={styles.label}>Today</span>
-            <span className={styles.spendAmount}>{shown(result.cost)}</span>
+            {here ? (
+              <span className={styles.spendStack}>
+                <span className={styles.spendHere}>{shown(here.total)}</span>
+                <span className={styles.spendAll}>
+                  Today {shown(result.cost)}
+                </span>
+              </span>
+            ) : (
+              <>
+                <span className={styles.label}>Today</span>
+                <span className={styles.spendAmount}>{shown(result.cost)}</span>
+              </>
+            )}
           </Button>
         }
       />
@@ -120,6 +165,7 @@ export function TodaySpend({
           <PopoverTitle>Today</PopoverTitle>
           <span className={styles.spendTotal}>{shown(result.cost)}</span>
         </div>
+        {here && <HereRow here={here} />}
         <SpendList
           result={result}
           agents={agents}
@@ -145,19 +191,21 @@ export function TodaySpendRow({
   openAgent,
   openUsage,
   Row,
+  ...conversation
 }: {
   store: TodayStore;
   agents: SpendAgents;
   openAgent: (agent: Agent) => void;
   openUsage: () => void;
   Row: ComponentType<ComposerMenuRowProps>;
-}) {
+} & Conversation) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   useEffect(() => {
     void store.refresh();
   }, [store]);
   if (!today?.agents) return null;
   const { result } = today;
+  const here = spentHere(today, conversation);
   return (
     <Row
       label="Today"
@@ -166,6 +214,7 @@ export function TodaySpendRow({
       submenu={
         <>
           <MenuSection>
+            {here && <HereRow here={here} menu />}
             <SpendList
               result={result}
               agents={agents}
@@ -182,6 +231,16 @@ export function TodaySpendRow({
     />
   );
 }
+
+/** The composer's conversation's share, above the agents'. */
+const HereRow = ({ here, menu }: { here: Here; menu?: boolean }) => (
+  <p
+    className={`${styles.spendHereRow}${menu ? ` ${styles.spendMenuMore}` : ""}`}
+  >
+    <span>{here.where}</span>
+    <span className={styles.spendAmount}>{shown(here.total)}</span>
+  </p>
+);
 
 /** Resolves an agent's avatar through its own community session so protected
  * relay media loads across communities, falling back to its initial squircle. */

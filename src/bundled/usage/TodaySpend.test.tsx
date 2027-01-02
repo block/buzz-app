@@ -595,3 +595,73 @@ it("shows nothing without an agent on this computer", async () => {
   await store.refresh();
   expect(container.textContent).toBe("");
 });
+
+it("shows this thread's share above today's total", async () => {
+  const inThread = (id: string, usd: number, root?: string) => ({
+    ...session(id, usd),
+    channelId: "channel-1",
+    ...(root ? { root } : {}),
+  });
+  const reads = {
+    ownerReadable: () => true,
+    channelLabel: () => undefined,
+  };
+  const agents = {
+    ...host([agent("Pixel")], () => [
+      inThread("a", 1.25, "thread-1"),
+      inThread("b", 2, "thread-2"),
+      inThread("c", 0.5),
+    ]),
+    conversationReads: () => reads,
+  } as unknown as Agents;
+  const store = todayStore(agents);
+  const props = {
+    store,
+    agents,
+    openAgent: vi.fn(),
+    openUsage: vi.fn(),
+    channelId: "channel-1",
+    threadRootId: "thread-1",
+  };
+  render(<TodaySpend {...props} />);
+  expect(
+    await screen.findByRole("button", {
+      name: "Estimated agent spend today: this thread $1.25, all $3.75",
+    }),
+  ).toBeTruthy();
+  cleanup();
+
+  // Folded into the composer's tool menu, the row's breakdown leads with it.
+  render(
+    <MenuRoot defaultOpen>
+      <MenuTrigger render={<button type="button">More tools</button>} />
+      <MenuPopup>
+        <TodaySpendRow {...props} Row={ComposerMenuRow} />
+      </MenuPopup>
+    </MenuRoot>,
+  );
+  await userEvent.hover(
+    await screen.findByRole("menuitem", { name: /^Today/ }),
+  );
+  const line = await screen.findByText("This thread");
+  expect(line.parentElement?.textContent).toBe("This thread$1.25");
+});
+
+it("shows today's total alone where agents spent nothing today", async () => {
+  const agents = host([agent("Pixel")], () => [session("a", 2)]);
+  const store = todayStore(agents);
+  render(
+    <TodaySpend
+      store={store}
+      agents={agents}
+      openAgent={vi.fn()}
+      openUsage={vi.fn()}
+      channelId="channel-9"
+    />,
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: "Estimated agent spend today: $2.00",
+    }),
+  ).toBeTruthy();
+});

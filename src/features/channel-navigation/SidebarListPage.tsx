@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import styles from "./SidebarFrame.module.css";
+import { isNode } from "../../shared/dom-realm";
 
 function motionToken(element: Element, name: string, fallback: string) {
   const value = getComputedStyle(element).getPropertyValue(name).trim();
@@ -55,7 +56,7 @@ export function SidebarListPage({
         if (
           event.key !== "Escape" ||
           event.defaultPrevented ||
-          !(event.target instanceof Node) ||
+          !isNode(event.target) ||
           !event.currentTarget.contains(event.target)
         )
           return;

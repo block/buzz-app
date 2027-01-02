@@ -19,6 +19,7 @@ import {
   str,
   validator,
 } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 // null is an ordinary menu; a boolean is a context menu's visible lifetime.
 const ContextMenuPresence = createContext<boolean | null>(null);
@@ -173,9 +174,10 @@ function PositionedPopup({
 }: PopupProps & { propagateSide?: boolean }) {
   const focus = useFinalFocusUnlessMoved(finalFocus, ref);
   const contextMenu = useContext(ContextMenuPresence) !== null;
+  const portalContainer = usePortalContainer();
   const inheritedSide = useContext(SubmenuSideContext);
   return (
-    <BaseMenu.Portal keepMounted={keepMounted}>
+    <BaseMenu.Portal container={portalContainer} keepMounted={keepMounted}>
       <BaseMenu.Positioner
         className="buzz-menu-positioner"
         align={align}

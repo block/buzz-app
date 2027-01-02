@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode, type RefObject } from "react";
+import { useCallback, type ReactNode, type Ref, type RefObject } from "react";
 import styles from "./SidebarFrame.module.css";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
 
@@ -8,7 +8,7 @@ type Props = {
     label: string;
     ref?: RefObject<HTMLElement | null>;
   };
-  contentRef?: RefObject<HTMLDivElement | null>;
+  contentRef?: Ref<HTMLDivElement>;
   overlay?: ReactNode;
   /**
    * A layer over the list, inside its navigation, so every scan of the list's

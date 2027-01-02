@@ -1,0 +1,36 @@
+@reference "../../shared/styles/globals.css";
+
+.layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.nav {
+  width: min(280px, 40%);
+  flex: none;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border-inline-end: 1px solid var(--border-standard);
+  background: var(--surface-panel);
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.empty {
+  margin: auto;
+  color: var(--text-metadata);
+  font-size: var(--text-label-sm);
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-block-end: var(--space-2);
+}
+.toolbar > :last-child {
+  margin-inline-start: auto;
+}

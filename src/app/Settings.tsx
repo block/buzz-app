@@ -7,6 +7,7 @@ import {
   pluginRowAction,
   PluginListingRow,
 } from "../features/marketplace/PluginListingRow";
+import { ListingPicture } from "../features/marketplace/ListingPicture";
 import shelfStyles from "./PluginShelf.module.css";
 import { PluginDetailHeader } from "./PluginDetailHeader";
 import {
@@ -515,15 +516,7 @@ function PluginCategoryTiles({
                         }
                         data-branded={icons || undefined}
                       >
-                        <img
-                          src={url}
-                          alt=""
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                        />
+                        <ListingPicture src={url} />
                       </span>
                     ))}
                   </span>

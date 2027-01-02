@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ListingPicture } from "./ListingPicture";
 import { bundledMediaUrl, listingImageUrl } from "./media-url";
 import styles from "./PluginMedia.module.css";
 
@@ -63,16 +64,7 @@ export function PluginMedia({
   return (
     <>
       {images[0] && (
-        <img
-          key={images[0]}
-          src={images[0]}
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={(event) => {
-            event.currentTarget.hidden = true;
-          }}
-        />
+        <ListingPicture key={images[0]} src={images[0]} live={playing} />
       )}
       {video
         ? (playing || !images.length) && (

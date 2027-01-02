@@ -1,3 +1,4 @@
+import { mayMove } from "../features/marketplace/ListingPicture";
 import {
   PluginMedia,
   pluginMediaImages,
@@ -351,7 +352,9 @@ export function PluginShelf({
             const images = source
               ? pluginMediaImages(source, !!listing && !video)
               : [];
-            const canPreview = !reducedMotion && (video || images.length > 1);
+            const canPreview =
+              !reducedMotion &&
+              (video || images.length > 1 || images.some(mayMove));
             return (
               <li key={product}>
                 <button

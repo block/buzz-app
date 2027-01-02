@@ -1,3 +1,4 @@
+import { ListingPicture } from "../../features/marketplace/ListingPicture";
 import { installedPluginsTarget } from "../../features/marketplace/installed-plugins";
 import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -248,13 +249,20 @@ export function createViews(
       ...(slug ? { route: { version: 1, params: { slug } } } : {}),
     });
 
-  function Art({ listing }: { listing: Listing }) {
+  /** `moving` is the listing's own page, where an animated poster plays. */
+  function Art({ listing, moving }: { listing: Listing; moving?: boolean }) {
     const image = listing.demo?.poster ?? listing.demo?.screenshots?.[0];
     const src = stated(image?.url);
     const [failed, setFailed] = useState(false);
     if (src && !failed)
       return (
-        <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+        <ListingPicture
+          key={src}
+          src={src}
+          live={!!moving}
+          position="top left"
+          onFail={() => setFailed(true)}
+        />
       );
     const initials = listing.name
       .split(/\s+/)
@@ -1193,7 +1201,7 @@ export function createViews(
               <p className="bm-detail-tagline">{listing.tagline}</p>
             ) : null}
             <div className="bm-media">
-              <Art listing={listing} />
+              <Art listing={listing} moving />
             </div>
             {listing.description ? (
               <div className="bm-prose">

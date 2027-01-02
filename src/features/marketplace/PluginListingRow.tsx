@@ -11,6 +11,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { ListingPicture } from "./ListingPicture";
 import { listingImageUrl } from "./media-url";
 import { pluginMediaImages, type PluginMediaSource } from "./PluginMedia";
 import styles from "./PluginListingRow.module.css";
@@ -26,18 +27,7 @@ export function PluginListingIcon({
   return (
     <span className={styles.icon} aria-hidden="true">
       {fallback ?? <PuzzleIcon size={20} />}
-      {logo && (
-        <img
-          key={logo}
-          src={logo}
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={(event) => {
-            event.currentTarget.hidden = true;
-          }}
-        />
-      )}
+      {logo && <ListingPicture key={logo} src={logo} fit="contain" />}
     </span>
   );
 }
@@ -51,14 +41,12 @@ function RowThumbnails({ media }: { media: PluginMediaSource }) {
   return (
     <span className={styles.thumbnails} aria-hidden="true">
       {images.map((url) => (
-        <img
-          key={url}
-          src={url}
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed((previous) => [...previous, url])}
-        />
+        <span key={url}>
+          <ListingPicture
+            src={url}
+            onFail={() => setFailed((previous) => [...previous, url])}
+          />
+        </span>
       ))}
     </span>
   );

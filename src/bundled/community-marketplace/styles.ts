@@ -18,7 +18,8 @@ export const styles = `
 .bm-section-title { margin: var(--space-8) 0 var(--space-3); font-size: var(--text-body); font-weight: var(--font-weight-semibold); color: var(--text-subtle); }
 .bm-media { position: relative; aspect-ratio: 16 / 10; border-radius: var(--radius-panel); overflow: hidden; background: var(--surface-inset);
   border: 1px solid var(--border-image, var(--border-standard)); }
-.bm-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.bm-media :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.bm-media img:has(+ canvas) { opacity: 0; }
 .bm-art { position: absolute; inset: 0; display: grid; place-items: center; color: white; }
 .bm-art span { font-size: var(--text-title); font-weight: var(--font-weight-semibold); letter-spacing: -.02em; text-shadow: 0 2px 12px rgba(0,0,0,.18); }
 .bm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--space-4); }

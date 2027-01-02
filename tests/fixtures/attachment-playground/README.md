@@ -22,7 +22,7 @@ Composer review uses production behavior and can offer the illustrative external
 Check fixture types with:
 
 ```sh
-bin/pnpm exec tsc --project tests/fixtures/attachment-playground/tsconfig.json --noEmit
+bin/node scripts/run-tsc.mjs --project tests/fixtures/attachment-playground/tsconfig.json --noEmit
 bin/pnpm exec biome check tests/fixtures/attachment-playground tests/fixtures/attachment-playground.html
 ```
 

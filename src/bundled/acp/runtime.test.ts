@@ -88,6 +88,12 @@ const message = (id: string, content: string, pubkey = alice): RelayEvent =>
     sig: "",
   }) as RelayEvent;
 
+const threadReply = (id: string, content: string, to: RelayEvent) => {
+  const reply = message(id, content);
+  reply.tags.push(["e", to.id, "", "reply"]);
+  return reply;
+};
+
 const confirmed = (value: Partial<Config> = {}) =>
   approve({
     ...DEFAULT_CONFIG,
@@ -2152,6 +2158,137 @@ describe("AcpRuntime", () => {
     expect(fake.harnesses[0]?.killed).toBe(false);
     fake.harnesses[0]?.turns[0]?.finish();
     await vi.waitFor(() => expect(fake.harnesses[0]?.killed).toBe(true));
+  });
+
+  it.each([
+    ["behind the running turn", {}],
+    ["until the running turn's model pick ends", { model: "picked/model" }],
+  ])(
+    "delivers messages whose hand-over limit ran out while they waited %s",
+    async (_name, first: Partial<Delivery>) => {
+      const config = await confirmed();
+      const { fake, deliver, sync, workingUntil } = setup({ hold: true });
+      sync(config);
+      const request = message("1", "@Opal sleep");
+      await deliver(request, config, undefined, first).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      const limits = ["second", "third"].map((content, index) => {
+        const limit = new AbortController();
+        const queued = threadReply(
+          String(index + 2),
+          `@Opal ${content}`,
+          request,
+        );
+        void deliver(queued, config, limit.signal).run;
+        return limit;
+      });
+      await vi.waitFor(() => expect(workingUntil.mock.calls).toHaveLength(3));
+      for (const limit of limits)
+        limit.abort(new DOMException("timed out", "TimeoutError"));
+      fake.harnesses[0]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(2));
+      fake.harnesses[0]?.turns[1]?.finish();
+      await vi.waitFor(() =>
+        expect(
+          JSON.stringify(fake.harnesses[0]?.sent("session/prompt")),
+        ).toContain("@Opal third"),
+      );
+    },
+  );
+
+  it.each(["turn end", "dispose"])(
+    "stays silent about a queued message stopped after its hand-over limit, at %s",
+    async (end) => {
+      const config = await confirmed();
+      const { fake, runtime, deliver, sync, published, workingUntil } = setup({
+        hold: true,
+      });
+      sync(config);
+      const request = message("1", "@Opal sleep");
+      await deliver(request, config).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      const limit = new AbortController();
+      let wanted = true;
+      await deliver(
+        threadReply("2", "@Opal second", request),
+        config,
+        limit.signal,
+        { current: () => wanted },
+      ).run;
+      await vi.waitFor(() => expect(workingUntil.mock.calls).toHaveLength(2));
+      limit.abort(new DOMException("timed out", "TimeoutError"));
+      wanted = false;
+      if (end === "dispose") runtime.dispose();
+      else fake.harnesses[0]?.turns[0]?.finish();
+      await expect(workingUntil.mock.calls[1]?.[0]).resolves.toBeDefined();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(fake.harnesses[0]?.sent("session/prompt")).toHaveLength(1);
+      expect(published).toEqual([]);
+    },
+  );
+
+  it.each(["exit", "dispose", "stop"])(
+    "releases a queued message past its hand-over limit on %s",
+    async (end) => {
+      const config = await confirmed();
+      const { fake, runtime, deliver, sync, published, workingUntil } = setup({
+        hold: true,
+      });
+      sync(config);
+      let stop = async () => {};
+      const request = message("1", "@Opal sleep");
+      await deliver(request, config, undefined, {
+        interruptible: (interrupt) => {
+          stop = interrupt;
+        },
+      }).run;
+      await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+      const limit = new AbortController();
+      await deliver(
+        threadReply("2", "@Opal second", request),
+        config,
+        limit.signal,
+      ).run;
+      await vi.waitFor(() => expect(workingUntil.mock.calls).toHaveLength(2));
+      limit.abort(new DOMException("timed out", "TimeoutError"));
+      if (end === "exit") fake.harnesses[0]?.exit();
+      if (end === "dispose") runtime.dispose();
+      if (end === "stop") {
+        await stop();
+        fake.harnesses[0]?.turns[0]?.finish("cancelled");
+      }
+      await expect(workingUntil.mock.calls[1]?.[0]).resolves.toBeDefined();
+      expect(fake.harnesses[0]?.sent("session/prompt")).toHaveLength(1);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(published).toHaveLength(end === "stop" ? 0 : 1);
+    },
+  );
+
+  it("posts the failure of a message delivered past its hand-over limit", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync, published, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    const request = message("1", "@Opal sleep");
+    await deliver(request, config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const limit = new AbortController();
+    await deliver(
+      threadReply("2", "@Opal second", request),
+      config,
+      limit.signal,
+    ).run;
+    await vi.waitFor(() => expect(workingUntil.mock.calls).toHaveLength(2));
+    limit.abort(new DOMException("timed out", "TimeoutError"));
+    fake.harnesses[0]?.turns[0]?.finish();
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(2));
+    fake.harnesses[0]?.turns[1]?.fail(-32603, "Provider failed");
+    await vi.waitFor(() =>
+      expect(published.map((event) => event.content)).toContainEqual(
+        expect.stringContaining("I couldn't finish that"),
+      ),
+    );
   });
 
   it("retires a signed-out process once, however many queued messages it fails", async () => {

@@ -162,6 +162,8 @@ export type RouteMatch = Readonly<{ key: string; exact: boolean }>;
 
 export type ActivityReceipt = Readonly<{
   current?: () => boolean;
+  queued?: () => void;
+  reached?: () => void;
   /** Builds the prompt again as it is handed over, after startup or queue
    * waits. */
   refresh?: (fresh?: boolean) => Promise<string>;

@@ -574,6 +574,10 @@ if that desktop app is up and running.
   and those your agents work in. In a browser, Buzz stays connected to only a
   few communities at a time, so only those alert. Clicking one switches to its
   community.
+- **Notifications** in a channel's sidebar or header menu picks **All new
+  posts**, **Just mentions** (the default) or **Mute**. All new posts is saved
+  on this device; **Channel posts** in Settings → Notifications turns it off
+  everywhere. DMs keep a plain Mute.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
   messages in direct messages and group chats with them; `from:@person to:me`

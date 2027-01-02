@@ -2,6 +2,7 @@ import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { holdReadingFocus } from "./reading.mjs";
+import { notificationLevel, notificationLevels } from "./navigation.mjs";
 
 test.use({
   productionBroker: true,
@@ -33,6 +34,11 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     await menu.getByRole("menuitem", { name, exact: true }).click();
     await expect(menu).toBeHidden();
   };
+  const level = async (name) => {
+    await beta.click({ button: "right" });
+    await notificationLevel(await notificationLevels(page, menu), name).click();
+    await expect(menu).toBeHidden();
+  };
   // A renamable heading's click waits out the double-click window before it
   // toggles, so wait for the rows before the next click.
   const disclose = async (open) => {
@@ -44,12 +50,12 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await disclose(false);
   await expect(badge).toHaveCount(1);
   await disclose(true);
-  await action("Mute");
+  await level("Mute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toBeVisible();
   await expect(badge).toHaveCount(0);
-  await action("Unmute");
+  await level("Just mentions");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toHaveCount(0);
@@ -146,7 +152,13 @@ test.describe("thread activity", () => {
     await expect(alpha).toBeHidden();
     await summary.click();
     await alpha.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Mute", exact: true }).click();
+    await notificationLevel(
+      await notificationLevels(
+        page,
+        page.getByRole("menu", { name: "Actions for Alpha" }),
+      ),
+      "Mute",
+    ).click();
     await expect(
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();

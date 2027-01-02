@@ -239,6 +239,10 @@ export type MessageAttention = Readonly<{
   category?: "mention" | "direct" | "thread";
   /** The event mentions the viewer, excluding trusted workflow-owner attribution. */
   mentioned?: boolean;
+  /** Someone else's top-level post in a channel (not a DM). It earns no
+   * attention category, so its status stays "ineligible"; per-channel
+   * "All new posts" alerts consume it. */
+  post?: boolean;
   rootId?: string;
   /** The event is a thread reply, even while its root is unknown. */
   reply?: true;
@@ -2084,6 +2088,7 @@ export function createUnread({
       ...(entry.mentioned && (!entry.agentQuiet || kind)
         ? { mentioned: true }
         : {}),
+      ...(!dm && !entry.parentId ? { post: true } : {}),
       ...(entry.rootId ? { rootId: entry.rootId } : {}),
       ...(entry.parentId ? { reply: true as const } : {}),
       unread: isUnread(entry, state, dm, -1, threadReadThrough),

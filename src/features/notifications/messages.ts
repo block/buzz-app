@@ -18,6 +18,7 @@ const labels = {
   mention: "Mentions",
   direct: "Direct messages",
   thread: "Thread replies",
+  post: "Channel posts",
 };
 /** A local Solo run owns its completion feedback; its reply is not a mention alert. */
 export function localSoloAgentReply(
@@ -161,6 +162,8 @@ export function bindMessageNotifications(
       !closed &&
       bound.get(id) === entry &&
       communities.retained(scope)?.session === owned;
+    const allPosts = (channelId: string) =>
+      notifications.snapshot().preferences.allPosts.includes(channelId);
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -175,9 +178,15 @@ export function bindMessageNotifications(
         // mention of the viewer it still counts.
         if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
         // A reply whose conversation lookup is pending may become thread
-        // attention; admission waits until the lookup decides it.
+        // attention; admission waits until the lookup decides it. A plain
+        // top-level post alerts only in a channel set to All new posts.
         const category =
-          attention.category ?? (attention.pending ? "thread" : undefined);
+          attention.category ??
+          (attention.pending
+            ? "thread"
+            : attention.post && allPosts(message.channelId)
+              ? "post"
+              : undefined);
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -188,7 +197,9 @@ export function bindMessageNotifications(
             : undefined;
         if (
           !category ||
-          (attention.status !== "eligible" && !attention.pending) ||
+          (attention.status !== "eligible" &&
+            !attention.pending &&
+            category !== "post") ||
           soloReply === "reply"
         )
           continue;
@@ -245,13 +256,14 @@ export function bindMessageNotifications(
               return false;
             // Before any wait: a plugin quieting the conversation, or its
             // mentions, meanwhile cancels the alert for good, as does
-            // anything else that leaves the message ineligible.
+            // anything else that leaves the message ineligible. A channel
+            // post is always ineligible; its level is checked below.
             const attention = owned.unread.attention(
               message.channelId,
               message.messageId,
             );
             if (
-              attention.status === "ineligible" ||
+              (attention.status === "ineligible" && category !== "post") ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
             )
               return false;
@@ -314,8 +326,13 @@ export function bindMessageNotifications(
             }
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
+            const kind =
+              attention.category ??
+              (attention.post && allPosts(message.channelId)
+                ? "post"
+                : undefined);
             if (
-              (!attention.pending && attention.category !== category) ||
+              (!attention.pending && kind !== category) ||
               (!whileViewing && attention.viewing)
             )
               return false;

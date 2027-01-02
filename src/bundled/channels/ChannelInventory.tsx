@@ -119,9 +119,13 @@ import {
   ContextMenuRoot,
   ContextMenuTrigger,
   createMenuHandle,
+  MenuGroup,
+  MenuGroupLabel,
   MenuIcon,
   MenuItem,
   MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuRoot,
   MenuSeparator,
   MenuSubmenu,
@@ -129,6 +133,7 @@ import {
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { MAX_ALL_POSTS_CHANNELS } from "../../features/notifications/preferences";
 import { useChannelRowMenu } from "./useChannelRowMenu";
 import {
   ToastNotice,
@@ -256,6 +261,8 @@ const emptyCreateActions: readonly RegisteredCreateAction[] = [];
 const noCreateActions = () => emptyCreateActions;
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((key, index) => key === b[index]);
+const noPosts: readonly string[] = [];
+type AlertLevel = "all" | "mentions" | "mute";
 const emptyContributions: readonly RegisteredSidebarCard[] = [];
 const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
@@ -849,6 +856,11 @@ export function ChannelInventory({
   const activityThread = handoff?.activityThread;
   const activityAgent = handoff?.activityAgent;
   const mute = handoff?.session === queries ? handoff.mute : undefined;
+  const alerts = handoff?.alerts;
+  const allPosts = useSyncExternalStore(
+    alerts?.subscribe ?? noSubscription,
+    () => alerts?.snapshot().preferences.allPosts ?? noPosts,
+  );
   const readAction = useChannelReadAction();
   const readWrite = readAction.state;
   const [rowFocus, setRowFocus] = useState<string>();
@@ -2189,13 +2201,86 @@ export function ChannelInventory({
           item: ReactNode;
         }
     )[] = [];
-    if (muteable && mute) {
-      const intent = mute.intents.get(channel.id);
-      const muted = intent?.pending
-        ? intent.muted
-        : (mutedIds?.includes(channel.id) ?? false);
+    const intent = mute?.intents.get(channel.id);
+    const muted = intent?.pending
+      ? intent.muted
+      : (mutedIds?.includes(channel.id) ?? false);
+    const notifications = [{ id: "notifications", label: "Notifications" }];
+    // Every DM message already alerts; Solo chats own their completion alerts.
+    if (
+      alerts &&
+      channel.channelType !== "dm" &&
+      channel.channelType !== "solo"
+    ) {
+      const level: AlertLevel = muted
+        ? "mute"
+        : allPosts.includes(channel.id)
+          ? "all"
+          : "mentions";
+      // Leaving Mute needs the same confirmed write as entering it.
+      const writable = muteable && !!mute;
+      const icon = muted ? <BellSlashIcon size={14} /> : <BellIcon size={14} />;
+      // Two entries keep the levels in their own submenu even when no plugin
+      // joins the Notifications group, since single-entry groups flatten.
+      entries.push(
+        {
+          group: notifications,
+          icon,
+          item: (
+            <MenuGroup key="notify-label">
+              <MenuGroupLabel>Notify you about…</MenuGroupLabel>
+            </MenuGroup>
+          ),
+        },
+        {
+          group: notifications,
+          icon,
+          item: (
+            <MenuRadioGroup
+              key="notify-levels"
+              value={level}
+              onValueChange={(next: AlertLevel) =>
+                changeAlertLevel(channel, level, next, surface)
+              }
+            >
+              <MenuRadioItem
+                value="all"
+                closeOnClick={false}
+                disabled={
+                  (surface?.pending ?? readWrite?.pending ?? false) ||
+                  (muted && !writable) ||
+                  (!allPosts.includes(channel.id) &&
+                    allPosts.length >= MAX_ALL_POSTS_CHANNELS)
+                }
+              >
+                All new posts
+              </MenuRadioItem>
+              <MenuRadioItem
+                value="mentions"
+                closeOnClick={false}
+                disabled={
+                  (surface?.pending ?? readWrite?.pending ?? false) ||
+                  (muted && !writable)
+                }
+              >
+                Just mentions
+              </MenuRadioItem>
+              <MenuRadioItem
+                value="mute"
+                closeOnClick={false}
+                disabled={
+                  (surface?.pending ?? readWrite?.pending ?? false) || !writable
+                }
+              >
+                Mute
+              </MenuRadioItem>
+            </MenuRadioGroup>
+          ),
+        },
+      );
+    } else if (muteable && mute) {
       entries.push({
-        group: [{ id: "notifications", label: "Notifications" }],
+        group: notifications,
         icon: <BellIcon size={14} />,
         item: (
           <MenuItem
@@ -2726,6 +2811,66 @@ export function ChannelInventory({
       openAgentActivity,
     ],
   );
+  const changeMute = (
+    channelId: string,
+    name: string,
+    muted: boolean,
+    surface?: ChannelMenuSurface,
+    onSaved?: () => void,
+  ) => {
+    if (!mute) return;
+    mute.change(channelId, name, muted, onSaved);
+    if (surface) {
+      surface.close();
+      surface.focus();
+    } else {
+      setRowFocus(channelId);
+      closeRowMenu();
+    }
+  };
+  /** Mute stays the synced sidebar preference; All new posts is local to
+   * this device's notification preferences, so either half can change alone. */
+  const changeAlertLevel = (
+    channel: ChannelSummary,
+    from: AlertLevel,
+    to: AlertLevel,
+    surface?: ChannelMenuSurface,
+  ) => {
+    if (!alerts || from === to) return;
+    const choose = () => {
+      if (to === "mute") return;
+      const posts = alerts.snapshot().preferences.allPosts;
+      const listed = posts.includes(channel.id);
+      if (to === "all" && !listed) {
+        // Another channel can take the last slot while an unmute is unsaved,
+        // so the menu's own limit check is stale by the time Retry gets here.
+        if (posts.length >= MAX_ALL_POSTS_CHANNELS)
+          notify(
+            `Unmuted ${channel.name}, but couldn’t save All new posts: ${MAX_ALL_POSTS_CHANNELS} channels already use it.`,
+            "error",
+          );
+        else alerts.updatePreferences({ allPosts: [...posts, channel.id] });
+      } else if (to === "mentions" && listed)
+        alerts.updatePreferences({
+          allPosts: posts.filter((id) => id !== channel.id),
+        });
+    };
+    if (to === "mute") changeMute(channel.id, channel.name, true, surface);
+    // Leaving Mute changes the device's level only once unmute is confirmed,
+    // so a failed unmute keeps the earlier choice until Retry saves it.
+    else if (from === "mute")
+      changeMute(channel.id, channel.name, false, surface, choose);
+    else {
+      choose();
+      if (surface) {
+        surface.close();
+        surface.focus();
+      } else {
+        setRowFocus(channel.id);
+        closeRowMenu();
+      }
+    }
+  };
   // Publish presentation callbacks, not a second mutation owner. Header renders
   // these elements under its own MenuRoot; a portal here would lose that context.
   const menuActions = handoff?.menuActions;

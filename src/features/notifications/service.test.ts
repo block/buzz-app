@@ -1217,6 +1217,7 @@ it("plays the selected per-category sound once delivery is accepted", async () =
       mention: "ping",
       direct: "unison",
       thread: "doop",
+      post: "soft",
       agent: "doodone",
     },
   });
@@ -1479,6 +1480,7 @@ it("selects a plugin sound deterministically, falls back on invalid choices and 
       mention: "doop",
       direct: "unison",
       thread: "doop",
+      post: "doop",
       agent: "doodone",
     },
   });
@@ -1543,6 +1545,7 @@ it("sound selectors cannot unsilence a category, enable alerts or sound after na
       mention: "silent",
       direct: "unison",
       thread: "doop",
+      post: "doop",
       agent: "doodone",
     },
   });
@@ -1558,6 +1561,7 @@ it("sound selectors cannot unsilence a category, enable alerts or sound after na
       mention: "flutter",
       direct: "unison",
       thread: "doop",
+      post: "doop",
       agent: "doodone",
     },
   });

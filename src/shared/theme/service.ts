@@ -9,6 +9,12 @@ import {
   parseLegacyBubbleColor,
   type Accent,
 } from "./accent";
+import {
+  DEFAULT_FONT_FAMILY,
+  FONT_FAMILY_KEY,
+  parseFontFamily,
+  type FontFamily,
+} from "./font-family";
 /** Host-owned, device-local appearance. Never depends on plugin/relay readiness. */
 export type ColorMode = "light" | "dark";
 export type ColorModePreference = ColorMode | "system";
@@ -60,6 +66,8 @@ export interface AppearanceSnapshot {
   readonly messageWidthError: string | null;
   readonly fontScale: number;
   readonly fontError: string | null;
+  readonly fontFamily: FontFamily;
+  readonly fontFamilyError: string | null;
   readonly accent: Accent;
   readonly accentError: string | null;
   readonly contrast: Contrast;
@@ -69,6 +77,17 @@ export interface AppearanceSnapshot {
   readonly avatarSize: MessageAvatarSize;
   readonly avatarSizeError: string | null;
   readonly error: string | null;
+}
+
+/** Saves one appearance value on this device; false when storage refuses it. */
+function saveSetting(host: Window | undefined, key: string, value: string) {
+  try {
+    if (!host) return false;
+    host.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createAppearance(
@@ -89,6 +108,8 @@ export function createAppearance(
     messageWidthError: null,
     fontScale: 1,
     fontError: null,
+    fontFamily: DEFAULT_FONT_FAMILY,
+    fontFamilyError: null,
     accent: DEFAULT_ACCENT,
     accentError: null,
     contrast: "low",
@@ -134,6 +155,7 @@ export function createAppearance(
     root.dataset.messageDensity = state.density;
     root.dataset.messageAvatarSize = state.avatarSize;
     root.style.setProperty("--buzz-text-scale", String(state.fontScale));
+    root.dataset.fontFamily = state.fontFamily;
     // CSS owns the palette; browser chrome derives from the same canvas token.
     host.document
       .querySelector('meta[name="theme-color"]')
@@ -185,6 +207,24 @@ export function createAppearance(
         ...state,
         fontError:
           "Interface size could not be restored. Choose a size to try saving it again.",
+      };
+    }
+    notify();
+  };
+  const restoreFontFamily = () => {
+    try {
+      state = {
+        ...state,
+        fontFamily: parseFontFamily(
+          host?.localStorage.getItem(FONT_FAMILY_KEY),
+        ),
+        fontFamilyError: null,
+      };
+    } catch {
+      state = {
+        ...state,
+        fontFamilyError:
+          "Font could not be restored. Choose a font to try saving it again.",
       };
     }
     notify();
@@ -279,55 +319,40 @@ export function createAppearance(
     }
     notify();
   };
-  const onStorage = (event: StorageEvent) => {
-    if (
-      event.key !== APPEARANCE_KEY &&
-      event.key !== FONT_SCALE_KEY &&
-      event.key !== MESSAGE_WIDTH_KEY &&
-      event.key !== ACCENT_KEY &&
-      event.key !== CONTRAST_KEY &&
-      event.key !== DENSITY_KEY &&
-      event.key !== MESSAGE_AVATAR_SIZE_KEY &&
-      event.key !== LEGACY_BUBBLE_KEY &&
-      event.key !== null
-    )
-      return;
-    // Re-read the current value: an older queued event must not undo a newer save.
+  /** Each saved key, with the restore that re-reads it. */
+  const restoresByKey: readonly [
+    keys: readonly string[],
+    restore: () => void,
+  ][] = [
+    [[APPEARANCE_KEY], restore],
+    [[FONT_SCALE_KEY], restoreFont],
+    [[FONT_FAMILY_KEY], restoreFontFamily],
+    [[MESSAGE_WIDTH_KEY], restoreMessageWidth],
+    [[CONTRAST_KEY], restoreContrast],
+    [[DENSITY_KEY], restoreDensity],
+    [[MESSAGE_AVATAR_SIZE_KEY], restoreAvatarSize],
+    [[ACCENT_KEY, LEGACY_BUBBLE_KEY], restoreAccent],
+  ];
+  const fromOwnStorage = (event: StorageEvent) => {
     try {
-      if (event.storageArea !== host?.localStorage) return;
-      if (event.key === null || event.key === APPEARANCE_KEY) restore();
-      if (event.key === null || event.key === FONT_SCALE_KEY) restoreFont();
-      if (event.key === null || event.key === MESSAGE_WIDTH_KEY)
-        restoreMessageWidth();
-      if (event.key === null || event.key === CONTRAST_KEY) restoreContrast();
-      if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
-      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
-        restoreAvatarSize();
-      if (
-        event.key === null ||
-        event.key === ACCENT_KEY ||
-        event.key === LEGACY_BUBBLE_KEY
-      )
-        restoreAccent();
+      return event.storageArea === host?.localStorage;
     } catch {
-      if (event.key === null || event.key === APPEARANCE_KEY) restore();
-      if (event.key === null || event.key === FONT_SCALE_KEY) restoreFont();
-      if (event.key === null || event.key === MESSAGE_WIDTH_KEY)
-        restoreMessageWidth();
-      if (event.key === null || event.key === CONTRAST_KEY) restoreContrast();
-      if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
-      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
-        restoreAvatarSize();
-      if (
-        event.key === null ||
-        event.key === ACCENT_KEY ||
-        event.key === LEGACY_BUBBLE_KEY
-      )
-        restoreAccent();
+      // Storage access was denied; each restore reports its own failure.
+      return true;
     }
+  };
+  const onStorage = (event: StorageEvent) => {
+    // A null key means storage was cleared, so every value is re-read.
+    const affected = restoresByKey.filter(
+      ([keys]) => event.key === null || keys.includes(event.key),
+    );
+    if (affected.length === 0 || !fromOwnStorage(event)) return;
+    // Re-read the current value: an older queued event must not undo a newer save.
+    for (const [, restoreKey] of affected) restoreKey();
   };
   restore();
   restoreFont();
+  restoreFontFamily();
   restoreMessageWidth();
   restoreAccent();
   restoreContrast();
@@ -352,14 +377,9 @@ export function createAppearance(
           preference !== "system")
       )
         return;
-      let error: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(APPEARANCE_KEY, preference);
-      } catch {
-        error =
-          "This appearance is active, but could not be saved on this device. Try again.";
-      }
+      const error = saveSetting(host, APPEARANCE_KEY, preference)
+        ? null
+        : "This appearance is active, but could not be saved on this device. Try again.";
       state = { ...state, preference, mode: resolvedMode(preference), error };
       notify();
     },
@@ -368,84 +388,71 @@ export function createAppearance(
       const fontScale = parseFontScale(
         Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, value)),
       );
-      let fontError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(FONT_SCALE_KEY, String(fontScale));
-      } catch {
-        fontError =
-          "This interface size is active, but could not be saved on this device. Try again.";
-      }
+      const fontError = saveSetting(host, FONT_SCALE_KEY, String(fontScale))
+        ? null
+        : "This interface size is active, but could not be saved on this device. Try again.";
       state = { ...state, fontScale, fontError };
+      notify();
+    },
+    setFontFamily(value: FontFamily) {
+      if (disposed) return;
+      const fontFamily = parseFontFamily(value);
+      const fontFamilyError = saveSetting(host, FONT_FAMILY_KEY, fontFamily)
+        ? null
+        : "This font is active, but could not be saved on this device. Try again.";
+      state = { ...state, fontFamily, fontFamilyError };
       notify();
     },
     setMessageWidth(value: MessageWidth) {
       if (disposed) return;
       const messageWidth = parseMessageWidth(value);
-      let messageWidthError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(MESSAGE_WIDTH_KEY, messageWidth);
-      } catch {
-        messageWidthError =
-          "This message width is active, but could not be saved on this device. Try again.";
-      }
+      const messageWidthError = saveSetting(
+        host,
+        MESSAGE_WIDTH_KEY,
+        messageWidth,
+      )
+        ? null
+        : "This message width is active, but could not be saved on this device. Try again.";
       state = { ...state, messageWidth, messageWidthError };
       notify();
     },
     setAccent(value: Accent) {
       if (disposed) return;
       const accent = parseAccent(value);
-      let accentError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(ACCENT_KEY, accent);
-      } catch {
-        accentError =
-          "This accent color is active, but could not be saved on this device. Try again.";
-      }
+      const accentError = saveSetting(host, ACCENT_KEY, accent)
+        ? null
+        : "This accent color is active, but could not be saved on this device. Try again.";
       state = { ...state, accent, accentError };
       notify();
     },
     setContrast(value: Contrast) {
       if (disposed) return;
       const contrast = parseContrast(value);
-      let contrastError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(CONTRAST_KEY, contrast);
-      } catch {
-        contrastError =
-          "This vibe level is active, but could not be saved on this device. Try again.";
-      }
+      const contrastError = saveSetting(host, CONTRAST_KEY, contrast)
+        ? null
+        : "This vibe level is active, but could not be saved on this device. Try again.";
       state = { ...state, contrast, contrastError };
       notify();
     },
     setDensity(value: MessageDensity) {
       if (disposed) return;
       const density = parseMessageDensity(value);
-      let densityError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(DENSITY_KEY, density);
-      } catch {
-        densityError =
-          "This message density is active, but could not be saved on this device. Try again.";
-      }
+      const densityError = saveSetting(host, DENSITY_KEY, density)
+        ? null
+        : "This message density is active, but could not be saved on this device. Try again.";
       state = { ...state, density, densityError };
       notify();
     },
     setAvatarSize(value: MessageAvatarSize) {
       if (disposed) return;
       const avatarSize = parseMessageAvatarSize(value);
-      let avatarSizeError: string | null = null;
-      try {
-        if (!host) throw new Error("No browser storage");
-        host.localStorage.setItem(MESSAGE_AVATAR_SIZE_KEY, avatarSize);
-      } catch {
-        avatarSizeError =
-          "This profile picture size is active, but could not be saved on this device. Try again.";
-      }
+      const avatarSizeError = saveSetting(
+        host,
+        MESSAGE_AVATAR_SIZE_KEY,
+        avatarSize,
+      )
+        ? null
+        : "This profile picture size is active, but could not be saved on this device. Try again.";
       state = { ...state, avatarSize, avatarSizeError };
       notify();
     },

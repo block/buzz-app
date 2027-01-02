@@ -120,6 +120,7 @@ export async function currentMessages(
           shortcode,
           url,
         ]),
+        shown.chips?.tags ?? [],
       ).map((tag) => [...tag]),
       ...(edit ? { edit } : {}),
     };

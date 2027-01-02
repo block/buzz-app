@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
 import type { AgentReads } from "../agents/reads";
+import { messageTokenTags, tokensTextDigest } from "../messages/message-tokens";
 import { type EventData, eventDto, type ReadFilter } from "../relay/events";
 import { matchesEvent } from "../relay/projection";
 import { keypair, message, ownedProfile, signed } from "../relay/testing";
 import { readConversation } from "./conversation";
+import { contentFields } from "./turn-records";
 
 const owner = keypair();
 const agent = keypair();
@@ -145,4 +147,44 @@ it("reads past one message's many edits to the others' edits", async () => {
     ),
   );
   expect(context[0]?.content).toBe("Do not deploy");
+});
+
+it("shows the chips a message's edit signed, not the ones it replaced", async () => {
+  const chip = (label: string) => ({
+    kind: "plugin" as const,
+    id: "plan",
+    label,
+    owner: "example/plans",
+    items: [{ id: "i", text: `${label} item` }],
+  });
+  const tags = (label: string, text: string) => [
+    ...messageTokenTags([chip(label)]),
+    ["buzz-tokens-text", tokensTextDigest(text)],
+  ];
+  const plain = message(owner, "c", "Review", 10, tags("Plan", "Review"));
+  const changed = message(owner, "c", "Look", 11, tags("Old", "Look"));
+  const cleared = message(owner, "c", "Read", 12, tags("Gone", "Read"));
+  const relay = [
+    plain,
+    changed,
+    cleared,
+    signed(owner, {
+      kind: 40003,
+      content: "Look again",
+      created_at: 50,
+      tags: [["h", "c"], ["e", changed.id], ...tags("New", "Look again")],
+    }),
+    change(owner, 40003, cleared, "Read it"),
+  ];
+  const { context } = await conversation(async (filters) =>
+    relay.filter((event) => filters.some((f) => matchesEvent(event, f))),
+  );
+  const shown = context.map(({ content, tags }) =>
+    contentFields(content, tags),
+  );
+  expect(shown.map(({ tags }) => tags ?? [])).toEqual([
+    messageTokenTags([chip("Plan")]),
+    messageTokenTags([chip("New")]),
+    [],
+  ]);
 });

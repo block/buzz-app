@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import type { EventData } from "../relay/events";
 import { contentFields, eventBody, readEventBody } from "./turn-records";
@@ -141,4 +142,49 @@ it("shows who wrote text the owner relayed, only on the owner's own message", ()
   );
   expect(body).not.toContain("</buzz-event>");
   expect(readEventBody(body)).toEqual({ pubkey, request: "go" });
+});
+
+it("leaves out chips whose text binding no longer matches or that don't parse, and keeps the rest", () => {
+  const chips = ["buzz-tokens-v1", '[{"kind":"folder","id":"/a","label":"a"}]'];
+  const bind = (text: string) => [
+    "buzz-tokens-text",
+    createHash("sha256").update(text).digest("hex"),
+  ];
+  const shown = (content: string, tags: string[][]) =>
+    JSON.parse(eventBody({ ...event, content, tags }).split("\n")[0] ?? "")
+      .tags;
+  expect(shown("Use a", [chips, bind("Use a")])).toEqual([
+    chips,
+    bind("Use a"),
+  ]);
+  expect(shown("Use b", [chips, bind("Use a")])).toEqual([]);
+  expect(shown("Use b", [chips])).toEqual([chips]);
+  // Chips no reader can parse go too, as readers draw none.
+  const broken = ["buzz-tokens-v1", "{not json"];
+  expect(shown("Use a", [broken, bind("Use a")])).toEqual([]);
+  expect(shown("Use a", [["e", "x".repeat(64)], broken])).toEqual([
+    ["e", "x".repeat(64)],
+  ]);
+});
+
+it("shows an earlier message's chips in history while they describe its text, and says when they don't fit", () => {
+  const chips = ["buzz-tokens-v1", '[{"kind":"folder","id":"/a","label":"a"}]'];
+  const bound = [
+    "buzz-tokens-text",
+    createHash("sha256").update("Use a").digest("hex"),
+  ];
+  // The binding itself says nothing to an agent.
+  expect(contentFields("Use a", [chips, bound])).toEqual({
+    content: "Use a",
+    tags: [chips],
+  });
+  expect(contentFields("Use b", [chips, bound])).toEqual({ content: "Use b" });
+  expect(contentFields("Use a", [["buzz-tokens-v1", "{not json"]])).toEqual({
+    content: "Use a",
+  });
+  const text = "x".repeat(4000);
+  expect(contentFields(text, [chips])).toEqual({
+    content: text,
+    tags_omitted: true,
+  });
 });

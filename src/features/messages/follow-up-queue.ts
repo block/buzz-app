@@ -1,12 +1,25 @@
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
+import type { ComposerToken } from "./composer-token";
+import { messageTokenTags } from "./message-tokens";
+
 import {
   followUpStorage,
   followUpRecovery,
   type FollowUpMessage,
   type FollowUpHandoff,
 } from "./follow-up-storage";
+
+/** Take a saved row's text and chips, which another window may have edited. */
+function adoptSaved(
+  message: Pick<FollowUpMessage, "text" | "tokens">,
+  saved: { text: string; tokens?: FollowUpMessage["tokens"] | undefined },
+) {
+  message.text = saved.text;
+  if (saved.tokens?.length) message.tokens = saved.tokens;
+  else delete message.tokens;
+}
 
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
 type Wait = { agent: string; message?: string; turn?: string; resumed?: true };
@@ -175,7 +188,7 @@ function createQueue(session: RelaySession) {
         if (existing) {
           // Keep the message object captured by the original publish guards.
           existing.text = saved.text;
-          if (existing.message) existing.message.text = saved.text;
+          if (existing.message) adoptSaved(existing.message, saved);
           const unheld = !heldHere(existing);
           // Another window recovered it.
           if (existing.interrupted && !saved.sending) {
@@ -661,7 +674,7 @@ function createQueue(session: RelaySession) {
       const saved = storage.load().find((row) => row.id === entry.id);
       if (saved) {
         entry.text = saved.text;
-        entry.message.text = saved.text;
+        adoptSaved(entry.message, saved);
       }
       // A window that missed the hold, or whose Send was pressed before it
       // showed the row recovered, sends it only on a new Send.
@@ -1291,6 +1304,7 @@ function createQueue(session: RelaySession) {
       )
         throw new Error("This queued message is no longer available to edit.");
       const originalText = entry.text;
+      const originalTokens = JSON.stringify(entry.message.tokens ?? []);
       edits.add(id);
       let closed = false;
       const cancel = () => {
@@ -1301,7 +1315,8 @@ function createQueue(session: RelaySession) {
       };
       return {
         cancel,
-        async save(text: string) {
+        /** Saves the edit's text and the chips it still shows. */
+        async save(text: string, tokens: readonly ComposerToken[] = []) {
           if (closed) throw new Error("This edit is no longer available.");
           if (
             !text.trim() &&
@@ -1316,13 +1331,24 @@ function createQueue(session: RelaySession) {
               throw new Error(
                 "This message has already been sent or removed. Your edit has been kept.",
               );
-            if (saved.text !== originalText)
+            if (
+              saved.text !== originalText ||
+              JSON.stringify(saved.tokens ?? []) !== originalTokens
+            )
               throw new Error(
                 "This message changed in another window. Your edit has been kept.",
               );
-            storage.save({ ...saved, text });
+            // Refuse an edit the message could no longer send, as the
+            // composer does.
+            messageTokenTags(tokens, text, saved.teams);
+            const { tokens: _old, ...rest } = saved;
+            storage.save({
+              ...rest,
+              text,
+              ...(tokens.length ? { tokens } : {}),
+            });
             entry.text = text;
-            if (entry.message) entry.message.text = text;
+            if (entry.message) adoptSaved(entry.message, { text, tokens });
             entries = [...entries];
             emit();
           });

@@ -4,6 +4,12 @@ import { bytesToHex } from "nostr-tools/utils";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  messageTokenTags,
+  readMessageTokens,
+  signMessageTokens,
+  tokensTextDigest,
+} from "./message-tokens";
 import { useSyncExternalStore, type ComponentProps } from "react";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import type { LinkPreviewProps, LinkRenderer } from "../conversation/contracts";
@@ -101,6 +107,7 @@ async function fixture(
   count = 1,
   text = content,
   mention?: { key: Key; name: string },
+  tags: (text: string) => string[][] = () => [],
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -117,13 +124,10 @@ async function fixture(
   const writer = author === "viewer" ? viewer : agent;
   const authorKey = author === "stranger" ? stranger : writer;
   const originals = Array.from({ length: count }, (_, index) =>
-    message(
-      authorKey,
-      "room",
-      text,
-      1700000000 + index,
-      mention ? [["p", mention.key.pubkey]] : [],
-    ),
+    message(authorKey, "room", text, 1700000000 + index, [
+      ...(mention ? [["p", mention.key.pubkey]] : []),
+      ...tags(text),
+    ]),
   );
   const original = originals[0];
   assert.exists(original);
@@ -303,6 +307,93 @@ it("lets an author dismiss each of their own links, one at a time", async () => 
   });
   await waitFor(() => expect(h.published).toHaveLength(1));
   expect(edited(h.published[0])).toBe(`See <${url}> and ${url}`);
+});
+
+it("keeps a message's folder and plugin chips, items and all, bound to the rewritten text", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship it" }],
+  };
+  // A folder chip wakes agents to act on it, and only the composer's own
+  // edit may drop it.
+  const folder = { kind: "folder" as const, id: "/notes", label: "@notes" };
+  const text = `${content} for the Plan in @notes`;
+  const h = await fixture("viewer", "none", 1, text, undefined, (body) => [
+    ...messageTokenTags([folder, plan]),
+    ["buzz-tokens-text", tokensTextDigest(body)],
+  ]);
+  await waitFor(() => expect(faces.at(-2)?.dismiss).toBeDefined());
+  await act(async () => {
+    await faces.at(-2)?.dismiss?.();
+  });
+  await waitFor(() => expect(h.published).toHaveLength(1));
+  const edit = h.published[0];
+  expect(edited(edit)).toBe(`See <${url}> and ${url} for the Plan in @notes`);
+  expect(readMessageTokens(edit as RelayEvent)).toEqual([folder, plan]);
+  expect(edit?.tags).toContainEqual([
+    "buzz-tokens-text",
+    tokensTextDigest(edited(edit)),
+  ]);
+});
+
+it("keeps a chip whose label the text says twice", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship it" }],
+  };
+  const text = `${content}: Plan or Plan`;
+  const h = await fixture("viewer", "none", 1, text, undefined, (body) => [
+    ...messageTokenTags([plan]),
+    ["buzz-tokens-text", tokensTextDigest(body)],
+  ]);
+  await waitFor(() => expect(faces.at(-2)?.dismiss).toBeDefined());
+  await act(async () => {
+    await faces.at(-2)?.dismiss?.();
+  });
+  await waitFor(() => expect(h.published).toHaveLength(1));
+  const edit = h.published[0];
+  expect(readMessageTokens(edit as RelayEvent)).toEqual([plan]);
+});
+
+it("leaves out a chip an earlier edit removed", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship it" }],
+  };
+  const text = `${content} for the Plan`;
+  const h = await fixture("viewer", "none", 1, text, undefined, (body) => [
+    ...messageTokenTags([plan]),
+    ["buzz-tokens-text", tokensTextDigest(body)],
+  ]);
+  await waitFor(() => expect(faces.at(-2)?.dismiss).toBeDefined());
+  // The composer's edit removes the chip and keeps its label as text.
+  await act(async () => {
+    signMessageTokens([], () =>
+      h.owner.session.messages.edit(h.original.id, text, h.original.id),
+    );
+  });
+  await waitFor(() => expect(h.published).toHaveLength(1));
+  await waitFor(() => expect(faces.at(-2)?.dismiss).toBeDefined());
+  await waitFor(async () => {
+    await act(async () => {
+      await faces.at(-2)?.dismiss?.();
+    });
+    expect(h.published).toHaveLength(2);
+  });
+  const edit = h.published[1];
+  expect(edited(edit)).toBe(`See <${url}> and ${url} for the Plan`);
+  expect(edit?.tags.some(([name]) => name?.startsWith("buzz-tokens"))).toBe(
+    false,
+  );
 });
 
 it("lets the verified owner of an agent dismiss its links", async () => {

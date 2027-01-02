@@ -16,6 +16,7 @@ import type {
   ScheduledSends,
   ScheduledSendsState,
 } from "../relay/scheduled-sends";
+import { MenuPopup, MenuRoot } from "../../shared/design-system/ui/Menu";
 import type { RelaySession } from "../relay/session";
 import { ComposerScopeProvider, useComposerDockRef } from "./composer-overlay";
 import {
@@ -295,6 +296,39 @@ it("is unavailable while the community is not accepting schedules, while cancel 
     screen.getByRole("menuitem", { name: "Cancel scheduled message" }),
   );
   expect(s.cancel).toHaveBeenCalledWith("a".repeat(32));
+});
+
+it("says on the control why a draft can't be scheduled", async () => {
+  const user = userEvent.setup();
+  const s = scheduler([]);
+  render(<Schedule scheduled={s} unavailable="No chips, please." />);
+  const button = screen.getByRole("button", { name: "Schedule send" });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await user.hover(button);
+  expect(await screen.findByText("No chips, please.")).toBeInTheDocument();
+});
+
+it("says in the folded toolbar's menu why a draft can't be scheduled", async () => {
+  const user = userEvent.setup();
+  render(
+    <MenuRoot open>
+      <MenuPopup>
+        <ScheduleSend
+          scheduled={scheduler([])}
+          channelId="channel"
+          disabled={false}
+          unavailable="No chips, please."
+          onSchedule={() => {}}
+          submenu={{ anchor: null }}
+        />
+      </MenuPopup>
+    </MenuRoot>,
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Schedule send" }));
+  expect(await screen.findByText("No chips, please.")).toBeInTheDocument();
+  expect(
+    screen.getByRole("menuitem", { name: "Pick date & time…" }),
+  ).toHaveAttribute("aria-disabled", "true");
 });
 
 it("hides cancel when the relay stops serving the send-later descriptor while keeping copy available", async () => {

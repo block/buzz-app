@@ -3,7 +3,9 @@ import { soloDraft } from "../channel-navigation/routes";
 import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import {
   MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
   signedMessageTokenTags,
+  tokensTextDigest,
 } from "../messages/message-tokens";
 import "@testing-library/jest-dom/vitest";
 import { webcrypto } from "node:crypto";
@@ -5073,14 +5075,14 @@ it("retains an old region route unchanged through Send and a workspace change", 
     draft: { context: { saved } },
   });
 });
-it("starts a New chat from a saved folder chip and signs the chip into its first message", async () => {
+it("starts a New chat from a saved folder chip and signs the chip once into its first message, however often it is there", async () => {
   const f = setup(),
     started = vi.fn();
   const chip = { kind: "folder", id: "/repo", label: "@repo" };
   // The relay writer reads the chips the draft is signing as it sends.
   let signed: string[][] = [];
-  f.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  f.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "e".repeat(64);
   });
   const own = projectComposerDocument(
@@ -5103,6 +5105,8 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
             content: [
               ...paragraph.content,
               { type: "token", attrs: { source: "/repo", semantic: chip } },
+              { type: "text", text: " and " },
+              { type: "token", attrs: { source: "/repo", semantic: chip } },
             ],
           },
         ],
@@ -5110,13 +5114,21 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
     },
   });
   render(<SoloDraft session={f.session} scope="test" onStarted={started} />);
-  expect(screen.getByRole("img", { name: "Folder @repo" })).toBeVisible();
+  expect(screen.getAllByRole("img", { name: "Folder @repo" })).toHaveLength(2);
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
-  expect(f.messages.send.mock.calls[0]?.[1]).toBe("@Member agent Fix /repo");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([chip])]]);
+  expect(f.messages.send.mock.calls[0]?.[1]).toBe(
+    "@Member agent Fix /repo and /repo",
+  );
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(f.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
 });
 
 it("shares the ordinary draft with an embedded editor and waits for confirmation", async () => {

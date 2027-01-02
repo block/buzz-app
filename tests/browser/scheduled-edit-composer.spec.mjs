@@ -238,3 +238,64 @@ test.describe("with an image", () => {
     ]);
   });
 });
+
+test.describe("a scheduled message with a chip", () => {
+  test.use({ scheduledSends: 5 });
+
+  for (const [edit, kept] of [
+    ["keeps the chip", true],
+    ["removes the chip", false],
+  ])
+    test(`signs its chip, without its items, only while an edit ${edit}`, async ({
+      page,
+      app,
+    }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+      await page
+        .getByRole("navigation", { name: "Pages" })
+        .getByRole("button", { name: /^Scheduled/ })
+        .click();
+      await page
+        .getByRole("listitem")
+        .filter({ hasText: "Launch** plan today" })
+        .getByRole("button", { name: "Message actions" })
+        .click();
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      const editor = page.getByRole("textbox", { name: /^Message/ });
+      // The edit opens with the chip in the row above its text.
+      const chip = page
+        .locator("[data-composer-dock]")
+        .getByRole("button", { name: "**Launch** plan", exact: true });
+      await expect(chip).toBeVisible();
+      await expect(editor.getByRole("button")).toHaveCount(0);
+      if (!kept) {
+        await chip.click();
+        await page
+          .getByRole("button", { name: "Remove **Launch** plan" })
+          .click();
+        await expect(chip).toHaveCount(0);
+      }
+      await editor.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      for (let i = 0; i < 5; i++) await page.keyboard.press("Backspace");
+      await page.keyboard.type("tomorrow");
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("Scheduled message updated")).toBeVisible();
+
+      const [published] = app.report.scheduledPublications;
+      const inner = JSON.parse(published.content);
+      expect(inner.content).toBe("Ship \\*\\*Launch\\*\\* plan tomorrow");
+      // A kept chip stays, but a scheduled message never carries its items.
+      expect(JSON.stringify(inner.tags).includes("fixture.chips/plans")).toBe(
+        kept,
+      );
+      expect(JSON.stringify(inner.tags)).not.toContain("Hidden launch context");
+      // A kept chip is bound to the edited text, not the text it was scheduled with.
+      if (kept)
+        expect(inner.tags).toContainEqual([
+          "buzz-tokens-text",
+          createHash("sha256").update(inner.content).digest("hex"),
+        ]);
+    });
+});

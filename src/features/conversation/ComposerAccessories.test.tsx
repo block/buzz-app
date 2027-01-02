@@ -211,3 +211,216 @@ it("gives only one decorator the host summary and restores the fallback on remov
   expect(screen.getAllByRole("button", { name: "6 replies" })).toHaveLength(1);
   expect(screen.queryByText("Activity preview")).toBeNull();
 });
+
+it("gives a chip-owning accessory only its own chips, with commands that end with it", () => {
+  const seen = new Map<string, ComposerAccessoryProps["chips"]>();
+  const make = (
+    id: string,
+    chip: boolean,
+  ): Contribution<ComposerAccessory> => ({
+    id,
+    key: `test:${id}`,
+    pluginId: "test",
+    revision: "one",
+    title: id,
+    component: (props: ComposerAccessoryProps) => {
+      seen.set(id, props.chips);
+      return null;
+    },
+    ...(chip ? { chip: {} } : {}),
+  });
+  const owner = make("owner", true);
+  const plain = make("plain", false);
+  let entries = [owner, plain];
+  const registry = {
+    snapshot: () => entries,
+    subscribe: () => () => {},
+  };
+  const insert = vi.fn(() => true);
+  const remove = vi.fn(() => true);
+  const update = vi.fn(() => true);
+  const document = {};
+  render(
+    <ComposerAccessories
+      registry={registry}
+      session={{} as RelaySession}
+      scope="scope"
+      channelId="channel"
+      open={() => false}
+      canOpen={() => false}
+      draftChips={{
+        document,
+        current: () => document,
+        list: [
+          {
+            id: "a",
+            label: "A",
+            items: [{ id: "i", text: "ctx" }],
+            owner: "test:owner",
+          },
+          { id: "b", label: "B", owner: "test:someone-else" },
+        ],
+        insert,
+        remove,
+        update,
+      }}
+    />,
+  );
+  const chips = seen.get("owner");
+  expect(seen.get("plain")).toBeUndefined();
+  expect(chips?.list).toEqual([
+    { id: "a", label: "A", items: [{ id: "i", text: "ctx" }] },
+  ]);
+  expect(chips?.insert({ id: "c", label: "C" })).toBe(true);
+  expect(insert).toHaveBeenCalledWith("test:owner", { id: "c", label: "C" });
+  expect(chips?.remove("a")).toBe(true);
+  expect(remove).toHaveBeenCalledWith("test:owner", "a");
+  expect(chips?.update({ id: "a", label: "A2" })).toBe(true);
+  expect(update).toHaveBeenCalledWith("test:owner", { id: "a", label: "A2" });
+  entries = [plain];
+  expect(chips?.insert({ id: "d", label: "D" })).toBe(false);
+});
+
+it("ends an accessory's chip commands when it unmounts, still registered", () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const owner: Contribution<ComposerAccessory> = {
+    id: "owner",
+    key: "test:owner",
+    pluginId: "test",
+    revision: "one",
+    title: "owner",
+    component: (props: ComposerAccessoryProps) => {
+      chips = props.chips;
+      return null;
+    },
+    chip: {},
+  };
+  const entries = [owner];
+  const registry = { snapshot: () => entries, subscribe: () => () => {} };
+  const insert = vi.fn(() => true);
+  const document = {};
+  const view = render(
+    <ComposerAccessories
+      registry={registry}
+      session={{} as RelaySession}
+      scope="scope"
+      channelId="channel"
+      open={() => false}
+      canOpen={() => false}
+      draftChips={{
+        document,
+        current: () => document,
+        list: [],
+        insert,
+        remove: vi.fn(() => true),
+        update: vi.fn(() => true),
+      }}
+    />,
+  );
+  expect(chips?.insert({ id: "a", label: "A" })).toBe(true);
+  // Late async work in the plugin still holds the old commands.
+  view.unmount();
+  expect(chips?.insert({ id: "b", label: "B" })).toBe(false);
+  expect(insert).toHaveBeenCalledTimes(1);
+});
+
+it("retires chip commands when the composer moves to another message", () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const owner: Contribution<ComposerAccessory> = {
+    id: "owner",
+    key: "test:owner",
+    pluginId: "test",
+    revision: "one",
+    title: "owner",
+    component: (props: ComposerAccessoryProps) => {
+      chips = props.chips;
+      return null;
+    },
+    chip: {},
+  };
+  const entries = [owner];
+  const registry = { snapshot: () => entries, subscribe: () => () => {} };
+  const update = vi.fn(() => true);
+  // The same session throughout, so only the message changes.
+  const session = {} as RelaySession;
+  const draft = (document: object) => (
+    <ComposerAccessories
+      registry={registry}
+      session={session}
+      scope="scope"
+      channelId="channel"
+      open={() => false}
+      canOpen={() => false}
+      draftChips={{
+        document,
+        current: () => document,
+        list: [{ id: "a", label: "A", owner: "test:owner" }],
+        insert: vi.fn(() => true),
+        remove: vi.fn(() => true),
+        update,
+      }}
+    />
+  );
+  const view = render(draft({}));
+  // A slow update the plugin started for one message...
+  const scheduled = chips;
+  // ...finishes after the composer moved to another, still mounted.
+  view.rerender(draft({}));
+  expect(
+    scheduled?.update({
+      id: "a",
+      label: "A",
+      items: [{ id: "i", text: "late" }],
+    }),
+  ).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+  // The new message's own commands work.
+  expect(
+    chips?.update({ id: "a", label: "A", items: [{ id: "i", text: "now" }] }),
+  ).toBe(true);
+  expect(update).toHaveBeenCalledOnce();
+});
+
+it("retires chip commands as soon as the composer moves on, before it renders again", () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const owner: Contribution<ComposerAccessory> = {
+    id: "owner",
+    key: "test:owner",
+    pluginId: "test",
+    revision: "one",
+    title: "owner",
+    component: (props: ComposerAccessoryProps) => {
+      chips = props.chips;
+      return null;
+    },
+    chip: {},
+  };
+  const entries = [owner];
+  const registry = { snapshot: () => entries, subscribe: () => () => {} };
+  const insert = vi.fn(() => true);
+  const document = {};
+  let target: object = document;
+  render(
+    <ComposerAccessories
+      registry={registry}
+      session={{} as RelaySession}
+      scope="scope"
+      channelId="channel"
+      open={() => false}
+      canOpen={() => false}
+      draftChips={{
+        document,
+        current: () => target,
+        list: [],
+        insert,
+        remove: vi.fn(() => true),
+        update: vi.fn(() => true),
+      }}
+    />,
+  );
+  expect(chips?.insert({ id: "a", label: "A" })).toBe(true);
+  // A Send replaced the document; the composer hasn't rendered since.
+  target = {};
+  expect(chips?.insert({ id: "b", label: "B" })).toBe(false);
+  expect(insert).toHaveBeenCalledTimes(1);
+});

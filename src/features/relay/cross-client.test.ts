@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { keypair, message, signed } from "./testing";
+import { messageTokenTags, tokensTextDigest } from "../messages/message-tokens";
 
 const relay = keypair(),
   alice = keypair();
@@ -277,6 +278,31 @@ describe("cross-client rich content compatibility", () => {
       pictureEdit(owner, 22, [after]),
       pictureEdit(alice, 23, []),
     ];
+    // A message with a chip, edited elsewhere with untrimmed text.
+    const plan = {
+      kind: "plugin" as const,
+      id: "plan",
+      label: "Plan",
+      owner: "example/plans",
+      items: [{ id: "ship", text: "Ship it" }],
+    };
+    const chipTags = (content: string) => [
+      ...messageTokenTags([plan]),
+      ["buzz-tokens-text", tokensTextDigest(content)],
+    ];
+    const chipped = message(alice, channel, "Plan review", 18, [
+      ...chipTags("Plan review"),
+    ]);
+    const chippedEdit = signed(alice, {
+      kind: 40003,
+      content: "  Plan or Plan today\n",
+      created_at: now + 22,
+      tags: [
+        ["h", channel],
+        ["e", chipped.id],
+        ...chipTags("  Plan or Plan today\n"),
+      ],
+    });
     const gone = message(alice, channel, "Deleted", 14);
     const removal = signed(alice, {
       kind: 5,
@@ -307,6 +333,8 @@ describe("cross-client rich content compatibility", () => {
       ownerEdit,
       pictured,
       ...pictureEdits,
+      chipped,
+      chippedEdit,
     ];
     const messages = createMessages(
       outbox,
@@ -325,6 +353,7 @@ describe("cross-client rich content compatibility", () => {
           gone,
           owned,
           pictured,
+          chipped,
         ].find((e) => e.id === id),
       // The emoji catalog no longer has :party:.
       () => [],
@@ -442,6 +471,18 @@ describe("cross-client rich content compatibility", () => {
       threadTitleFromEdit: true,
     });
     expect(claimedFileOnly?.edited).toBeUndefined();
+    // The chips the message shows stay, bound to its trimmed text.
+    const chipClaimId = await messages.setThreadTitle(chipped, true);
+    const chipClaim = outbox
+      .snapshot()
+      .find((item) => item.event.id === chipClaimId)?.event;
+    expect(chipClaim?.content).toBe("Plan or Plan today");
+    expect(
+      chipClaim?.tags.filter(([name]) => name?.startsWith("buzz-tokens")),
+    ).toEqual(chipTags("Plan or Plan today"));
+    expect(
+      fold([chipped, chippedEdit, chipClaim as EventData])?.chips,
+    ).toMatchObject({ content: "Plan or Plan today" });
     // Rows the title line or edit can't keep: empty wire content, details,
     // structured message-data, a reply, someone else's message, one deleted
     // since it loaded, and one showing its agent owner's edit.

@@ -11,6 +11,8 @@ import type { OutgoingEvent } from "../relay/outbox";
 import type { ComposerSession } from "./composer-session";
 import { composerMarkdown } from "./composer-markdown";
 import type { MentionDraft } from "./mention-draft";
+import type { ComposerToken } from "./composer-token";
+import { messageTokenTags, signMessageTokens } from "./message-tokens";
 
 /** The outbox entry is an event of `kind` aimed at message `id`. */
 const targets = (item: OutgoingEvent, kind: number, id: string) =>
@@ -145,7 +147,14 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
       initial.current = draft.content;
       return draft.content;
     },
-    save(body: string, current: ChannelMessage | undefined) {
+    /** Saves `body`. A sent message's edit signs `chips.tokens`, the chips
+     * still in it; `chips.changed` says they differ from those it opened
+     * with, which makes an edit of unchanged text worth sending. */
+    save(
+      body: string,
+      current: ChannelMessage | undefined,
+      chips?: { tokens: readonly ComposerToken[]; changed: boolean },
+    ) {
       if (!target || submitted.current || draftSaving) return;
       if ("saveDraft" in target) {
         setDraftSaving(true);
@@ -162,22 +171,33 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
         setError("This message is no longer available to edit.");
         return;
       }
-      if (source(current) !== source(target)) {
+      // Its text or its chips, as a queued edit checks both.
+      if (
+        source(current) !== source(target) ||
+        JSON.stringify(current.chips ?? null) !==
+          JSON.stringify(target.chips ?? null)
+      ) {
         setError(
           "This message changed while you were editing. Copy your changes, then cancel and reopen it.",
         );
         return;
       }
-      if (body === initial.current || body === source(target)) {
+      if (
+        (body === initial.current || body === source(target)) &&
+        !chips?.changed
+      ) {
         close();
         return;
       }
       try {
-        const id = session.messages.edit(
-          target.id,
-          validateMessageEdit(target, source(target), body),
-          current.attachmentSourceId ?? current.id,
-        );
+        const content = validateMessageEdit(target, source(target), body);
+        // Refuse, keeping the draft, chips that no longer fit with the text.
+        if (chips) messageTokenTags(chips.tokens, content);
+        // Without the editor's chips, the edit keeps those its text names.
+        const sourceId = current.attachmentSourceId ?? current.id;
+        const publish = () =>
+          session.messages.edit(target.id, content, sourceId);
+        const id = chips ? signMessageTokens(chips.tokens, publish) : publish();
         submitted.current = id;
         setOperation(id);
         setError(undefined);

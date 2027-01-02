@@ -10,17 +10,36 @@ import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
   ComposerAccessoryProps,
+  ComposerChip,
+  ComposerChips,
   ContributionReader,
 } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 
+/** The composer's commands for plugin chips, keyed by the owning
+ * contribution; `ComposerAccessories` hands each owner only its own. */
+export type DraftChips = Readonly<{
+  /** Which message the chips belong to: the draft, or a scheduled message
+   * being edited. A new one retires every command given for the last. */
+  document: object;
+  /** The message commands may reach right now; it moves on before the next
+   * render, so a command for the last message misses at once. */
+  current(): object;
+  list: readonly (ComposerChip & { owner: string })[];
+  insert(owner: string, chip: ComposerChip): boolean;
+  remove(owner: string, id: string): boolean;
+  update(owner: string, chip: ComposerChip): boolean;
+}>;
+
 export function ComposerAccessories({
   registry,
   placement,
+  draftChips,
   ...props
 }: ComposerAccessoryProps & {
   registry: ContributionReader<ComposerAccessory>;
   placement?: ComposerAccessory["placement"];
+  draftChips?: DraftChips | undefined;
 }) {
   const entries = useSyncExternalStore(
     registry.subscribe,
@@ -60,6 +79,7 @@ export function ComposerAccessories({
             entry={entry}
             registry={registry}
             {...props}
+            draftChips={entry.chip ? draftChips : undefined}
             renderMessageSummary={
               entry === decorator ? props.renderMessageSummary : undefined
             }
@@ -72,10 +92,12 @@ export function ComposerAccessories({
 const OwnedAccessory = memo(function OwnedAccessory({
   entry,
   registry,
+  draftChips,
   ...props
 }: ComposerAccessoryProps & {
   entry: Contribution<ComposerAccessory>;
   registry: ContributionReader<ComposerAccessory>;
+  draftChips?: DraftChips | undefined;
 }) {
   const current = useRef(props);
   useLayoutEffect(() => {
@@ -88,7 +110,7 @@ const OwnedAccessory = memo(function OwnedAccessory({
   const session = props.session;
   const [generation, renew] = useReducer((count: number) => count + 1, 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new generation replaces a retired set.
-  const { commands, lifetime } = useMemo(() => {
+  const { commands, lifetime, active } = useMemo(() => {
     const lifetime = { live: false, retired: false };
     const active = () =>
       lifetime.live &&
@@ -106,7 +128,7 @@ const OwnedAccessory = memo(function OwnedAccessory({
         ? () => active() && (current.current.openThread?.() ?? false)
         : undefined,
     };
-    return { commands, lifetime };
+    return { commands, lifetime, active };
   }, [entry, registry, session, canOpenThread, generation]);
   useLayoutEffect(() => {
     if (lifetime.retired) return renew();
@@ -133,6 +155,73 @@ const OwnedAccessory = memo(function OwnedAccessory({
       hostCanOpen(target),
     [registry, entry, hostCanOpen],
   );
+  const owned = useOwnedChips(draftChips, entry.key, active);
   const Accessory = entry.component;
-  return <Accessory {...props} {...commands} canOpen={canOpen} />;
+  return (
+    <Accessory
+      {...props}
+      {...commands}
+      canOpen={canOpen}
+      {...(owned ? { chips: owned } : {})}
+    />
+  );
 });
+
+/** One owner's chips: the list keeps its identity while they don't change,
+ * and the commands work only while the accessory's mount is live, as its
+ * other commands do. */
+function useOwnedChips(
+  draft: DraftChips | undefined,
+  owner: string,
+  active: () => boolean,
+): ComposerChips | undefined {
+  const latest = useRef(draft);
+  useLayoutEffect(() => {
+    latest.current = draft;
+  });
+  const mine = (draft?.list ?? []).filter((chip) => chip.owner === owner);
+  const signature = JSON.stringify(
+    mine.map(({ id, label, items }) => [id, label, items ?? null]),
+  );
+  // Parsed back from the signature, so the list changes only when it does.
+  const list = useMemo(
+    () =>
+      Object.freeze(
+        (
+          JSON.parse(signature) as [
+            string,
+            string,
+            ComposerChip["items"] | null,
+          ][]
+        ).map(([id, label, items]) =>
+          Object.freeze({
+            id,
+            label,
+            ...(items !== null
+              ? {
+                  items: Object.freeze(
+                    (items ?? []).map((item) => Object.freeze(item)),
+                  ),
+                }
+              : {}),
+          }),
+        ),
+      ),
+    [signature],
+  );
+  const document = draft?.document;
+  return useMemo(() => {
+    if (!document) return undefined;
+    // A command reaches only the message it was given for.
+    const current = () =>
+      active() && latest.current?.current() === document
+        ? latest.current
+        : undefined;
+    return Object.freeze({
+      list,
+      insert: (chip: ComposerChip) => current()?.insert(owner, chip) ?? false,
+      remove: (id: string) => current()?.remove(owner, id) ?? false,
+      update: (chip: ComposerChip) => current()?.update(owner, chip) ?? false,
+    });
+  }, [document, list, owner, active]);
+}

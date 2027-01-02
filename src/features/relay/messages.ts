@@ -29,12 +29,18 @@ import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData, ReadFilter } from "./events";
 import type { Outbox, OutboxRecovery, OutgoingEvent } from "./outbox";
-import { signedMessageTokenTags } from "../messages/message-tokens";
+import {
+  composerSigning,
+  keptMessageTokenTags,
+  MESSAGE_TOKENS_TEXT_TAG,
+  signedMessageTokenTags,
+  tokensTextDigest,
+} from "../messages/message-tokens";
 import { canClaimThreadTitle } from "../messages/thread-title-line";
 import type { AgentInvocationIntent } from "../agents/session-admission";
 import { PIN_KIND, UNPIN_KIND } from "./pins";
 import type { RelaySession } from "./session";
-import { teamMentionTags } from "./team-mentions";
+import { TEAM_MENTION_TAG, teamMentionTags } from "./team-mentions";
 
 /** The agent service binds its active matcher to each live relay session. */
 export const replyInvocationIntents = new WeakMap<
@@ -110,6 +116,9 @@ export function createMessages(
   /** Reads relay-held events, which the loaded ones may not include.
    * Resolves undefined when the relay is unreachable while disconnected. */
   readRelay?: (filter: ReadFilter) => Promise<readonly EventData[] | undefined>,
+  /** A loaded message's chips as its row shows them: the fold's result,
+   * edits and their deletions included. */
+  currentChips: (id: string) => ChannelMessage["chips"] = () => undefined,
 ) {
   const writer = (
     kind: number,
@@ -341,7 +350,26 @@ export function createMessages(
           !attachmentSource.tags.some(([name]) => name === "imeta")))
     )
       throw new Error("Reload the message before editing its attachments.");
-    const sendEdit = (targetId: string) => {
+    // The chips the composer signs go on the edited message; taken now, so
+    // no later send takes them.
+    // An edit carries no team tags: an edited row shows its names as text.
+    const composed = composerSigning()
+      ? signedMessageTokenTags(text(content)).filter(
+          ([name]) => name !== TEAM_MENTION_TAG,
+        )
+      : undefined;
+    // Every other edit keeps each target's current chips, as its row shows
+    // them, bound to the new text: a sent-to-channel copy keeps its own.
+    // Readers take chips only from the message's signer, as they do its
+    // message-data, so an edit signed by anyone else, an agent owner's or one
+    // of a relay-signed message, carries none, and no item text goes out.
+    const chipTags = (target: EventData) =>
+      ownerEdit || !viewer || target.pubkey !== viewer
+        ? []
+        : target.id === messageId && composed
+          ? composed
+          : keptMessageTokenTags(text(content), currentChips(target.id));
+    const sendEdit = (target: EventData) => {
       const id = writer(
         40003,
         channelId,
@@ -351,20 +379,21 @@ export function createMessages(
         content: text(content),
         tags: [
           ["h", channelId],
-          ["e", targetId],
+          ["e", target.id],
           ...attachmentSource.tags.filter((tag) => tag[0] === "imeta"),
           ...emojiTags(content),
+          ...chipTags(target),
         ],
       });
-      change(targetId);
+      change(target.id);
       return id;
     };
-    const id = sendEdit(messageId);
+    const id = sendEdit(original);
     // A sent-to-channel copy and its thread reply are one message to the author:
     // mirror the edit onto the counterpart. Best effort; the primary edit stands.
     for (const other of linkedCopies(original, channelId)) {
       try {
-        sendEdit(other.id);
+        sendEdit(other);
       } catch {
         // Counterpart unavailable; leave it as-is.
       }
@@ -543,6 +572,7 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
+    const content = forwardBody(snapshot, note);
     // The note's own custom emoji come first: a reader keeps the first tag
     // for a shortcode, and the quote reads its emoji from the snapshot. Every
     // shortcode in the note counts, so one it can't resolve stays text.
@@ -550,7 +580,7 @@ export function createMessages(
     const noteCodes = new Set(referencedEmoji(note));
     const event = {
       kind: 9,
-      content: forwardBody(snapshot, note),
+      content,
       tags: [
         ["h", channelId],
         forwardTag(snapshot),
@@ -560,7 +590,7 @@ export function createMessages(
         ...(snapshot.emoji ?? [])
           .filter(({ shortcode }) => !noteCodes.has(shortcode.toLowerCase()))
           .map(({ shortcode, url }) => ["emoji", shortcode, url]),
-        ...signedMessageTokenTags(),
+        ...signedMessageTokenTags(content),
       ],
     };
     // Reserve the outbox's client-id and millisecond tags as well.
@@ -592,7 +622,7 @@ export function createMessages(
         ...pickTags(channelId, mentions, picks),
         ...emojiTags(content),
         ...message.tags,
-        ...signedMessageTokenTags(),
+        ...signedMessageTokenTags(text(message.content)),
       ],
     };
   };
@@ -638,7 +668,7 @@ export function createMessages(
         ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
         ...emojiTags(content),
         ...message.tags,
-        ...signedMessageTokenTags(),
+        ...signedMessageTokenTags(text(message.content)),
       ],
     };
   };
@@ -810,7 +840,12 @@ export function createMessages(
           ...pickTags(channelId, options.mentions ?? [], options.picks ?? {}),
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
           ...caption.tags,
-        ];
+        ].map((tag) =>
+          // The caption changed the text the chips were signed with.
+          tag[0] === MESSAGE_TOKENS_TEXT_TAG
+            ? [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(event.content)]
+            : tag,
+        );
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)
           throw new Error(
             "This message is too long to forward. Shorten your note and try again.",
@@ -979,7 +1014,10 @@ export function createMessages(
         broadcast,
       );
     },
-    /** Supply the current folded attachmentSourceId, or the row ID for original media. */
+    /** Supply the current folded attachmentSourceId, or the row ID for
+     * original media. The edit keeps the message's chips as its row shows
+     * them, bound to the new text; a host composer signs its own with
+     * `signMessageTokens` instead. */
     edit: (messageId: string, content: string, attachmentSourceId: string) =>
       edit(messageId, content, attachmentSourceId),
     /** `setThreadTitle` accepts eligible top-level messages that carry
@@ -1066,7 +1104,13 @@ export function createMessages(
       return outbox.send({
         kind: 40003,
         content: decision.content,
-        tags: [["h", channelId], ["e", original.id], ...decision.tags],
+        tags: [
+          ["h", channelId],
+          ["e", original.id],
+          ...decision.tags,
+          // The chips the message shows stay, bound to its trimmed text.
+          ...keptMessageTokenTags(decision.content, row.chips),
+        ],
         ...(decision.after !== undefined ? { supersedes: decision.after } : {}),
       });
     },
@@ -1091,6 +1135,7 @@ export function createMessages(
         typeof draft === "function"
           ? draft()
           : { content: draft, attachmentSourceId };
+      // An owner's edit carries no chips: see `edit`.
       return content.trim()
         ? edit(messageId, content, source, authorization)
         : remove([messageId], authorization);

@@ -105,7 +105,11 @@ if that desktop app is up and running.
   Goose, Pi, etc) using a **model** (the AI).
   Local agents run on their owner's computer. Remote/hosted agents run
   elsewhere and keep working while that computer is off, but can't open its
-  files.
+  files. A hosted agent can call a plugin's tool only if the plugin offers
+  it to hosted agents and the agent's provider allows it. The call runs in
+  the owner's app, so it waits until that app is open, signed in and
+  connected, with the agent's community selected. A provider can end a call
+  that waits too long; Builderlab does so after two minutes.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
 - **Groups**: named lists of people in a community, on the **Groups** page in
   the sidebar's **Plugins** card. The Groups plugin is on by default; turn it

@@ -249,7 +249,8 @@ export function createViews(
       ...(slug ? { route: { version: 1, params: { slug } } } : {}),
     });
 
-  function Art({ listing }: { listing: Listing }) {
+  /** `moving` is the listing's own page, where an animated poster plays. */
+  function Art({ listing, moving }: { listing: Listing; moving?: boolean }) {
     const image = listing.demo?.poster ?? listing.demo?.screenshots?.[0];
     const src = stated(image?.url);
     const [failed, setFailed] = useState(false);
@@ -258,6 +259,7 @@ export function createViews(
         <ListingPicture
           key={src}
           src={src}
+          live={!!moving}
           position="top left"
           onFail={() => setFailed(true)}
         />
@@ -1199,7 +1201,7 @@ export function createViews(
               <p className="bm-detail-tagline">{listing.tagline}</p>
             ) : null}
             <div className="bm-media">
-              <Art listing={listing} />
+              <Art listing={listing} moving />
             </div>
             {listing.description ? (
               <div className="bm-prose">

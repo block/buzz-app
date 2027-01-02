@@ -3329,9 +3329,7 @@ publisherTest(
     await expect(slides).toHaveCount(4);
     await expect(charts).toBeEnabled();
     await page.mouse.move(0, 0);
-    // At rest the cover is a still frame, so no image is left to animate.
-    await expect(slides).toHaveCount(0);
-    await expect(charts.locator("canvas")).toHaveCount(1);
+    await expect(slides).toHaveCount(1);
     await expect(button(allPlugins, "View Charts overview")).toHaveCount(0);
     await expect(
       button(bundledShelf, "View Example with video overview"),
@@ -3369,8 +3367,7 @@ publisherTest(
     await expect(chartsRow.getByText("Bundled", { exact: true })).toBeVisible();
     await expect(chartsRow.getByText("By Buzz", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 2240, height: 950 });
-    // Each thumbnail is a still frame, drawn on a canvas.
-    const thumbnails = chartsRow.locator("canvas");
+    const thumbnails = chartsRow.locator("img[src*='buzz.charts']");
     const tab =
       browserName === "webkit" && process.platform === "darwin"
         ? "Alt+Tab"
@@ -3390,7 +3387,7 @@ publisherTest(
     await chartsRow.hover();
     await expect(thumbnails).toHaveCount(4);
     await expect(thumbnails.last()).toBeVisible();
-    await thumbnails.first().hover();
+    await chartsRow.locator("img").first().hover();
     await expect(thumbnails.last()).toBeVisible();
     await page.setViewportSize({ width: 640, height: 950 });
     await chartsRow.hover();

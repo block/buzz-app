@@ -642,6 +642,29 @@ describe("marketplace page", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
+  it("plays an animated poster on the listing's own page", async () => {
+    const poster =
+      "https://raw.githubusercontent.com/example/plugin/main/poster.webp";
+    const index = rawIndex([
+      rawListing({ demo: { poster: { url: poster }, screenshots: [] } }),
+    ]);
+    const { registered } = fakeContext({
+      request: hostWith({ index }).request,
+    });
+    const Page = registered[0]!.component;
+    await act(async () =>
+      render(
+        <Page
+          navigation={{ target: targetFor(rawListing().slug as string) }}
+        />,
+      ),
+    );
+    await flush();
+    expect(
+      document.querySelector(`.bm-detail img[src="${poster}"]`),
+    ).toBeTruthy();
+  });
+
   it("shows the bundled index and says so when the live one can't be reached", async () => {
     const { registered } = fakeContext({
       request: hostWith({ indexStatus: 503 }).request,

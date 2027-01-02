@@ -6076,6 +6076,12 @@ it("combines nested groups across plugins by parent path, flattens singletons an
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
   ).toEqual(["Archive CSV", "Archive JSON"]);
+  // A submenu takes focus after it opens; a key before then goes to its parent.
+  await waitFor(() =>
+    expect(
+      within(archiveFormats).getByRole("menuitem", { name: "Archive CSV" }),
+    ).toHaveFocus(),
+  );
   await user.keyboard("{ArrowLeft}");
   await waitFor(() =>
     expect(
@@ -6110,6 +6116,11 @@ it("combines nested groups across plugins by parent path, flattens singletons an
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
   ).toEqual(["Text file", "Calendar events"]);
+  await waitFor(() =>
+    expect(
+      within(formatsPopup).getByRole("menuitem", { name: "Text file" }),
+    ).toHaveFocus(),
+  );
   within(formatsPopup)
     .getByRole("menuitem", { name: "Calendar events" })
     .focus();

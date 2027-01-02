@@ -63,6 +63,7 @@ export const HOST_SHORTCUT_ORDER = {
   editMessage: 87,
   reactToMessage: 88,
   reactToLatest: 89,
+  pinMessage: 90,
   replyToMessage: 91,
   markMessageUnread: 92,
   deleteMessage: 93,
@@ -590,18 +591,40 @@ const MESSAGE_ACTIONS: readonly MessageAction[] = [
 
 /** Slack's message keys: Up from an empty composer selects, these act on it. */
 function registerMessageShortcuts(shortcuts: ShortcutsService) {
-  return MESSAGE_ACTIONS.map(
-    ({ shortcutId, title, binding, order, allowInEditable, when, run }) =>
-      shortcuts.registerHost({
-        id: shortcutId,
-        title,
-        binding,
-        order,
-        ...(allowInEditable ? { allowInEditable } : {}),
-        when,
-        run,
-      }),
-  );
+  return [
+    ...MESSAGE_ACTIONS.map(
+      ({ shortcutId, title, binding, order, allowInEditable, when, run }) =>
+        shortcuts.registerHost({
+          id: shortcutId,
+          title,
+          binding,
+          order,
+          ...(allowInEditable ? { allowInEditable } : {}),
+          when,
+          run,
+        }),
+    ),
+    shortcuts.registerHost({
+      id: "pin-message",
+      title: "Pin or unpin selected message",
+      // A chord, since everyone in the channel sees a pin.
+      // Option types "π" on a US Mac layout, so the key is listed both ways.
+      binding: [
+        { key: "p", mod: true, alt: true },
+        { key: "π", mod: true, alt: true },
+      ],
+      order: HOST_SHORTCUT_ORDER.pinMessage,
+      when: () => {
+        const selected = selectedMessage();
+        return !!selected && selected.list.canTogglePin(selected.row);
+      },
+      run: () => {
+        const selected = selectedMessage();
+        if (selected?.list.canTogglePin(selected.row))
+          selected.list.togglePin(selected.row);
+      },
+    }),
+  ];
 }
 
 export function registerNavigationShortcuts(

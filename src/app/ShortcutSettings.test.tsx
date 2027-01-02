@@ -268,6 +268,42 @@ it("lists live host and plugin shortcuts without search or intro text and follow
   }
 });
 
+it("shows the Option+P alias once per chord without hiding distinct P shortcuts", async () => {
+  const h = await harness();
+  try {
+    await h.contribute("example.counter", {
+      id: "p-shortcuts",
+      title: "P shortcuts",
+      binding: [
+        { key: "p", mod: true },
+        { key: "p", mod: true, shift: true },
+        { key: "π", mod: true },
+        { key: "p", mod: true, alt: true },
+        { key: "π", mod: true, alt: true },
+        { key: "p", mod: true, alt: true, shift: true },
+      ],
+      run: () => {},
+    });
+    render(
+      <ShortcutSettings
+        shortcuts={h.shortcuts}
+        bindings={h.bindings}
+        plugins={h.plugins}
+        apple={false}
+      />,
+    );
+    const chords = within(row("P shortcuts"));
+    expect(chords.getByText("Control P")).toBeInTheDocument();
+    expect(chords.getByText("Control Shift P")).toBeInTheDocument();
+    expect(chords.getByText("Control Π")).toBeInTheDocument();
+    expect(chords.getByText("Control Alt P")).toBeInTheDocument();
+    expect(chords.getByText("Control Alt Shift P")).toBeInTheDocument();
+    expect(chords.queryByText("Control Alt Π")).not.toBeInTheDocument();
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("presents actual host registrations in navigation, interface sizing, search/settings, then development order", async () => {
   const root = new Context();
   root.provide("pluginStatus", {
@@ -334,6 +370,7 @@ it("presents actual host registrations in navigation, interface sizing, search/s
       "Edit selected message",
       "React to selected message",
       "React to latest message",
+      "Pin or unpin selected message",
       "Reply in thread to selected message",
       "Mark as unread from selected message",
       "Delete selected message",

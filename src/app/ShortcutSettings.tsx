@@ -140,8 +140,7 @@ const DESKTOP_CHORDS: readonly KeyBinding[] = [
 /** The Mac menu's Settings… accelerator fires whenever the page doesn't take ⌘,. */
 const MAC_MENU_CHORDS: readonly KeyBinding[] = [{ key: ",", mod: true }];
 const MAC_DESKTOP_CHORDS = [...DESKTOP_CHORDS, ...MAC_MENU_CHORDS];
-// Common shifted pairs. Aliases for one physical key (⌘= and ⌘+) exist so
-// the chord works on every layout; the row shows that key once.
+// Shifted punctuation aliases such as ⌘= and ⌘+ display as one key.
 const SHIFTED: Readonly<Record<string, string>> = {
   "=": "+",
   "-": "_",
@@ -157,12 +156,17 @@ const SHIFTED: Readonly<Record<string, string>> = {
 };
 const physicalKey = (key: string) =>
   Object.entries(SHIFTED).find((pair) => pair.includes(key))?.[0];
-const sameKeyOnLayout = (a: KeyBinding, b: KeyBinding) =>
-  !!a.mod === !!b.mod &&
-  !!a.ctrl === !!b.ctrl &&
-  !!a.alt === !!b.alt &&
-  physicalKey(a.key) !== undefined &&
-  physicalKey(a.key) === physicalKey(b.key);
+function sameKeyOnLayout(a: KeyBinding, b: KeyBinding) {
+  if (!!a.mod !== !!b.mod || !!a.ctrl !== !!b.ctrl || !!a.alt !== !!b.alt)
+    return false;
+  // Some layouts report Option+P as π. Shift still distinguishes the chords.
+  if (a.key === "π" || b.key === "π")
+    return (
+      !!a.alt && !!a.shift === !!b.shift && (a.key === "p" || b.key === "p")
+    );
+  const key = physicalKey(a.key);
+  return key !== undefined && key === physicalKey(b.key);
+}
 /** The distinct chords to show: each physical key once, in registration order. */
 const shownChords = (chords: readonly KeyBinding[]) =>
   chords.filter(

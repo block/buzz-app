@@ -17,7 +17,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { Context } from "@deepseek-ai/cordis";
+import { useRef, useSyncExternalStore } from "react";
+import { registerAppShortcuts } from "../../app/shortcuts";
+import { createAppearance } from "../../shared/theme/service";
+import { createShortcutBindings } from "../shortcuts/preferences";
+import { ShortcutsService } from "../shortcuts/service";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   MenuRoot,
@@ -45,7 +50,14 @@ import {
   type OutboxStorage,
   type OutgoingEvent,
 } from "../relay/outbox";
-import { EXPIRED_PIN_RECOVERY, UNSUPPORTED_PIN_RECOVERY } from "../relay/pins";
+import {
+  EXPIRED_PIN_RECOVERY,
+  pinLists,
+  UNSUPPORTED_PIN_RECOVERY,
+} from "../relay/pins";
+import { selectMessage } from "./message-selection";
+import { useMessageSelection } from "./use-message-selection";
+import { usePinnedMessages } from "./use-pins";
 import { acceptPublish } from "../relay/transport";
 import {
   keypair,
@@ -2110,6 +2122,116 @@ it("offers no keyboard unread action on an agents-audience or own message, or on
     </MessageManagement>,
   );
   expect(seen.slice(-5)).toEqual([true, false, false, true, false]);
+});
+
+it("pins and unpins from the keyboard only where the menu would", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  onTestFinished(
+    registerAppShortcuts(
+      new ShortcutsService(root, window, createShortcutBindings(window)),
+      createAppearance(window),
+      () => {},
+      true,
+      () => {},
+    ),
+  );
+  const setup = async (
+    options: Parameters<typeof fixture>[9],
+    shown = (row: Parameters<typeof useMessageSelection>[1][number]) => row,
+  ) => {
+    const h = await fixture(
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      "member",
+      options,
+    );
+    cleanup();
+    const first = h.owner.session.channels.window("room").rows[0];
+    assert.exists(first);
+    const row = shown(first);
+    const List = () => {
+      const list = useRef<HTMLElement>(null);
+      useMessageSelection(list, [row], h.owner.session, "room");
+      usePinnedMessages(h.owner.session, "room");
+      return (
+        <section ref={list}>
+          <div data-message-id={row.id}>{row.content}</div>
+        </section>
+      );
+    };
+    render(
+      <MessageManagement session={h.owner.session} channelId="room">
+        <List />
+      </MessageManagement>,
+    );
+    await waitFor(() =>
+      expect(pinLists(h.owner.session).snapshot("room").status).toBe("ready"),
+    );
+    return h;
+  };
+  /** Presses a key on the selected message; true when Buzz took it. */
+  const press = (key: string, modifiers: KeyboardEventInit = {}) => {
+    const row = document.querySelector<HTMLElement>("[data-message-id]");
+    assert.exists(row);
+    act(() => void selectMessage(row));
+    assert.exists(document.activeElement);
+    return !fireEvent.keyDown(document.activeElement, { key, ...modifiers });
+  };
+  const chord = { ctrlKey: true, altKey: true };
+  const unpinned = await setup({ pins: () => [] });
+  // Plain P is too easy to press by accident for a pin everyone sees.
+  expect(press("p")).toBe(false);
+  expect(press("p", chord)).toBe(true);
+  await waitFor(() => expect(unpinned.publications).toHaveLength(1));
+  // A second press while the first is on its way is taken but sends nothing.
+  expect(press("p", chord)).toBe(true);
+  expect(
+    unpinned.owner.session.outbox
+      ?.snapshot()
+      .filter(({ event }) => [40010, 40011].includes(event.kind)),
+  ).toHaveLength(1);
+  expect(unpinned.publication(0).event.kind).toBe(40010);
+
+  const pinned = await setup({ pins: (original) => [original.id] });
+  // What Option+P reports on a US Mac layout.
+  expect(press("π", chord)).toBe(true);
+  await waitFor(() => expect(pinned.publications).toHaveLength(1));
+  expect(pinned.publication(0).event.kind).toBe(40011);
+
+  const solo = await setup({
+    pins: () => [],
+    channelTags: [
+      ["t", "stream"],
+      ["t", "buzz.solo"],
+    ],
+  });
+  await waitFor(() =>
+    expect(
+      solo.owner.session.channels
+        .list()
+        .channels.find((channel) => channel.id === "room")?.channelType,
+    ).toBe("solo"),
+  );
+  expect(press("p", chord)).toBe(false);
+  expect(solo.publications).toHaveLength(0);
+
+  // A huddle card can be selected but has no message menu to pin from.
+  const huddle = await setup({ pins: () => [] }, (row) => ({
+    ...row,
+    huddle: { room: "call", state: "started" },
+  }));
+  expect(press("p", chord)).toBe(false);
+  expect(huddle.publications).toHaveLength(0);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {

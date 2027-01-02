@@ -218,6 +218,8 @@ describe("host commands", () => {
       remove: () => {},
       canMarkUnread: () => false,
       markUnread: () => {},
+      canTogglePin: () => false,
+      togglePin: () => {},
       composer: () => null,
       canQuote: () => false,
       quote: () => false,
@@ -353,6 +355,8 @@ describe("host commands", () => {
         markUnread: (row) => {
           rowElements.get(row.id)?.setAttribute("data-unread-from", "true");
         },
+        canTogglePin: () => false,
+        togglePin: () => {},
         composer: () => composer,
         canQuote: () => true,
         quote: (html) => {

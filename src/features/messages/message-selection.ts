@@ -23,6 +23,8 @@ export type MessageList = Readonly<{
   remove(row: ChannelMessage): void;
   canMarkUnread(row: ChannelMessage): boolean;
   markUnread(row: ChannelMessage): void;
+  canTogglePin(row: ChannelMessage): boolean;
+  togglePin(row: ChannelMessage): void;
   /** Where Escape and Down past the newest message return focus. */
   composer(): HTMLElement | null;
   /** Append copied message HTML and its source links to this list's own composer. */

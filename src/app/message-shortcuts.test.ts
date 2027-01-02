@@ -55,6 +55,8 @@ function setup(own: boolean, reply = vi.fn()) {
     remove: vi.fn(),
     canMarkUnread: () => true,
     markUnread: vi.fn(),
+    canTogglePin: () => false,
+    togglePin: vi.fn(),
     composer: () => null,
     canQuote: vi.fn(() => false),
     quote: vi.fn(() => true),

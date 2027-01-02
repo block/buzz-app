@@ -14330,6 +14330,8 @@ it.each([
       remove: () => {},
       canMarkUnread: () => false,
       markUnread: () => {},
+      canTogglePin: () => false,
+      togglePin: () => {},
       composer: () => null,
       canQuote: () => false,
       quote: () => false,

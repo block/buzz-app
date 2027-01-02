@@ -41,6 +41,8 @@ function fixture(ids = ["one", "two", "three"], newest = ids.at(-1)) {
     remove: vi.fn(),
     canMarkUnread: () => false,
     markUnread: vi.fn(),
+    canTogglePin: () => false,
+    togglePin: () => {},
     composer: () => composer,
     canQuote: () => false,
     quote: vi.fn(),

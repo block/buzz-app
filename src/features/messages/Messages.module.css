@@ -4049,6 +4049,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
+  --message-icon-danger: initial;
   --message-icon-categorical-purple: initial;
 }
 .messageContent {
@@ -4110,6 +4111,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-icon-subtle: var(--icon-subtle-own);
   --message-metadata: var(--text-metadata-own);
   --message-icon-success: var(--icon-success-own);
+  --message-icon-danger: var(--icon-danger-own);
   --message-icon-categorical-purple: var(--icon-categorical-purple-own);
 }
 /* Neutral content and unboxed renderers keep selection paired with their surface. */
@@ -4152,6 +4154,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
+  --message-icon-danger: initial;
   --message-icon-categorical-purple: initial;
 }
 
@@ -4855,6 +4858,7 @@ html[data-keyboard-navigation]
   --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
+  --message-icon-danger: initial;
   --message-icon-categorical-purple: initial;
 }
 /* Unboxed renderers have no inner gutter for the reaction strip to outdent. */

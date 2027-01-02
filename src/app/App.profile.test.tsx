@@ -1077,7 +1077,9 @@ it("drops the retained draft after an accepted departure to another account's un
   const name = await screen.findByRole("textbox", { name: "Display name" });
   await waitFor(() => expect(name).toHaveValue("Community name"));
   await user.clear(name);
-  await user.type(name, "Discard this draft");
+  // This flow tests discarding the draft, not per-key editing. Avoid rendering
+  // the whole app for every character while setting up the same dirty form.
+  await user.paste("Discard this draft");
   act(() => {
     void current.navigation.open({
       version: 1,

@@ -210,3 +210,33 @@
   object-fit: contain;
   border-radius: var(--radius-control);
 }
+
+/* The tab strip and browsing area are reserved before any workflow read. Results
+   live in their own explicit tab, never over or inside the ordinary emoji grid. */
+.emojiContent[data-workflows] {
+  height: var(--picker-panel-height);
+}
+/* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector targets the shared Tabs root. */
+.emojiContent[data-workflows] > :global(.buzz-tab-panels),
+.emojiContent[data-workflows] [role="tabpanel"],
+.emojiContent[data-workflows] .emojiMart {
+  flex: 1;
+}
+.workflowReactionPanel {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+.workflowReactions {
+  padding: var(--space-3);
+}
+.workflowReactionGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.workflowReactionImage {
+  width: var(--size-emoji-picker);
+  height: var(--size-emoji-picker);
+  object-fit: contain;
+}

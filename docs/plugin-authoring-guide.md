@@ -1527,6 +1527,15 @@ control is there, but every frame ends as `unavailable`.
   re-sorted, loads the frame again, so it ends as `left`. Order such a list with
   CSS, or mount the control again with a new `key`.
 
+## Reaction pickers
+
+A conversation tool's `reactionComponent` receives optional `channelId` on
+message reactions. Older hosts and non-reaction choosers omit it. Use it for
+channel-scoped discovery only; `scope` identifies the community, not a channel.
+Forward props when wrapping another picker so it keeps that context. Send the
+explicit user's choice through `select(emoji)`; the host retains the target and
+owns reaction permissions and delivery. Do not infer the target from the DOM.
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.

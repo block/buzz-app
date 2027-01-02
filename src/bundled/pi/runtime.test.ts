@@ -18,6 +18,7 @@ import { memoryStorage } from "../../features/agents/test-fakes";
 import { assignConversationFolder } from "../../features/agents/conversation-folders";
 import { messageTokenTags } from "../../features/messages/message-tokens";
 import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import type { MemoryEntry } from "../../features/agents/memory";
 import type {
   Agent,
@@ -1229,9 +1230,9 @@ it("ignores a mention from someone who is not the owner", async () => {
   expect(host.processes).toEqual([]);
 });
 
-it("shows a conversation's activity on the request Pi took last", async () => {
+it("shows a resumed Pi request as working until a newer request takes the activity", async () => {
   let entries = 0;
-  const { host, deliver } = setup({
+  const { runtime, host, deliver } = setup({
     // Pi says it took each request before it answers.
     deliver: (params, process) => {
       process.send({
@@ -1247,12 +1248,37 @@ it("shows a conversation's activity on the request Pi took last", async () => {
       return { submission: 1, conversation: CONVERSATION };
     },
   });
-  const first = deliver({ type: "mention", event: reply("2", "@Pi look") });
+  const resumed = reply("2", "@Pi look");
+  const first = deliver({ type: "mention", event: resumed, resumed: true });
   await first.run;
   await vi.waitFor(() => expect(first.acknowledged).toHaveBeenCalled());
+  expect(runtime.working(self)).toEqual([CONVERSATION]);
+  host.processes[0]?.send({
+    method: "event",
+    params: {
+      agent: self,
+      conversation: CONVERSATION,
+      type: "step",
+      tool: "Reading",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(first.step).toHaveBeenCalledWith("Reading", undefined, undefined),
+  );
   const second = deliver({ type: "mention", event: reply("3", "@Pi also") });
   await vi.waitFor(() => expect(second.acknowledged).toHaveBeenCalled());
   expect(first.superseded).toHaveBeenCalled();
+  // A host can replay the placement when a resume delivery is retried.
+  host.processes[0]?.send({
+    method: "event",
+    params: {
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request: resumed.id,
+      entry: 1,
+    },
+  });
   host.processes[0]?.send({
     method: "event",
     params: {
@@ -1266,7 +1292,8 @@ it("shows a conversation's activity on the request Pi took last", async () => {
   await vi.waitFor(() =>
     expect(second.step).toHaveBeenCalledWith("bash", "npm test", undefined),
   );
-  expect(first.step).not.toHaveBeenCalled();
+  expect(first.acknowledged).toHaveBeenCalledOnce();
+  expect(first.step).toHaveBeenCalledOnce();
 });
 
 it("says which conversations a request works in, and lists the agent's places", async () => {
@@ -3199,23 +3226,62 @@ it("hands over no queued mention of an agent removed while it waited", async () 
   expect(published).toEqual([]);
 });
 
-it("leaves a removed agent's turn in Pi's storage without a report", async () => {
+it("picks up a retired agent's unfinished turn when it returns in the same app", async () => {
   const closing = deferred();
-  const { runtime, host, deliver, settled, published } = setup({
+  const asked = reply("2", "@Pi look");
+  let appRun: unknown;
+  let retired = false;
+  const { runtime, host, agent, deliver, settled, published } = setup({
+    open: ({ appRun: arriving }) => {
+      const recoveryNeeded = appRun !== undefined && appRun !== arriving;
+      appRun = arriving;
+      return { recoveryNeeded };
+    },
+    unfinished: () => ({
+      submissions: retired
+        ? [
+            {
+              submission: 1,
+              request: asked.id,
+              conversation: CONVERSATION,
+              context: { channel, root: root.id },
+            },
+          ]
+        : [],
+    }),
     // Closed, the agent is not open for the wait.
     wait: async () => {
-      await closing.promise;
-      throw new Error("The agent is not open");
+      if (!retired) {
+        await closing.promise;
+        throw new Error("The agent is not open");
+      }
+      return { status: "done" };
     },
-    close: () => closing.resolve(),
+    close: () => {
+      retired = true;
+      closing.resolve();
+    },
   });
-  const turn = deliver({ type: "mention", event: reply("2", "@Pi look") });
-  await turn.run;
-  await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
-  runtime.sync([]);
-  await expect(settled(turn)).resolves.toEqual({ ok: true });
-  expect(host.requests("close")[0]?.params).toEqual({ agent: self });
-  expect(published).toEqual([]);
+  try {
+    const turn = deliver({ type: "mention", event: asked });
+    await turn.run;
+    await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
+    runtime.sync([]);
+    await expect(settled(turn)).resolves.toEqual({ ok: true });
+    expect(published).toEqual([]);
+    runtime.sync([agent as unknown as Agent]);
+    const next = deliver({
+      type: "mention",
+      event: reply("3", "@Pi also look"),
+    });
+    await next.run;
+    await expect(settled(next)).resolves.toEqual({ ok: true });
+    expect(
+      host.requests("wait").map(({ params }) => params.submission),
+    ).toEqual([1, 1, 2]);
+  } finally {
+    runtime.dispose();
+  }
 });
 
 it("runs a standalone turn in a one-off conversation", async () => {
@@ -4639,6 +4705,66 @@ it("persists a community mention's destination separately from the tool context"
     });
   } finally {
     f.runtime.dispose();
+  }
+});
+
+it("gives Pi the continuation prompt and keeps the replacement submission's reply destination", async () => {
+  const mention = reply("2", "Continue after restart");
+  const replacement = `${mention.id}/resume/1`;
+  let prompt: unknown;
+  const f = setup({
+    open: () => ({ recoveryNeeded: true }),
+    deliver: async (params, process) => {
+      if (!params.resume) throw new Error("Expected an authorized resume");
+      prompt = (
+        await process.tool({ agent: self, request: params.request }, "prompt")
+      ).result;
+      return {
+        submission: 2,
+        conversation: CONVERSATION,
+        request: replacement,
+      };
+    },
+    wait: () => ({ status: "done", answer: 1, text: "done" }),
+  });
+  try {
+    const turn = f.deliver(
+      { type: "mention", event: mention, resumed: true },
+      { config: { ...DEFAULT_CONFIG, scope: "community" } },
+    );
+    await turn.run;
+    await expect(f.settled(turn)).resolves.toEqual({ ok: true });
+    expect(prompt).toMatchObject({
+      text: expect.stringContaining(RESUMED_PROMPT),
+    });
+    expect(f.host.requests("wait")[0]?.params).toMatchObject({
+      submission: 2,
+      request: replacement,
+    });
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("sends an Activity Retry as a new Pi attempt for the same mention", async () => {
+  const f = setup({ wait: () => ({ status: "done" }) });
+  const event = reply("2", "Try again");
+  try {
+    const original = f.deliver({ type: "mention", event });
+    await original.run;
+    await f.settled(original);
+    const retry = f.deliver({ type: "mention", event, retried: true });
+    await retry.run;
+    await expect(f.settled(retry)).resolves.toEqual({ ok: true });
+    const [initial, tried] = f.host.requests("deliver");
+    expect(initial?.params).not.toHaveProperty("retry");
+    expect(tried?.params).toMatchObject({
+      request: event.id,
+      retry: expect.any(String),
+    });
+    expect(tried?.params).not.toHaveProperty("resume");
+  } finally {
+    await f.runtime.dispose();
   }
 });
 

@@ -47,6 +47,7 @@ import {
   defineDoc,
   defineExtension,
   defineTool,
+  GenerationTask,
   Harness,
   hook,
   ToolTask,
@@ -654,6 +655,19 @@ const Notices = defineDoc({
   initial: () => ({}),
   checkpointWhen,
 });
+/** The Buzz runtime that last let this store schedule work. A Pi host
+ * restarted by that runtime can recover its live deliveries. */
+const Recovery = defineDoc({
+  kind: "buzz.recovery",
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen,
+});
+const mentionRequest = (request) =>
+  request?.replace(/^(?<id>[0-9a-f]{64})\/resume\/\d+$/, "$<id>");
+const discardedIn = (opened, conversation) =>
+  opened.recovery.discarded?.[conversation] ?? [];
 /** The entry a noted turn that failed before Pi placed its prompt leaves in
  * its conversation: the notice and that failure. Pi shows a model nothing of
  * an entry of only a kind and data. */
@@ -1771,12 +1785,15 @@ export function serve({
     };
   }
   /** Marks a key's pending deliveries, or only `request`'s, withdrawn. */
-  function withdrawPending(agent, key, request) {
+  async function withdrawPending(agent, key, request) {
+    const stopping = [];
     for (const waiting of pending.get(agent)?.get(key) ?? [])
       if (request === undefined || waiting.request === request) {
         waiting.interrupted = true;
         waiting.wake?.();
+        if (waiting.stopRetained) stopping.push(waiting.stopRetained());
       }
+    await Promise.all(stopping);
   }
   const calls = new Map();
   const reviews = new Map();
@@ -2124,6 +2141,8 @@ export function serve({
         queues: new Map(),
         /** Why each request withdrawn with a failed run is unanswered. */
         failed: new Map(),
+        /** Aborted tasks that may still block new input in their conversation. */
+        aborting: new Map(),
         recorded,
         closing: false,
       };
@@ -2136,8 +2155,16 @@ export function serve({
         });
       }
       const live = await harness.inspect(context);
+      opened.recovery = (await harness.snapshot(Recovery, context)) ?? {};
       for (const submission of live.submissions)
         conversations.add(submission.conversationId);
+      const owners = new Map(
+        live.tasks.map(({ record }) => [record.id, record]),
+      );
+      // Pi can leave a task abandoned on restart blocked until its package returns.
+      for (const { record } of live.tasks)
+        if (record.abortRequested && record.abortReason === undefined)
+          trackAbort(opened, record, owners);
       await prune(harness, live);
       const gateway = (await harness.snapshot(GatewayRuns, context)) ?? {};
       for (const [request, record] of Object.entries(gateway.requests ?? {})) {
@@ -2400,6 +2427,9 @@ export function serve({
       observation: undefined,
       sent: () => queue,
       events: 0,
+      attach(record) {
+        reportPlacement(record.id, placementOf(record));
+      },
     };
     // Events go out in order, each after the reads it needs. The observer
     // must not wait or call the Session, so a read is queued as a function
@@ -2414,7 +2444,12 @@ export function serve({
         .catch((error) => console.error("Pi could not send a step", error));
     };
     /** Sent already: the run's inputs and tool calls, and reply parts. */
-    const inputs = new Set();
+    const inputs = new Map();
+    const reportPlacement = (id, event) => {
+      if (inputs.get(id)) return;
+      inputs.set(id, true);
+      send(event);
+    };
     const calls = new Set();
     let attempt;
     let parts = 0;
@@ -2442,8 +2477,8 @@ export function serve({
       }
       for (const id of live.run?.inputs ?? []) {
         if (inputs.has(id)) continue;
-        inputs.add(id);
-        if (!initial) send(() => placed(opened, id));
+        if (initial) inputs.set(id, false);
+        else reportPlacement(id, () => placed(opened, id));
       }
       for (const slot of [...(live.tools ?? []), ...(live.nestedTools ?? [])]) {
         // A step is a start: Pi shows each run of a call running, in a commit
@@ -2508,9 +2543,16 @@ export function serve({
   /** A request that joined its run, as Buzz is told of it. */
   async function placed(opened, id) {
     const submission = await opened.harness.submission(id, context);
-    const record = await submission?.status(context);
+    return placementOf(await submission?.status(context));
+  }
+
+  function placementOf(record) {
     return record?.requestId && record.entry
-      ? { type: "placed", request: record.requestId, entry: record.entry }
+      ? {
+          type: "placed",
+          request: mentionRequest(record.requestId),
+          entry: record.entry,
+        }
       : undefined;
   }
 
@@ -2858,6 +2900,23 @@ export function serve({
     }
   }
 
+  async function turnConfiguration(turn, steers) {
+    const chosen = await choose(turn);
+    return steers
+      ? {
+          ...(turn.pick?.model ? { model: chosen.model } : {}),
+          ...(turn.pick?.thinking
+            ? { thinkingLevel: chosen.thinkingLevel }
+            : {}),
+        }
+      : {
+          model: chosen.model,
+          thinkingLevel: chosen.thinkingLevel,
+          instructions: turn.instructions,
+          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
+        };
+  }
+
   /** Starts a request in a conversation configured for this turn. One that
    * steers a run working in it, `busy`, changes only what its owner picked,
    * as in Claude. The agent's `core` memory read for it is the
@@ -2873,20 +2932,7 @@ export function serve({
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
-    const chosen = await choose(turn);
-    const change = steers
-      ? {
-          ...(turn.pick?.model ? { model: chosen.model } : {}),
-          ...(turn.pick?.thinking
-            ? { thinkingLevel: chosen.thinkingLevel }
-            : {}),
-        }
-      : {
-          model: chosen.model,
-          thinkingLevel: chosen.thinkingLevel,
-          instructions: turn.instructions,
-          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
-        };
+    const change = await turnConfiguration(turn, steers);
     if (Object.keys(change).length)
       await conversation.configure(change, context);
     if (refresh) {
@@ -2916,6 +2962,223 @@ export function serve({
       withTelemetry(requestTelemetry(turn.request), context),
     );
     return { submission: submission.id, conversation: conversation.id };
+  }
+
+  /** All of an agent's conversations share one scheduler. Before any
+   * progress in a new Buzz runtime, withdraw old inputs and mark old tasks
+   * aborted while scheduling is still paused. Only this delivery can
+   * authorize keeping an old input. A run shared with other placed inputs
+   * has to end before the authorized request can be submitted again. */
+  async function recover(opened, resume) {
+    if (!opened.appRun || opened.recovery.appRun === opened.appRun) return;
+    opened.recovering ??= recoverPreviousApp(opened, resume).catch((error) => {
+      delete opened.recovering;
+      throw error;
+    });
+    await opened.recovering;
+  }
+
+  async function recoverPreviousApp(opened, resume) {
+    const { harness, appRun } = opened;
+    const { scheduling, submissions, tasks } = await harness.inspect(context);
+    if (scheduling !== "paused")
+      throw new Error(
+        "Pi started scheduling before interrupted work was checked",
+      );
+    const places = resume && (await harness.snapshot(Places, context));
+    const place = places?.[resume?.key];
+    const conversation = place?.conversation;
+    const candidate = submissions.findLast(
+      (input) =>
+        input.conversationId === conversation &&
+        input.type === "input" &&
+        mentionRequest(input.requestId) === resume?.request &&
+        !discardedIn(opened, conversation).includes(input.id),
+    );
+    const owners = new Map(tasks.map(({ record }) => [record.id, record]));
+    const belongs = (record) => {
+      for (let task = record; task; task = owners.get(task.owner))
+        if (
+          !task.abortRequested &&
+          task.conversationId === conversation &&
+          [task.trace, ...(task.links ?? [])].some(
+            (trace) => trace?.buzz === candidate.requestId,
+          )
+        )
+          return true;
+      return false;
+    };
+    let kept =
+      !resume?.waiting.interrupted &&
+      candidate?.status === "placed" &&
+      !submissions.some(
+        (input) =>
+          input !== candidate &&
+          input.status === "placed" &&
+          input.conversationId === conversation,
+      ) &&
+      tasks.some(({ record }) => belongs(record))
+        ? candidate
+        : undefined;
+    if (kept) {
+      // A prepared model request can have a frozen prompt and model. If
+      // either changed, continue with a fresh input in the saved conversation.
+      const saved = await harness.conversation(conversation, context);
+      // Model selection errors belong to this delivery, not the recovery
+      // barrier that all of the agent's conversations have to cross.
+      const change = await turnConfiguration(resume.turn, false).catch(
+        () => undefined,
+      );
+      const generation = tasks.find(
+        ({ record }) =>
+          record.kind === GenerationTask.definition.name && belongs(record),
+      )?.record;
+      if (
+        saved &&
+        change &&
+        !resume.waiting.interrupted &&
+        (await canKeepPrompt(saved, generation, change, resume.turn.core?.text))
+      )
+        await saved.configure(change, context);
+      else kept = undefined;
+    }
+    const discarded = {};
+    for (const input of submissions) {
+      if (input === kept || input.type === "write") continue;
+      await harness.abortSubmission(input.id, context, input.conversationId);
+      if (input.status === "placed") {
+        discarded[input.conversationId] ??= [];
+        discarded[input.conversationId].push(input.id);
+      }
+    }
+    const abort = async (record) => {
+      if ((await harness.abortTask(record.id, context)) === "marked")
+        trackAbort(opened, record, owners);
+    };
+    for (const { record } of tasks) {
+      if (kept && belongs(record)) continue;
+      await abort(record);
+    }
+    if (kept) {
+      // Refresh before any conversation can start the shared scheduler.
+      opened.contexts.set(conversation, resume.tools);
+      opened.cores.set(conversation, resume.turn.core?.text);
+      let stopping;
+      resume.waiting.stopRetained = () =>
+        (stopping ??= (async () => {
+          // Stop can arrive before deliver returns its conversation. Mark
+          // only this run's tasks, without starting the paused scheduler.
+          for (const { record } of tasks)
+            if (belongs(record)) await abort(record);
+        })());
+    }
+    const recovery = { appRun, discarded };
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(Recovery);
+      Object.assign(doc, recovery);
+      if (kept) {
+        (await tx.doc(Places))[resume.key] = {
+          ...place,
+          context: resume.tools,
+        };
+        doc.resumes ??= {};
+        doc.resumes[`${conversation}/${resume.request}`] = {
+          delivery: resume.delivery,
+          request: kept.requestId,
+        };
+      }
+    }, context);
+    if (kept) {
+      // Another conversation can start the scheduler as soon as this
+      // recovery completes. Restore the request before its first step.
+      const state = await watch(opened, conversation);
+      if (!resume.waiting.interrupted) {
+        state.attach(kept);
+        await state.sent();
+      }
+      if (resume.waiting.interrupted) await resume.waiting.stopRetained();
+    }
+    opened.recovery = recovery;
+  }
+
+  async function canKeepPrompt(conversation, generation, change, core) {
+    const checkpoint = generation?.state.checkpoint;
+    const prepared =
+      checkpoint?.phase === "retry" ? checkpoint.poll : checkpoint;
+    if (prepared?.cutoff === undefined) return true;
+    if (
+      prepared.model?.provider !== change.model.provider ||
+      prepared.model?.modelId !== change.model.modelId ||
+      (prepared.thinkingLevel ?? "off") !== change.thinkingLevel
+    )
+      return false;
+    const { messages } = await conversation.context(context, {
+      at: prepared.cutoff,
+    });
+    const sectionValue = (key) =>
+      messages.findLast(
+        (message) =>
+          message.role === "system" && message.sections?.[key] !== undefined,
+      )?.sections[key];
+    return (
+      (change.instructions === undefined ||
+        sectionValue("instructions") ===
+          `<instructions>\n${change.instructions}\n</instructions>`) &&
+      (core === undefined || sectionValue(CORE) === core)
+    );
+  }
+
+  function trackAbort(opened, record, owners) {
+    // Pi's idle check excludes background tasks and everything they own.
+    for (let task = record; task; task = owners.get(task.owner))
+      if (task.background) return;
+    const { id, conversationId } = record;
+    const tasks = opened.aborting.get(conversationId) ?? new Set();
+    tasks.add(id);
+    opened.aborting.set(conversationId, tasks);
+  }
+
+  /** A run can hold its conversation until its abort finishes, even after
+   * its input has an answer and only an afterRun hook is left. */
+  async function finishDiscarded(opened, conversation) {
+    for (const id of discardedIn(opened, conversation)) {
+      const submission = await opened.harness.submission(id, context);
+      if ((await submission?.status(context))?.status === "placed")
+        await submission.wait(context);
+    }
+    const tasks = opened.aborting.get(conversation);
+    if (!tasks) return;
+    for (const id of tasks) await opened.harness.waitForTask(id, context);
+    opened.aborting.delete(conversation);
+  }
+
+  /** A Resume or Activity Retry can replace the last unanswered input.
+   * Repeating the same delivery uses the same ID even if Pi took it and
+   * failed before the host could answer. */
+  async function submissionFor(opened, conversation, request, delivery) {
+    if (!delivery)
+      return {
+        id: request,
+        held: await opened.storage.submissionByRequest(
+          conversation,
+          request,
+          context,
+        ),
+      };
+    return opened.harness.commit(async (tx) => {
+      const doc = await tx.doc(Recovery);
+      const key = `${conversation}/${request}`;
+      const prior = doc.resumes?.[key];
+      const id = prior?.request ?? request;
+      const held = await tx.submissionByRequest(conversation, id);
+      if (prior?.delivery === delivery || held?.status === "done")
+        return { id, held };
+      const next =
+        held?.status === "unanswered" ? `${request}/resume/${held.id}` : id;
+      doc.resumes ??= {};
+      doc.resumes[key] = { delivery, request: next };
+      return next === id ? { id, held } : { id: next };
+    }, context);
   }
 
   const methods = {
@@ -3133,9 +3396,10 @@ export function serve({
         : { ok: true, message: `Connected to ${model.modelId}` };
     },
     /** Opens the agent's storage, once, with its Buzz tools as they are now. */
-    async open({ agent, tools, hint, credential, compactAt, mcp }) {
+    async open({ agent, tools, hint, credential, compactAt, mcp, appRun }) {
       if (credential) credentials.set(agent, credential);
       const opened = await opening(agent);
+      if (appRun) opened.appRun = appRun;
       // Before anything resumes a run left unfinished.
       opened.compaction.use(compactAt);
       const listed = JSON.stringify([tools, hint]);
@@ -3144,7 +3408,10 @@ export function serve({
         opened.tools = listed;
       }
       if (mcp) await startMcp(opened, mcp);
-      return { mcpFailed: opened.mcp?.failed ?? {} };
+      return {
+        mcpFailed: opened.mcp?.failed ?? {},
+        recoveryNeeded: !!appRun && opened.recovery.appRun !== appRun,
+      };
     },
     /** The agent's Buzz conversations: each key's Pi conversation, and the
      * newest message it has been shown. Storage opened only to be read runs
@@ -3259,7 +3526,10 @@ export function serve({
       notice,
       refresh,
       gatewayTurn,
-      ...turn
+      resume,
+      retry,
+      request,
+      ...parameters
     }) {
       const tools = {
         ...toolContext,
@@ -3267,7 +3537,7 @@ export function serve({
       };
       // Listed as it arrives, so an Interrupt or a Stop that comes while it
       // waits, or while it is prepared, withdraws a gateway one.
-      const waiting = { request: turn.request };
+      const waiting = { request };
       const unlist = listed(agent, key, waiting);
       let opened;
       try {
@@ -3278,10 +3548,28 @@ export function serve({
       }
       if (gatewayTurn) opened.recorded.keys.add(key);
       // Before this turn waits on a run it resumes.
-      opened.compaction.use(turn.compactAt);
+      opened.compaction.use(parameters.compactAt);
       const prior = opened.queues.get(key);
       const delivered = (async () => {
         await prior?.catch(() => undefined);
+        if (waiting.interrupted) return false;
+        await recover(
+          opened,
+          resume
+            ? {
+                key,
+                request,
+                delivery: resume,
+                tools,
+                turn: parameters,
+                waiting,
+              }
+            : undefined,
+        );
+        if (waiting.interrupted) {
+          await waiting.stopRetained?.();
+          return false;
+        }
         const { harness } = opened;
         const place = (await harness.snapshot(Places, context))?.[key];
         let conversation =
@@ -3305,6 +3593,11 @@ export function serve({
           }, context);
         }
         opened.conversations.add(conversation.id);
+        await finishDiscarded(opened, conversation.id);
+        if (waiting.interrupted) {
+          await waiting.stopRetained?.();
+          return false;
+        }
         // The conversation's tools follow a turn only once Pi takes it, so
         // one dropped before then leaves the running turn's.
         const accept = async () => {
@@ -3324,23 +3617,10 @@ export function serve({
           return () => opened.contexts.set(conversation.id, tools);
         };
         const state = await watch(opened, conversation.id);
-        // Recorded once Pi has the turn: one that could not start leaves the
-        // messages it would have been shown for the next.
-        const placed = async (submitted) => {
-          await harness.commit(async (tx) => {
-            const places = await tx.doc(Places);
-            places[key] = {
-              conversation: conversation.id,
-              context: tools,
-              seen: Math.max(at, places[key]?.seen ?? 0),
-            };
-          }, context);
-          return submitted;
-        };
         const prompt = refresh
-          ? (steers) => call("prompt", { agent, request: turn.request, steers })
+          ? (steers) => call("prompt", { agent, request, steers })
           : undefined;
-        let bound;
+        let boundRequest;
         try {
           // A `new` session a host stopped partway through is done first.
           if (opened.recorded.resets.has(key))
@@ -3350,14 +3630,35 @@ export function serve({
           // and its prompt is not built again, so notes it would take stay
           // for the next turn. Its run, continuing, reads the memory and
           // messages it was given.
-          const held = await opened.storage.submissionByRequest(
+          const { id: durableRequest, held } = await submissionFor(
+            opened,
             conversation.id,
-            turn.request,
-            context,
+            request,
+            resume ?? retry,
           );
+          const turn = { ...parameters, request: durableRequest };
+          // Recorded once Pi has the turn: one that could not start leaves the
+          // messages it would have been shown for the next.
+          const placed = async (submitted) => {
+            await harness.commit(async (tx) => {
+              const places = await tx.doc(Places);
+              places[key] = {
+                conversation: conversation.id,
+                context: tools,
+                seen: Math.max(at, places[key]?.seen ?? 0),
+              };
+            }, context);
+            return durableRequest === request
+              ? submitted
+              : { ...submitted, request: durableRequest };
+          };
           if (held) {
             opened.cores.set(conversation.id, turn.core?.text);
             opened.contexts.set(conversation.id, tools);
+            if (resume && held.status === "placed") {
+              state.attach(held);
+              await state.sent();
+            }
             return placed({
               submission: held.id,
               conversation: conversation.id,
@@ -3377,9 +3678,9 @@ export function serve({
                 : undefined;
             if (reply || notice)
               await harness.commit(async (tx) => {
-                if (reply) (await tx.doc(Replies))[turn.request] = reply;
+                if (reply) (await tx.doc(Replies))[durableRequest] = reply;
                 if (notice)
-                  (await tx.doc(Notices))[turn.request] = {
+                  (await tx.doc(Notices))[durableRequest] = {
                     conversation: conversation.id,
                     notice,
                   };
@@ -3396,7 +3697,7 @@ export function serve({
             if (session !== undefined) Object.assign(submitted, { session });
             return placed(submitted);
           }
-          bound = await bind(opened, turn, {
+          const bound = await bind(opened, turn, {
             key,
             fresh,
             gatewayTurn,
@@ -3404,6 +3705,7 @@ export function serve({
             notice,
             conversation: conversation.id,
           });
+          if (bound) boundRequest = durableRequest;
           // A run steers only with a turn of its own mode: one through the
           // gateway, or not, starts once Pi holds no work in the other mode.
           const withdrawn =
@@ -3429,15 +3731,15 @@ export function serve({
           if (!submitted) {
             // Withdrawn before Pi had it: nothing will dispatch for it, and
             // nothing answers it.
-            await unbind(opened, conversation.id, turn.request, true);
+            await unbind(opened, conversation.id, durableRequest, true);
             return false;
           }
           if (session !== undefined) Object.assign(submitted, { session });
           return placed(submitted);
         } catch (error) {
           // Its record goes with a turn that failed before Pi had it.
-          if (bound)
-            await unbind(opened, conversation.id, turn.request).catch(
+          if (boundRequest !== undefined)
+            await unbind(opened, conversation.id, boundRequest).catch(
               () => undefined,
             );
           // A noted turn that failed before Pi placed its prompt shows its
@@ -3475,6 +3777,7 @@ export function serve({
      * it is watched only for its usage, until it settles. */
     async once({ agent, gatewayTurn, ...turn }) {
       const opened = await agentOf(agent);
+      await recover(opened);
       opened.compaction.use(turn.compactAt);
       const conversation = await opened.harness.createConversation(
         { ownership: { kind: "ownerless" } },
@@ -3514,24 +3817,28 @@ export function serve({
       return {
         submissions: submissions.flatMap(
           ({ id, type, conversationId, requestId }) => {
-            const place = opened.contexts.get(conversationId);
             // A reset intent's write has a request id too.
-            return requestId && type === "input"
-              ? [
-                  {
-                    submission: id,
-                    conversation: conversationId,
-                    ...(keys.has(conversationId)
-                      ? { key: keys.get(conversationId) }
-                      : {}),
-                    request: requestId,
-                    ...(replies[requestId]
-                      ? { reply: replies[requestId] }
-                      : {}),
-                    ...(place ? { context: place } : {}),
-                  },
-                ]
-              : [];
+            if (
+              !requestId ||
+              type !== "input" ||
+              discardedIn(opened, conversationId).includes(id)
+            )
+              return [];
+            const place = opened.contexts.get(conversationId);
+            const request = mentionRequest(requestId);
+            return [
+              {
+                submission: id,
+                conversation: conversationId,
+                ...(keys.has(conversationId)
+                  ? { key: keys.get(conversationId) }
+                  : {}),
+                request,
+                ...(request !== requestId ? { durableRequest: requestId } : {}),
+                ...(replies[requestId] ? { reply: replies[requestId] } : {}),
+                ...(place ? { context: place } : {}),
+              },
+            ];
           },
         ),
       };
@@ -3564,6 +3871,7 @@ export function serve({
       // Its run is in Pi's storage: the plugin opens the agent again.
       if (failed.has(agent)) return { status: "reopen" };
       const opened = await agentOf(agent);
+      await recover(opened);
       const result = await settle(opened, submission);
       if (
         request &&
@@ -3585,7 +3893,9 @@ export function serve({
       return result;
     },
     async abort({ agent, conversation }) {
-      const { harness } = await agentOf(agent);
+      const opened = await agentOf(agent);
+      await recover(opened);
+      const { harness } = opened;
       await (await harness.conversation(conversation, context))?.abort(context);
     },
     /** A session control on a conversation key's Pi conversation, if it has
@@ -3596,11 +3906,13 @@ export function serve({
       // A gateway turn not yet submitted, waiting for the run this ends or
       // being prepared, is withdrawn with it, as one steered into that run
       // would end with it.
-      if (action === "interrupt") withdrawPending(agent, key);
+      if (action === "interrupt") await withdrawPending(agent, key);
       const opened = await agentOf(agent);
+      await recover(opened);
       const { harness } = opened;
       const find = async () => {
         const place = (await harness.snapshot(Places, context))?.[key];
+        if (place) await finishDiscarded(opened, place.conversation);
         return (
           place && (await harness.conversation(place.conversation, context))
         );
@@ -3672,7 +3984,8 @@ export function serve({
      * being prepared, is never submitted. Any other is unchanged, and its
      * run is stopped once it has one. */
     async cancel({ agent, key, request }) {
-      if (typeof request === "string") withdrawPending(agent, key, request);
+      if (typeof request === "string")
+        await withdrawPending(agent, key, request);
     },
     /** Closes the agent's storage. Unfinished runs stay, and continue when it
      * opens again. */

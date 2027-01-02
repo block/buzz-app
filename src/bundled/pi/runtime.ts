@@ -22,6 +22,7 @@ import {
 // Buzz tools, signed by the agent's native-held key. The runtime reports a
 // turn that fails; what Pi writes without `send` stays in local activity.
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
+import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import {
   CommunityTools,
@@ -240,6 +241,8 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   solo?: boolean;
   /** A recovered turn holds its posting policy until its run settles. */
   settled?: Promise<void>;
+  /** A replayed placement must not acknowledge or take Activity again. */
+  placed?: true;
   /** Records a successful final post before the native tail drains. */
   published?: () => void;
   /** Its destination got a final reply in a run spanning destinations. */
@@ -293,6 +296,8 @@ type Entry = {
   /** Requests waited for here without a receipt: standalone turns handed to
    * Pi and not settled, and plugin wakes a left run continues. */
   standalone: Set<string>;
+  /** The host has old Buzz work to fence at its first progress request. */
+  recoveryNeeded?: boolean;
   /** The request each conversation's activity shows, by its scope. */
   active: Map<number, Map<string, Receipt>>;
   /** The latest taking-on of the runs Pi's storage holds that nothing here
@@ -311,9 +316,12 @@ type Delivered = {
   submission: number;
   conversation: number;
   session?: number;
+  request?: string;
 };
 
 export class PiRuntime {
+  /** Identifies the same Buzz runtime across Pi host restarts. */
+  private readonly appRun = crypto.randomUUID();
   private readonly agents = new Map<AgentKey, Entry>();
   private readonly revisions = new Map<AgentKey, number>();
   private readonly community = new CommunityTools((key) => this.reads(key));
@@ -946,6 +954,14 @@ export class PiRuntime {
           )
         : prior && (same ? prior.handed : prior.settled);
     const request = wake?.type === "plugin" ? `${WAKE}${wake.id}` : event.id;
+    const resumed = trigger.type === "mention" && trigger.resumed === true;
+    const resume = resumed ? crypto.randomUUID() : undefined;
+    const retry =
+      trigger.type === "mention" && trigger.retried
+        ? crypto.randomUUID()
+        : undefined;
+    const stillCurrent = () =>
+      !interrupted && (!(wake || resumed) || !current || current());
     let submitted: Delivered | false | undefined;
     let submitting = false;
     let stopping: Promise<void> | undefined;
@@ -955,7 +971,7 @@ export class PiRuntime {
     let begun = false;
     const handoff = this.controls.deliver(control, async () => {
       await wait;
-      if (interrupted || (wake && current && !current())) return;
+      if (!stillCurrent()) return;
       // The runner drops unlisted choices. If the owner explicitly picked
       // another provider that has since disappeared, don't send to our default.
       if (
@@ -986,7 +1002,7 @@ export class PiRuntime {
           .map((receipt) => receipt.settled),
       );
       this.live(entry, agent.key);
-      if (interrupted || (wake && current && !current())) return;
+      if (!stillCurrent()) return;
       begun = true;
       entry.handle = agent;
       entry.team = team ?? "";
@@ -1033,12 +1049,13 @@ export class PiRuntime {
           sections,
         );
         acceptProject = built.acceptProject;
-        return turnPrompt({
+        const prompt = turnPrompt({
           ...built,
           agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
+        return resumed ? `${prompt}\n\n${RESUMED_PROMPT}` : prompt;
       };
       // A conversation's tools default to its thread; a conversation shared
       // by several threads is told which to reply in instead.
@@ -1086,7 +1103,8 @@ export class PiRuntime {
                   )
                 ).instructions;
           // The final guard, once the turn is ready to hand over.
-          if (refresh && (interrupted || (current && !current()))) return;
+          if ((refresh || resumed) && (interrupted || (current && !current())))
+            return;
           // What this attempt runs with: its own, else what it was set up with.
           if (!steers) instructed = instructions;
           if (!steers) entry.located.set(key, sections);
@@ -1121,7 +1139,7 @@ export class PiRuntime {
       };
       turned = { text: await turn(sections), sections: configured.sections };
       this.live(entry, agent.key);
-      if (interrupted || (wake && current && !current())) return;
+      if (!stillCurrent()) return;
       submitting = true;
       const text = this.review(entry, turned.text, [], channel, replyRoot, key);
       submitted = await this.deliver(
@@ -1135,6 +1153,8 @@ export class PiRuntime {
           text,
           steer: steerPrompt(text),
           request,
+          ...(resume ? { resume } : {}),
+          ...(retry ? { retry } : {}),
           ...(saveReply ? { reply: where } : {}),
           refresh: true,
           // A mention's request row notes how it ran; a wake has none, so
@@ -1147,7 +1167,7 @@ export class PiRuntime {
             : {}),
           ...picked,
         },
-        () => !interrupted && (!wake || !current || current()),
+        stillCurrent,
       );
       // Pi answered that it did not take the turn. Notes taken for one whose
       // outcome is unknown, as when it threw, stay taken: a lost note rather
@@ -1184,7 +1204,7 @@ export class PiRuntime {
           entry,
           agent.key,
           submitted.submission,
-          saveReply ? request : undefined,
+          saveReply ? (submitted.request ?? request) : undefined,
         );
         // An answer Pi wrote without `send` stays in local activity.
         if (waited.status === "done") return { ok: true };
@@ -1533,7 +1553,8 @@ export class PiRuntime {
     let active = entry.active.get(event.conversation);
     if (event.type === "placed") {
       const receipt = entry.receipts.get(event.request);
-      if (!receipt) return;
+      if (!receipt || receipt.placed) return;
+      receipt.placed = true;
       active ??= new Map();
       entry.active.set(event.conversation, active);
       const before = active.get(receipt.scope);
@@ -1626,6 +1647,7 @@ export class PiRuntime {
     agent: AgentKey,
     { current, again }: { current?: string; again?: boolean } = {},
   ) {
+    if (entry.recoveryNeeded) return Promise.resolve();
     if (entry.adopted && !again && !entry.abandoned) return entry.adopted;
     entry.abandoned = false;
     const prior = entry.adopted?.catch(() => undefined);
@@ -1652,6 +1674,7 @@ export class PiRuntime {
         submission: number;
         conversation: number;
         request: string;
+        durableRequest?: string;
         key?: string;
         context?: { channel: string; root?: string; topLevel?: boolean };
         reply?: Where;
@@ -1673,6 +1696,7 @@ export class PiRuntime {
       submission,
       conversation,
       request,
+      durableRequest,
       key,
       context,
       reply,
@@ -1758,7 +1782,7 @@ export class PiRuntime {
           entry,
           agent,
           submission,
-          reply ? request : undefined,
+          reply ? (durableRequest ?? request) : undefined,
         )
           .then(async (waited) => {
             if (!ours() || !where) return;
@@ -1844,19 +1868,21 @@ export class PiRuntime {
     const mcp = entry && handle && (await this.mcp(agent, entry, handle));
     // Retired or disposed while its values were read: nothing opens it now.
     if (entry?.closed) return;
-    const reply = await this.pi.request<{ mcpFailed?: Record<string, string> }>(
-      "open",
-      {
-        agent,
-        // Pi resumes an unfinished run with it, before any turn brings it.
-        ...(tokens && { compactAt: tokens }),
-        // Whichever host runs the agent fills in its tools' credential.
-        ...(handle && { as: { pubkey: handle.pubkey, relay: handle.relay } }),
-        tools: sessionTools(this.added()),
-        hint: sessionHint(this.added()),
-        ...(mcp && { mcp }),
-      },
-    );
+    const reply = await this.pi.request<{
+      mcpFailed?: Record<string, string>;
+      recoveryNeeded?: boolean;
+    }>("open", {
+      agent,
+      appRun: this.appRun,
+      // Pi resumes an unfinished run with it, before any turn brings it.
+      ...(tokens && { compactAt: tokens }),
+      // Whichever host runs the agent fills in its tools' credential.
+      ...(handle && { as: { pubkey: handle.pubkey, relay: handle.relay } }),
+      tools: sessionTools(this.added()),
+      hint: sessionHint(this.added()),
+      ...(mcp && { mcp }),
+    });
+    if (entry) entry.recoveryNeeded = reply?.recoveryNeeded === true;
     if (handle && entry && !entry.closed)
       reportMcpFailures(
         handle.pubkey,

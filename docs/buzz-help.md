@@ -54,9 +54,10 @@ and stops them. A call delays it too, and a call that lasts the whole 2 hours
 skips the install to the next day. With **Drafts & sent** off, unsent drafts on
 this device hold the install the same way as a call. A failed install isn't
 retried until the next day. After the restart, only work that started from a
-mention comes back: with **Resume interrupted agents automatically** on it
-resumes by itself, otherwise it waits for you. Work an agent started for a
-watch, timer or plugin is lost.
+mention comes back for local agents including Pi. With **Resume interrupted
+agents automatically** on, eligible mentions resume by themselves. The
+others wait for you. Work started for a watch, timer or plugin ends when
+Buzz closes.
 
 Launching Buzz with `BUZZ_AUTOMATIC_APP_UPDATES=beta` installs each Beta update
 as soon as it has downloaded, then restarts. Other channels keep the click. It
@@ -873,14 +874,16 @@ if that desktop app is up and running.
   protection policy changed, or its thinking level went back to the default.
   Opening voice on it also starts a new session. A new model applies to the
   reopened session.
-- When Buzz closes or reloads while agents are working, the next start asks
-  whether to resume them. **Settings → Agent setup → Agent behavior → Resume
-  interrupted agents automatically** (off by default, this device) resumes them
-  without asking and shows which did. It still asks about a request older than
-  a day, one from someone who can no longer direct the agent, and one it
-  already resumed this way that was interrupted again; the agent's other
-  requests still resume. Turning it on does not
-  answer a question Buzz is already asking.
+- When Buzz closes or reloads while local agents including Pi are working on
+  mentions, the next start asks whether to resume them. **Settings → Agent
+  setup → Agent behavior → Resume interrupted agents automatically** (off by
+  default, this device) resumes them without asking and shows which did.
+  Buzz still asks about requests older than a day, requests from someone who
+  can no longer direct the agent, and requests it already resumed this way
+  that were interrupted again. The agent's other requests still resume.
+  Questions Buzz is already asking still wait for the owner's answer.
+  Sending Pi a new message leaves interrupted requests waiting for Resume
+  or Dismiss.
 - When a Claude Code agent's request fails because Claude is signed out,
   Buzz keeps it and asks whether to resume it, the same way, once Claude
   works again: you sign in again in Buzz or the Claude CLI, save an API key,

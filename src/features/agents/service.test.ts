@@ -15393,6 +15393,31 @@ describe("a turn closing or reloading the app stopped", () => {
     };
     afterEach(() => void vi.useRealTimers());
 
+    it("marks Activity Retry as a new attempt after a resumed mention fails", async () => {
+      const { app, ask } = await open(false);
+      app.live({ status: "retrying" });
+      const mention = await ask();
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      app.service.resumeInterrupted();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(app.run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
+        type: "mention",
+        resumed: true,
+      });
+      const failed = app.activity.reader
+        .work()
+        .find(({ state }) => state === "error");
+      if (!failed) throw new Error("The resumed turn must show its error");
+      app.activity.reader.retry?.(failed);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(app.run.mock.calls.at(-1)?.[0].trigger).toEqual({
+        type: "mention",
+        event: mention,
+        retried: true,
+      });
+    });
+
     it("offers a turn that failed while the relay was down once it stays connected, and records why", async () => {
       const { app, ask, offered, failures } = await open(false);
       await vi.advanceTimersByTimeAsync(10 * 60_000);

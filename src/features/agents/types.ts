@@ -841,8 +841,14 @@ export type ConversationWake = Readonly<
 export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
    * when its turn was working as the app closed or reloaded, which stopped it
-   * partway, and the owner chose to resume it (see `AgentType.resumes`). */
-  | Readonly<{ type: "mention"; event: RelayEvent; resumed?: true }>
+   * partway, and the owner chose to resume it (see `AgentType.resumes`).
+   * `retried` when the owner chose Retry in Activity. */
+  | Readonly<{
+      type: "mention";
+      event: RelayEvent;
+      resumed?: true;
+      retried?: true;
+    }>
   | ConversationWake
   /** One matching watch; an event that matches several runs once for each. */
   | Readonly<{
@@ -1424,10 +1430,10 @@ export type AgentType<Config = unknown> = {
   ): Promise<Uint8Array>;
   /** Per-run deadline in milliseconds, up to 30 minutes; defaults to 60 seconds. */
   timeoutMs?: number;
-  /** Its turns run in this page, so closing or reloading the app stops them.
-   * With this, a mention turn still working or waiting then is kept, and given
-   * to `run` marked `resumed` if the owner chooses to resume it, to carry on in
-   * the conversation's saved session, or in a new one shown the conversation. */
+  /** Closing or reloading the app stops its turns. Buzz keeps each mention
+   * still working or waiting and gives it to `run` marked `resumed` when the
+   * owner resumes it or automatic resume allows it. A harness with durable
+   * work must wait for that delivery before continuing an interrupted turn. */
   resumes?: boolean;
   /** Calls `listener` when the harness can sign in again, such as after a
    * sign-in finishes (never when credentials go), with which agents that

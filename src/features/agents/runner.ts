@@ -5697,7 +5697,7 @@ export class AgentRunners {
             const queued = this.enqueue(runner, {
               trigger:
                 trigger.type === "mention"
-                  ? { type: "mention", event: trigger.event }
+                  ? { type: "mention", event: trigger.event, retried: true }
                   : trigger,
               startupContext: job.startupContext,
               ...(job.channelId ? { channelId: job.channelId } : {}),

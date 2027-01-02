@@ -1,5 +1,5 @@
 // Mention turns that were working or still waiting when the app closed or
-// reloaded, for a type whose turns end with the page (`AgentType.resumes`),
+// reloaded, for a type with `AgentType.resumes`,
 // kept until the owner resumes or forgets them. The event is read again from the relay. Each agent
 // membership has its own key, so a program writes only the agents it changed.
 import { AGENT_KEY, type AgentKey } from "./membership";

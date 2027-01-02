@@ -20,6 +20,8 @@ pub struct ClientConfig {
     pub owner_id: String,
     pub join_token: Option<String>,
     pub mesh_name: Option<String>,
+    /// The user's plugin entries ([`crate::plugin_grants::read`]); empty for none.
+    pub plugin_entries: String,
 }
 
 impl ClientConfig {
@@ -137,6 +139,7 @@ mod tests {
             owner_id: "self-owner".into(),
             join_token: None,
             mesh_name: Some("fixture-community".into()),
+            plugin_entries: String::new(),
         }
     }
 

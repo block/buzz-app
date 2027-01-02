@@ -78,6 +78,9 @@ async fn ready_inference(
         .await
         .map_err(|_| {
             crate::startup_log::stage("first_probe_ok", "ok=false timeout");
+            if last.starts_with(PLUGIN_REFUSED) {
+                return last.clone();
+            }
             format!("Shared compute inference did not become ready: {last}")
         })??;
     host.lease.community(&lease)?;
@@ -201,14 +204,24 @@ async fn chat_completion(
     let status = response.status();
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
-        let detail = body["error"]["message"].as_str().unwrap_or("");
-        return Err(format!("HTTP {status} {detail}").trim().to_owned());
+        return Err(refusal(status, &body));
     }
     Ok(body["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
         .to_owned())
 }
+
+/// What a person reads when the local endpoint refuses, in Mesh's own words.
+fn refusal(status: reqwest::StatusCode, body: &serde_json::Value) -> String {
+    let detail = body["error"]["message"].as_str().unwrap_or("");
+    if body["error"]["code"] == PLUGIN_DENIED {
+        return format!("{PLUGIN_REFUSED}: {detail}");
+    }
+    format!("HTTP {status} {detail}").trim().to_owned()
+}
+const PLUGIN_DENIED: &str = "plugin_policy_denied";
+const PLUGIN_REFUSED: &str = "A Mesh plugin refused this request";
 
 /// Baseline readiness (legacy `mesh_readiness::wait_for_mesh_inference`): a real
 /// chat request decides. The catalog only explains a failure; it never gates.
@@ -226,7 +239,10 @@ async fn probe(client: &reqwest::Client, port: u16, model: &str) -> Result<Strin
         .await;
     let failure = match response {
         Ok(response) if response.status().is_success() => return Ok(wire.to_owned()),
-        Ok(response) => format!("HTTP {}", response.status()),
+        Ok(response) => {
+            let status = response.status();
+            refusal(status, &response.json().await.unwrap_or_default())
+        }
         Err(error) => error.to_string(),
     };
     let visible = async {
@@ -397,6 +413,15 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "HTTP 503 Service Unavailable no capacity");
+
+        // The readiness probe keeps it too, and a plugin's refusal says so.
+        let body = r#"{"error":{"code":"plugin_policy_denied","message":"admission rejected"}}"#;
+        let (port, _server) = once(403, body).await;
+        let error = probe(&client(), port, "auto").await.unwrap_err();
+        assert_eq!(
+            error,
+            "A Mesh plugin refused this request: admission rejected"
+        );
     }
 
     // Live 0.78.1 shape: a remote peer's model with no context_length.

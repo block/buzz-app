@@ -11,16 +11,8 @@ pub const MESH_STOP_TIMEOUT: Duration = Duration::from_secs(12);
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::{ClientConfig, ServeConfig};
+use crate::plugin_grants::private_config;
 use crate::transport_policy::validate_advertised_endpoint;
-
-// Same explicit policy for native initialization and embedded startup; never read
-// the user's standalone Mesh config. File stays alive through initialization.
-fn isolated_config() -> anyhow::Result<tempfile::NamedTempFile> {
-    use std::io::Write;
-    let mut file = tempfile::NamedTempFile::new()?;
-    file.write_all(b"[[plugin]]\nname = \"telemetry\"\nenabled = false\n\n[[plugin]]\nname = \"blobstore\"\nenabled = false\n" )?;
-    Ok(file)
-}
 
 /// SDK status returned by the owned worker; payload remains untyped JSON.
 pub use mesh_llm_embedded_runtime::EmbeddedMeshNodeStatus as NodeStatus;
@@ -168,8 +160,16 @@ impl Lifecycle {
     }
 
     pub fn start(&self, request: ClientConfig) -> anyhow::Result<()> {
-        let config = request.build()?;
-        self.launch(async move { mesh_llm_embedded_runtime::start_embedded_node(config).await })
+        // Without user entries the SDK writes its own private config.
+        let private = (!request.plugin_entries.is_empty())
+            .then(|| private_config(&request.plugin_entries))
+            .transpose()?;
+        let mut config = request.build()?;
+        config.storage.config_path = private.as_ref().map(|file| file.path().to_owned());
+        self.launch(async move {
+            let _private = private;
+            mesh_llm_embedded_runtime::start_embedded_node(config).await
+        })
     }
 
     /// Share a local model through the same exclusive SDK slot as consumers.
@@ -184,8 +184,8 @@ impl Lifecycle {
         request: ServeConfig,
         observe: impl Fn(Phase) + Send + Sync + 'static,
     ) -> anyhow::Result<()> {
+        let isolated = private_config(&request.node.plugin_entries)?;
         let mut config = request.build()?;
-        let isolated = isolated_config()?;
         config.storage.config_path = Some(isolated.path().to_owned());
         let progress = self.progress.clone();
         self.launch_observed(
@@ -732,6 +732,7 @@ mod tests {
                 owner_id: "fixture".into(),
                 trusted_owners: vec!["fixture".into()],
                 join_token: None,
+                plugin_entries: String::new(),
                 mesh_name: None,
             })
             .is_err());
@@ -873,6 +874,7 @@ mod embedded_join_test {
             owner_id: owner.clone(),
             trusted_owners: vec![owner],
             join_token: None,
+            plugin_entries: String::new(),
             mesh_name: Some("isolated-buzz-join-regression".into()),
         };
         drop((first, second));

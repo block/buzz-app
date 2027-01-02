@@ -69,6 +69,7 @@ async fn command_reply(
                 trusted_owners: serde_json::from_value(command["owners"].clone())?,
                 mesh_name: Some(command["mesh"].as_str().context("mesh required")?.into()),
                 join_token: None,
+                plugin_entries: String::new(),
             };
             if let Some(model) = command["model"].as_str() {
                 lifecycle.serve(ServeConfig {

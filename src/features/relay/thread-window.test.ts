@@ -277,6 +277,21 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
 });
+it("a refresh reads back to the place a reader returns to, unless it is held already", async () => {
+  const rows = Array.from({ length: 303 }, (_, n) => reply(n));
+  const h = await setup(serving(rows));
+  const limits = async (n: number) => {
+    const { id, created_at: createdAt } = reply(n);
+    const before = h.requests.length;
+    await h.view.refresh(undefined, { id, createdAt });
+    expect(h.view.snapshot().replies.map((row) => row.id)).toContain(id);
+    return h.requests
+      .slice(before)
+      .flatMap(([f]) => (f?.thread_window ? [f.limit] : []));
+  };
+  expect(await limits(300)).toEqual([10]);
+  expect(await limits(200)).toEqual([10, 50, 50]);
+});
 it("reads larger pages only while the frontier is before the root, and refreshes the same range", async () => {
   const relay = serving(Array.from({ length: 303 }, (_, n) => reply(n)));
   let frontier = 0;
@@ -330,6 +345,13 @@ it("keeps larger pages within the page limit", async () => {
   before = h.requests.length;
   await h.view.refresh();
   expect(h.requests.slice(before + 1)).toHaveLength(50);
+  // So does a refresh back to a reply it never finds.
+  before = h.requests.length;
+  await h.view.refresh(undefined, { id: "f".repeat(64), createdAt: 0 });
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    10,
+    ...limits,
+  ]);
 });
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);

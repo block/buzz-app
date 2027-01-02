@@ -7,6 +7,7 @@ import {
 import { computeMountedIndices, type ThreadGeometry } from "./geometry";
 import {
   captureLandmark,
+  drawnScale,
   findLandmark,
   intersectsViewport,
   landmarkOffset,
@@ -622,7 +623,7 @@ export class ThreadScrollController {
       this.onNavigate?.();
       this.navigate("reading");
       this._positioned = true;
-      const height = row.getBoundingClientRect().height;
+      const height = row.getBoundingClientRect().height / drawnScale(el);
       const shown = height > 0 && desiredTop + height <= 0 ? 0 : desiredTop;
       const target = el.scrollTop + landmarkOffset(el, row, false) - shown;
       this.writeScroll("instant", target);
@@ -1097,9 +1098,10 @@ export class ThreadScrollController {
   ) {
     const unlaidOut = this.isUnlaidOut();
     const top = this.legal();
+    const scale = drawnScale(el);
     const width = unlaidOut
       ? 0
-      : list.getBoundingClientRect().width || list.clientWidth;
+      : list.getBoundingClientRect().width / scale || list.clientWidth;
     const changed = model !== this.applied || width !== this.layout.width;
 
     const oldOrigin = this.origin;
@@ -1112,8 +1114,8 @@ export class ThreadScrollController {
 
     this.origin = unlaidOut
       ? 0
-      : list.getBoundingClientRect().top -
-        el.getBoundingClientRect().top +
+      : (list.getBoundingClientRect().top - el.getBoundingClientRect().top) /
+          scale +
         el.scrollTop;
 
     if (changed) {
@@ -1135,7 +1137,7 @@ export class ThreadScrollController {
     const endBottom =
       (this.endElement ?? this.rowsContainer)?.getBoundingClientRect().bottom ??
       listBottom;
-    const tailHeight = Math.max(0, endBottom - listBottom);
+    const tailHeight = Math.max(0, endBottom - listBottom) / scale;
     const prevTailHeight = this.tailHeight;
     const tailGrew = tailHeight > prevTailHeight;
     this.tailHeight = tailHeight;
@@ -1193,7 +1195,7 @@ export class ThreadScrollController {
         anchor.line || !!anchor.owner,
         isGroup,
       );
-      const h = row.getBoundingClientRect().height;
+      const h = row.getBoundingClientRect().height / scale;
       const desiredTop =
         h > 0 && anchor.top + h <= 0 && !anchor.owner ? 0 : anchor.top;
       desiredLandmark = physicalReadback + at - desiredTop;

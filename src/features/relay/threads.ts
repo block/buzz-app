@@ -118,14 +118,17 @@ export type ThreadRetarget =
   | "transient"
   | "error"
   | "cancelled";
+/** A reply a reader returns to, and its `created_at`. */
+export type ReadingPlace = Readonly<{ id: string; createdAt: number }>;
 export type ThreadView = {
   snapshot(): ThreadSnapshot;
   subscribe(listener: () => void): () => void;
-  /** Start an opted-in branch with an exact selection and its source root. */
-  refresh(selection?: {
-    messageId: string;
-    sourceThreadId?: string | undefined;
-  }): Promise<void>;
+  /** Start an opted-in branch with an exact selection and its source root.
+   * With `place`, keeps paging in this one read until that reply is loaded. */
+  refresh(
+    selection?: { messageId: string; sourceThreadId?: string | undefined },
+    place?: ReadingPlace,
+  ): Promise<void>;
   /** Reads older replies; with `through`, keeps paging in this one read until
    * a reply at or before the time it returns is loaded. */
   loadMore(through?: () => number): Promise<void>;
@@ -1246,7 +1249,7 @@ export function createThreadView({
     if (established) dropped = false;
     const active = () =>
       !disposed && !owned.signal.aborted && controller === owned;
-    const targetPages = replace ? Math.max(1, pages) : 1;
+    const targetPages = replace ? Math.max(1, pages) : pages + 1;
     let nextCursor = replace ? undefined : cursor;
     let nextPages = replace ? 0 : pages;
     let span = 1;
@@ -1576,14 +1579,14 @@ export function createThreadView({
       let more = false;
       // Where the loop passed the range the reader had, so a fill that never
       // reaches a pre-refresh reply can settle back on it.
-      let range: { cursor: ThreadCursor | undefined } | undefined;
+      let range:
+        | { cursor: ThreadCursor | undefined; pages: number }
+        | undefined;
       let oldest = Infinity;
-      for (
-        let page = 0;
-        page < targetPages ||
-        (!reached && page < MAX_PAGES) ||
-        (through !== undefined && oldest > through() && nextPages < MAX_PAGES);
-        page++
+      while (
+        nextPages < targetPages ||
+        (nextPages < MAX_PAGES &&
+          (!reached || (through !== undefined && oldest > through())))
       ) {
         const read = firstWindow ?? windowRead();
         firstWindow = undefined;
@@ -1616,7 +1619,8 @@ export function createThreadView({
         if (!retain(fetched, false)) return;
         // Only the signed bounds prove exhaustion, never a short page.
         more = next !== null;
-        if (nextPages === targetPages) range = { cursor: nextCursor };
+        if (nextPages >= targetPages)
+          range ??= { cursor: nextCursor, pages: nextPages };
         // Each older page commits as it lands, so a later failure retries
         // from the next page rather than the first.
         if (!replace) {
@@ -1636,7 +1640,7 @@ export function createThreadView({
       const unreached = !reached && more;
       if (unreached && range) {
         nextCursor = range.cursor;
-        nextPages = targetPages;
+        nextPages = range.pages;
       }
       if (
         !retain(
@@ -1916,12 +1920,19 @@ export function createThreadView({
         };
       },
       retarget,
-      refresh(selection?: Parameters<ThreadView["refresh"]>[0]) {
+      refresh(
+        selection?: Parameters<ThreadView["refresh"]>[0],
+        place?: ReadingPlace,
+      ) {
         if (subthreadId && !branchOpening) {
           branchOpening = selection ?? { messageId };
           messageId = branchOpening.messageId;
         }
-        return run(true);
+        // Past the reply's second, which others can share.
+        const through =
+          place &&
+          (() => (remoteIds.has(place.id) ? Infinity : place.createdAt - 1));
+        return run(true, false, through);
       },
       loadMore: more,
       dispose() {

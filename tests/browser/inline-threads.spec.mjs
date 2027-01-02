@@ -480,6 +480,77 @@ test.describe("Inline", () => {
     ).toBeInViewport({ ratio: 1 });
   });
 
+  test("Back returns to a thread a link replaced at its place, also after closing", async ({
+    page,
+    app,
+  }) => {
+    // The entrance scales the sheet while the place is restored.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await open(page, app);
+    const [other, long] = roots(app);
+    const say = (text, root) =>
+      app.append("primary", "alpha", text, true, false, root.id);
+    const answer = say("The answer", other);
+    for (let index = 0; index < 12; index++)
+      say(`Before ${index}\n\n${filler}`, long);
+    const linked = say(
+      `See <buzz://message?channel=alpha&id=${answer.id}&thread=${other.id}>`,
+      long,
+    );
+    for (let index = 0; index < 12; index++)
+      say(`After ${index}\n\n${filler}`, long);
+
+    await clickRow(page, viewThread(page, long));
+    const panel = sheet(page);
+    const scroller = panel.locator("[data-message-scroller]");
+    const row = panel.locator(`[data-message-id="${linked.id}"]`);
+    const place = async () => {
+      const [port, box] = [
+        await scroller.boundingBox(),
+        await row.boundingBox(),
+      ];
+      return box ? box.y - port.y : Infinity;
+    };
+    const follow = async () => {
+      const link = row.getByRole("link");
+      // Making the link ready to press can scroll it: read its place after.
+      await link.click({ trial: true });
+      const held = await place();
+      await link.click();
+      await expect(
+        panel.getByText("The answer", { exact: true }),
+      ).toBeVisible();
+      return held;
+    };
+    const returned = async (held) => {
+      await expect(row).toBeInViewport();
+      await expect
+        .poll(async () => Math.abs((await place()) - held))
+        .toBeLessThan(4);
+      await expect(reply(panel)).toHaveText("half written");
+    };
+    await expect(reply(panel)).toBeFocused();
+    await reply(panel).pressSequentially("half written");
+    await settle(page, scroller);
+    // WebKit on macOS can end the first wheel here without a scrollend.
+    for (let step = 0; step < 40 && !(await row.count()); step++) {
+      await page.mouse.wheel(0, -400);
+      await settle(page, scroller);
+    }
+    await row.scrollIntoViewIfNeeded();
+    await settle(page, scroller);
+
+    let held = await follow();
+    await page.goBack();
+    await returned(held);
+
+    held = await follow();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await page.goBack();
+    await returned(held);
+  });
+
   test("details in the channel expand in place under its composer", async ({
     page,
     app,

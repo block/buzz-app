@@ -105,6 +105,7 @@ import type { CSSProperties, RefObject } from "react";
 import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
+import { onScreen } from "./message-highlight";
 import { useMessageReveal } from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
@@ -354,9 +355,30 @@ type SelectionFailure = {
 };
 /** Where the reader left a routed visit: a row's offset, or else the end. */
 type ThreadPlace = {
-  anchor?: { id: string; top: number; ancestors: readonly string[] };
+  anchor?: {
+    id: string;
+    top: number;
+    ancestors: readonly string[];
+    createdAt?: number;
+  };
 };
 const THREAD_PLACE = "thread";
+// A visit can hold an inline thread beside a routed one: each keeps its place.
+const INLINE_PLACE = "inline-thread";
+/** The reply a returning `visit`, or a thread moved here, was left at, for its
+ * first read to reach. */
+function placeToRead(
+  visit: PageNavigation | undefined,
+  key: string,
+  moved?: ThreadReading,
+) {
+  const place =
+    moved?.place ?? (visit?.traversal ? visit.position(key) : undefined);
+  const anchor = (place as ThreadPlace | undefined)?.anchor;
+  return anchor?.createdAt === undefined
+    ? undefined
+    : { id: anchor.id, createdAt: anchor.createdAt };
+}
 /** What a reader has on screen, for the one that takes its place. */
 type ThreadReading = Readonly<{
   /** The move navigates to the thread's new address. */
@@ -372,7 +394,7 @@ type ThreadReading = Readonly<{
 }>;
 type CaptureReading = () => Omit<ThreadReading, "routed"> | undefined;
 /** An open thread on its way to another host: its loaded view and, once it
- * was positioned, where it was read. */
+ * was positioned or while it returns to a place, where it was read. */
 export type ThreadHandover = Readonly<{
   messageId: string;
   reading: ThreadReading | undefined;
@@ -690,8 +712,12 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           ...(localOnly && { localOnly }),
         });
         prior?.view.dispose();
+        // A thread can move before its view knows the root to retarget to.
+        const reading = moved || arriving ? prior?.reading : undefined;
         const next = {
           view,
+          reading,
+          movedBy: reading && prior?.movedBy,
           messageId,
           navigation,
           revealSelected,
@@ -702,7 +728,11 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         current.current = next;
         setOpening(next);
         settle();
-        if (!localOnly) void view.refresh();
+        if (!localOnly)
+          void view.refresh(
+            undefined,
+            placeToRead(navigation, THREAD_PLACE, reading),
+          );
       } catch (error) {
         // An existing thread stays usable; its notice owns the retry.
         if (prior) settle({ unavailable: false });
@@ -869,7 +899,13 @@ function OwnedThreadPanel({
       navigation?.signal.addEventListener("abort", cancel, { once: true });
       if (!localOnly) {
         if (subthreadId) void owned.refresh({ messageId, sourceThreadId });
-        else void owned.refresh();
+        else
+          void owned.refresh(
+            undefined,
+            navigation
+              ? placeToRead(navigation, THREAD_PLACE)
+              : placeToRead(opening, INLINE_PLACE),
+          );
       }
       return () => {
         navigation?.signal.removeEventListener("abort", cancel);
@@ -992,7 +1028,7 @@ function ThreadMessages({
   autoFocus,
   active,
   shown: composerShown,
-  revealSelected,
+  revealSelected: revealsSelected,
   revealReply,
   revealFocus,
   revealRequest,
@@ -1205,11 +1241,20 @@ function ThreadMessages({
   const [lostPlace, setLostPlace] = useState<object>();
   // A thread moved here reads on where it was instead.
   const continuing = lostPlace === reading ? undefined : reading;
+  // An inline thread is not routed: it returns as it mounts, and keeps its
+  // place itself while layers over it come and go with visits of their own.
+  const [mounted, setMounted] = useState(() =>
+    navigation ? undefined : { visit: presented, messageId },
+  );
+  if (mounted && mounted.messageId !== messageId) setMounted(undefined);
+  const returned = navigation ?? mounted?.visit;
+  const placeKey = navigation ? THREAD_PLACE : INLINE_PLACE;
   const returning =
     !continuing &&
-    !!navigation?.traversal &&
-    lostPlace !== navigation.signal &&
-    navigation.position(THREAD_PLACE) !== undefined;
+    !!returned?.traversal &&
+    lostPlace !== returned.signal &&
+    returned.position(placeKey) !== undefined;
+  const revealSelected = revealsSelected && (!!navigation || !returning);
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     reading?.expandedActivity ?? new Set(),
   );
@@ -1604,14 +1649,14 @@ function ThreadMessages({
   >(undefined);
   useLayoutEffect(() => {
     const restored = restoredRow.current;
-    if (!restored || restored.signal !== navigation?.signal) return;
+    if (!restored || restored.signal !== returned?.signal) return;
     const group = foldedGroupOf(restored.id);
     const grouped = !!group || kept.has(restored.id);
     if (grouped === restored.grouped) return;
     restored.grouped = grouped;
     if (group)
       setExpandedActivity((current) => new Set([...current, ...group]));
-  }, [navigation?.signal, foldedGroupOf, kept]);
+  }, [returned?.signal, foldedGroupOf, kept]);
   const topLevelGutterRuns = useMemo(
     () =>
       titlePresentation === "gutter"
@@ -2375,26 +2420,37 @@ function ThreadMessages({
   // the next route arrives, before that route can restore the place. No
   // reading is captured while it is hidden, and showing it again restores the
   // reading first, so an offset the browser dropped meanwhile is never saved.
-  const leftTree = useRef(tree);
-  leftTree.current = tree;
+  const left = useRef({ tree, snapshot });
+  left.current = { tree, snapshot };
   const currentPlace = useCallback((): ThreadPlace => {
     const place = controller.currentPlace();
+    const { tree, snapshot } = left.current;
+    // The root shows whichever replies are loaded: only one of them needs
+    // reading back to.
+    const reply = snapshot.replies.find((row) => row.id === place?.id);
     return place
       ? {
           anchor: {
             id: place.id,
             top: place.top,
-            ancestors: leftTree.current.ancestors(place.id),
+            ancestors: tree.ancestors(place.id),
+            ...(reply && { createdAt: reply.createdAt }),
           },
         }
       : {};
   }, [controller]);
   useLayoutEffect(() => {
     if (!captureReading) return;
-    captureReading.current = () =>
-      controller.positioned && unreadBoundary !== undefined
+    captureReading.current = () => {
+      // Until a returning thread is put back, its place is the one it left.
+      const place = controller.positioned
+        ? currentPlace()
+        : returning
+          ? placeToRestore()
+          : undefined;
+      return place && unreadBoundary !== undefined
         ? {
-            place: currentPlace(),
+            place,
             line: {
               id: unreadBoundary,
               ...(boundary.failed && { failed: true }),
@@ -2406,30 +2462,37 @@ function ThreadMessages({
             newMessageCount,
           }
         : undefined;
+    };
   });
   const withdrawn = useRef<() => void>(undefined);
+  const visit = navigation ?? presented;
   // biome-ignore lint/correctness/useExhaustiveDependencies: hiding or showing the reader again records its place too.
   useLayoutEffect(() => {
-    if (!navigation) return withdrawn.current;
+    if (!visit) return withdrawn.current;
     withdrawn.current = undefined;
     return () => {
-      const presented = returning
-        ? restoredVisit.current === navigation.signal
-        : (rootTarget && controller.positioned) ||
-          revealed.current === navigation.signal;
-      if (!presented) return;
+      const shown = returning
+        ? restoredVisit.current === returned?.signal
+        : navigation
+          ? (rootTarget && controller.positioned) ||
+            revealed.current === navigation.signal
+          : !revealSelected ||
+            (!!inlineReveal && revealed.current === inlineReveal);
+      if (!shown) return;
       const record = () => {
         if (!controller.positioned) return;
-        navigation.savePosition(THREAD_PLACE, currentPlace());
+        visit.savePosition(placeKey, currentPlace());
       };
       record();
       withdrawn.current = record;
     };
   }, [
-    navigation,
+    visit,
     active,
     returning,
     rootTarget,
+    revealSelected,
+    inlineReveal,
     revealed,
     controller,
     currentPlace,
@@ -2659,10 +2722,10 @@ function ThreadMessages({
   }, [snapshot, controller]);
   // The place to put the reader back at, once per visit. The last visit
   // records its place as this one commits, so layout reads it again.
-  const restoreVisit = returning ? navigation?.signal : continuing;
+  const restoreVisit = returning ? returned?.signal : continuing;
   const placeToRestore = () =>
     continuing?.place ??
-    (navigation?.position(THREAD_PLACE) as ThreadPlace | undefined);
+    (returned?.position(placeKey) as ThreadPlace | undefined);
   const restoring =
     restoreVisit && restoredVisit.current !== restoreVisit
       ? placeToRestore()?.anchor
@@ -2780,7 +2843,9 @@ function ThreadMessages({
         return;
       }
       if (anchor) {
-        const candidates = [anchor.id, ...anchor.ancestors];
+        // Remembered rows can lack it until the view's first read ends.
+        const firstRead = snapshot.resumed && !snapshot.recovering;
+        const candidates = [anchor.id, ...(firstRead ? [] : anchor.ancestors)];
         let restoredId: string | undefined;
         for (const id of candidates) {
           const result = controller.placeRow(id, anchor.top);
@@ -2794,6 +2859,7 @@ function ThreadMessages({
           }
         }
         if (!restoredId) {
+          if (firstRead) return;
           revealed.current = undefined;
           setLostPlace(restoreVisit);
           if (continuing) setBoundary({ opening: boundary.opening });
@@ -2801,7 +2867,7 @@ function ThreadMessages({
         }
         restoredVisit.current = restoreVisit;
         restoredRow.current = {
-          signal: navigation?.signal,
+          signal: returned?.signal,
           id: restoredId,
           grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
         };
@@ -2811,6 +2877,29 @@ function ThreadMessages({
         controller.followLatest();
       }
       if (!routePending || continuing) controller.markLanded();
+      // An inline thread opened at a message hands it focus again, unless the
+      // place it returned to is away from it.
+      if (
+        returned &&
+        revealsSelected &&
+        !revealSelected &&
+        revealFocus !== false
+      )
+        requestAnimationFrame(() => {
+          const row = messageElement(element, messageId);
+          if (
+            !row ||
+            returned.interrupted ||
+            returned.signal.aborted ||
+            !onScreen(
+              row.getBoundingClientRect(),
+              element.getBoundingClientRect(),
+            )
+          )
+            return;
+          row.tabIndex = -1;
+          row.focus({ preventScroll: true });
+        });
       return;
     }
     // Initial positioning waits for the first page; subsequent live changes
@@ -2879,6 +2968,8 @@ function ThreadMessages({
     snapshot.direction,
     snapshot.root,
     readRoot,
+    snapshot.resumed,
+    snapshot.recovering,
     messageId,
     rows,
     profiles,
@@ -2887,8 +2978,11 @@ function ThreadMessages({
     routePending,
     rootTarget,
     offeringLink,
+    returned,
     returning,
     continuing,
+    revealsSelected,
+    revealFocus,
     revealed,
     tree,
     foldedGroupOf,

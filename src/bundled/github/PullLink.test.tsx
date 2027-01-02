@@ -235,6 +235,36 @@ it("watches the pull request only while shown", () => {
   expect(states.unwatch).toHaveBeenCalledOnce();
 });
 
+it("draws the pull request card as the whole message, out of the bubble", () => {
+  const messages: { id: string; ownsSurface?: boolean }[] = [];
+  apply({
+    host: {},
+    effect: () => {},
+    panels: { register: () => {} },
+    conversation: {
+      registerChatIcon: () => {},
+      registerChatMenu: () => {},
+      registerMessageAction: () => {},
+      registerMessage: (renderer: { id: string; ownsSurface?: boolean }) =>
+        messages.push(renderer),
+      registerLink: () => {},
+      registerLinkPreview: () => {},
+    },
+    relay: {
+      snapshot: () => ({ status: "connecting" }),
+      subscribe: () => () => {},
+    },
+    agents: { addTool: () => {} },
+    inject: () => {},
+    provide: () => {},
+  } as never);
+  expect(
+    messages.find((renderer) => renderer.id === "pull-card"),
+  ).toMatchObject({
+    ownsSurface: true,
+  });
+});
+
 /** Both bundled renderers, registered as the host would hold them. */
 function renderers() {
   const found: Contribution<LinkRenderer>[] = [];
@@ -256,10 +286,14 @@ function renderers() {
       registerChatIcon: () => {},
       registerChatMenu: () => {},
       registerMessageAction: () => {},
+      registerMessage: () => {},
       registerLink: register("buzz.github"),
       registerLinkPreview: () => {},
     },
-    relay: {},
+    relay: {
+      snapshot: () => ({ status: "connecting" }),
+      subscribe: () => () => {},
+    },
     agents: { addTool: () => {} },
     effect: () => () => {},
     inject: () => {},

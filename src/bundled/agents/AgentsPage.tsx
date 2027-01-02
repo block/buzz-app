@@ -47,6 +47,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
+  useContext,
 } from "react";
 import { flushSync } from "react-dom";
 import styles from "./AgentsPage.module.css";
@@ -173,6 +174,8 @@ import { AgentCardCreate } from "./AgentCardCreate";
 import { writeClipboardText } from "../../shared/clipboard";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import { openJoinedLink } from "../../features/navigation/joined-links";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 
 const message = (error: unknown) =>
@@ -233,6 +236,7 @@ export function AgentsPage({
 }) {
   const { snapshot, types } = useAgents(agents);
   const connection = useRelayConnection(relay);
+  const joinedLinks = useContext(JoinedLinksContext);
   const split = usePanelSplit(connection.scope, "agents", 448, 320);
   const channels = useChannelChoices(
     connection.status === "ready" ? connection.session.channels : undefined,
@@ -881,13 +885,22 @@ export function AgentsPage({
                     !connection.origin
                   )
                     return false;
-                  const target = buzzLinkTarget(url, {
+                  const scope = {
                     viewer: connection.viewer,
                     communityOrigin: connection.origin,
-                  });
-                  if (!target) return false;
-                  void navigator.open(target);
-                  return true;
+                  };
+                  return openJoinedLink(
+                    joinedLinks,
+                    navigator,
+                    url,
+                    scope.viewer,
+                    () => {
+                      const target = buzzLinkTarget(url, scope);
+                      if (!target) return false;
+                      void navigator.open(target);
+                      return true;
+                    },
+                  );
                 },
               }
             : undefined

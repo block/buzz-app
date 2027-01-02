@@ -1,4 +1,5 @@
-import { parseBuzzLink } from "../navigation/buzz-links";
+import { buzzOpenUrl, parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { readView } from "../../shared/view-state";
 
 /** One unsent shortcut; the link itself is ordinary editable message content. */
@@ -21,6 +22,15 @@ export function readLinkedChat(
   if (target?.format !== "legacy" || target.channelId !== value.channelId)
     return;
   return value as LinkedChat;
+}
+/** The link a linked chat's message starts with: the relay's HTTPS link, which
+ * names its community wherever the message is read, or the stored form when
+ * the relay isn't known. The stored form keeps the draft's identity. */
+export function linkedChatText(source: LinkedChat, scope: string) {
+  return (
+    buzzOpenUrl(source.link, splitPartition(scope)?.communityOrigin) ??
+    source.link
+  );
 }
 export const linkedDraftKey = (id: string) => `solo:linked:${id}`;
 /** One draft per source: starting again from it returns to the unsent prompt

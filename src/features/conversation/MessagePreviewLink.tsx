@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { buzzLinkTarget, isBuzzLink } from "../navigation/buzz-links";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
 import type { Navigation } from "../navigation/controller";
 import { openFromPanel, PanelPane } from "../panels/opening-pane";
 import { channelAt } from "../relay/list-index";
@@ -16,7 +17,8 @@ import { useConversationPresentation } from "./ConversationPresentation";
 const subscribeNever = () => () => {};
 
 /** No lookups, renderer claims, menus or hover work. Only local evidence can
- * make a channel link actionable. Recheck that evidence on activation too. */
+ * make a channel link actionable: this community's readable channel, or
+ * another joined community the link names. Recheck it on activation too. */
 export function MessagePreviewLink({
   url,
   children,
@@ -36,13 +38,19 @@ export function MessagePreviewLink({
 }) {
   const active = useConversationPresentation();
   const pane = useContext(PanelPane);
+  const joinedLinks = useContext(JoinedLinksContext);
   const scope = splitPartition(session?.scope ?? suppliedScope ?? "");
   const internal = isBuzzLink(url, scope?.communityOrigin);
-  const target =
-    internal && scope?.viewer && scope.viewer === session?.viewer
-      ? buzzLinkTarget(url, scope)
-      : null;
-  const id = target?.kind === "conversation" ? target.channelId : undefined;
+  const viewer =
+    scope?.viewer && scope.viewer === session?.viewer
+      ? scope.viewer
+      : undefined;
+  const local = internal && scope && viewer ? buzzLinkTarget(url, scope) : null;
+  // That community answers for its own channel: nothing here looks it up.
+  const joined = () =>
+    (!local && viewer && joinedLinks?.target(url, viewer)) || null;
+  const target = local ?? joined();
+  const id = local?.kind === "conversation" ? local.channelId : undefined;
   const channels = session?.channels;
   const readable = () => {
     if (!id) return true;
@@ -57,9 +65,9 @@ export function MessagePreviewLink({
     readable,
     readable,
   );
-  const href = internal ? (target ? url : undefined) : safeLinkUrl(url);
+  const href = target ? url : internal ? undefined : safeLinkUrl(url);
   if (!active || !available || !href) return <span>{children}</span>;
-  const web = internal ? undefined : new URL(href);
+  const web = internal || target ? undefined : new URL(href);
   const malformedCommunityLink =
     web &&
     web.origin === scope?.communityOrigin &&
@@ -74,8 +82,14 @@ export function MessagePreviewLink({
     if (target) {
       event.preventDefault();
       event.stopPropagation();
-      if (readable() && !onOpenLink(url) && navigation)
-        openFromPanel(navigation, target, pane);
+      if (local) {
+        if (readable() && !onOpenLink(url) && navigation)
+          openFromPanel(navigation, local, pane);
+        return;
+      }
+      const elsewhere = joined();
+      if (elsewhere && !onOpenLink(url) && navigation)
+        void navigation.open(elsewhere);
       return;
     }
     // Modified external links follow the browser or the desktop host's

@@ -1758,3 +1758,51 @@ test("portraits can be tossed within the stage and return home, with reduced mot
   await expect(stage.locator("[data-avatar-moving]")).toHaveCount(0);
   expect(Math.abs((await portrait.boundingBox()).x - home.x)).toBeLessThan(1);
 });
+
+test("a Huddle conversation's link naming another joined community opens its message there", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/huddles.html?joined");
+  const saved = page.getByRole("complementary", {
+    name: "Saved Huddle conversation",
+  });
+  const link = saved.getByRole("link", { name: "Secondary plan", exact: true });
+  await expect(link).toBeVisible();
+  const secondary = await page.evaluate(() => window.huddleFixture.secondary);
+  const sourceReads = () =>
+    page.evaluate(
+      ({ channelId, messageId }) =>
+        window.huddleFixture
+          .reads()
+          .filter(
+            (read) => read.includes(channelId) || read.includes(messageId),
+          ),
+      secondary,
+    );
+  const shown = () => page.evaluate(() => window.huddleFixture.target());
+  // A community the viewer hasn't joined opens nothing.
+  const unknown = saved.getByRole("link", {
+    name: "Unknown plan",
+    exact: true,
+  });
+  await expect(unknown).toHaveAttribute("aria-disabled", "true");
+  await unknown.click({ force: true });
+  await expect.poll(shown).toMatchObject({ kind: "home" });
+  await expect(link).not.toHaveAttribute("aria-disabled", "true");
+  await link.hover();
+  expect(await sourceReads()).toEqual([]);
+  await link.click();
+  await expect.poll(shown).toMatchObject({
+    kind: "conversation",
+    scope: { communityOrigin: secondary.origin },
+    channelId: secondary.channelId,
+    messageId: secondary.messageId,
+  });
+  await expect(
+    page
+      .getByRole("complementary", { name: "Secondary", exact: true })
+      .getByText("Found from the Huddle"),
+  ).toBeVisible();
+  // The Huddle's own community never reads the other community's message.
+  expect(await sourceReads()).toEqual([]);
+});

@@ -30,16 +30,21 @@ import {
 } from "./model";
 
 export async function docsFixture(
-  options: { live?: boolean; artifactReadMode?: "compact" | "legacy" } = {},
+  options: {
+    live?: boolean;
+    artifactReadMode?: "compact" | "legacy";
+    /** Another community the same viewer has joined. */
+    community?: { origin: string; viewer: ReturnType<typeof keypair> };
+  } = {},
 ) {
   let live: LiveCallbacks | undefined;
   let liveChannels: readonly string[] = [];
-  const viewer = keypair(),
+  const viewer = options.community?.viewer ?? keypair(),
     relay = keypair(),
     carl = keypair(),
     ned = keypair(),
     sam = keypair();
-  const origin = "https://docs.example.test";
+  const origin = options.community?.origin ?? "https://docs.example.test";
   let tick = 1_790_000_000;
   let failArtifact = false,
     loseArtifactReceipt = false,

@@ -18,6 +18,10 @@ import type { Context } from "../../plugins/author";
 import { createTab, describe } from "./Tab";
 import { apply } from "./index";
 import { AttentionSonar } from "./AttentionSonar";
+import { createNavigationController } from "../../features/navigation/controller";
+import { createMemoryHistory } from "../../features/navigation/history";
+import { createJoinedLinks } from "../../features/navigation/joined-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 
 afterEach(cleanup);
 const viewer = "f".repeat(64);
@@ -1609,6 +1613,112 @@ it("shows a minimal activity timeline with full message and output previews", ()
     within(build).getByText("**second**", { selector: "pre" }),
   ).toBeTruthy();
   expect(within(build).queryByText("third", { selector: "pre" })).toBeNull();
+});
+
+it("opens a message link in an activity preview in the joined community it names", () => {
+  const author = "b".repeat(64);
+  const linked = "e".repeat(64);
+  const secondary = "https://secondary.example";
+  const agent = {
+    key: "membership-a",
+    pubkey: "a".repeat(64),
+    owner: viewer,
+    relay: origin,
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {},
+    attentionHistory: {
+      "watch/messages": {
+        events: [
+          {
+            id: "1".repeat(64),
+            at: 1,
+            author,
+            channel,
+            text: `See [the plan](${secondary}/open/message?channel=${channel}&id=${linked}).`,
+          },
+        ],
+      },
+    },
+    attention: {
+      "interest/release": {
+        slug: "interest/release",
+        value: { type: "interest", instructions: "Follow releases." },
+      },
+      "watch/messages": {
+        slug: "watch/messages",
+        value: {
+          type: "event",
+          name: "Release messages",
+          enabled: true,
+          interest_id: "release",
+          channels: [channel],
+          kinds: [9],
+          since: 0,
+        },
+      },
+    },
+  };
+  const list = { channels: [{ id: channel, name: "Releases" }] };
+  const profiles = new Map();
+  const snapshot = { status: "ready", running: [agent] };
+  const connection = {
+    status: "ready",
+    ...community,
+    session: {
+      channels: {
+        ensureList() {},
+        subscribeList: () => () => {},
+        list: () => list,
+      },
+      profiles: {
+        snapshot: () => profiles,
+        subscribe: () => () => {},
+        ensure: async () => {},
+      },
+      media: () => undefined,
+    },
+  };
+  const { navigation } = createNavigationController(createMemoryHistory());
+  const ctx = {
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+    },
+    relay: { snapshot: () => connection, subscribe: () => () => {} },
+    navigation,
+  } as unknown as Context;
+  const joined = createJoinedLinks({
+    snapshot: () => ({
+      viewer,
+      memberships: [
+        { id: origin, name: "Example" },
+        { id: secondary, name: "Secondary" },
+      ],
+    }),
+  });
+  render(
+    <JoinedLinksContext value={joined}>
+      {React.createElement(createTab(ctx), { agent: { key: "membership-a" } })}
+    </JoinedLinksContext>,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Details for Release messages" }),
+  );
+  fireEvent.click(screen.getByLabelText("Show activity for Release messages"));
+  const timeline = screen.getByRole("list", {
+    name: "Activity for Release messages",
+  });
+  fireEvent.click(timeline.querySelector("summary") as HTMLElement);
+  fireEvent.click(screen.getByRole("link", { name: "the plan" }));
+  expect(navigation.snapshot().entry.target).toMatchObject({
+    kind: "conversation",
+    scope: { viewer, communityOrigin: secondary },
+    channelId: channel,
+    messageId: linked,
+  });
 });
 
 it("keeps spoilers hidden in activity summaries", () => {

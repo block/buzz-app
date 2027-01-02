@@ -1,7 +1,12 @@
 import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { draftTeams, hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
-import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
+import {
+  linkedChatText,
+  linkedDraftKey,
+  readLinkedChat,
+  type LinkedChat,
+} from "./linked-chat";
 import {
   canonicalDetailsName,
   detailsDraftErrors,
@@ -288,10 +293,10 @@ function SoloDraftEditor({
   // Reconcile explicit route intent before the composer restores its pick.
   useState(() => prepareNamedAgentDraft(scope, `${draftKey}:new-draft`, agent));
   // Read the source live: starting the chat consumes it.
-  const linkedSource = useCallback(
-    () => (source ? readLinkedChat(scope, draftKey)?.link : undefined),
-    [source, scope, draftKey],
-  );
+  const linkedSource = useCallback(() => {
+    const stored = source && readLinkedChat(scope, draftKey);
+    return stored ? linkedChatText(stored, scope) : undefined;
+  }, [source, scope, draftKey]);
   const draftEdited = usePassThroughUntilDrafted(
     visit,
     session,
@@ -1048,7 +1053,7 @@ function SoloDraftEditor({
           draftKey: `${draftKey}:new-draft`,
           modelPicksKey: soloModelPicksKey(`${draftKey}:new-draft`),
           // The space ends the link, so typing after it writes prose.
-          initialDraft: source && `${source.link} `,
+          initialDraft: source && `${linkedChatText(source, scope)} `,
           locked: busy,
           disabled: busy || !available,
           onPending: setPreparing,

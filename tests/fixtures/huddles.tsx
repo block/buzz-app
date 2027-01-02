@@ -17,6 +17,7 @@ import type {
 } from "../../src/features/conversation/contracts";
 import {
   HuddleCard,
+  huddleTarget,
   parseHuddleTarget,
 } from "../../src/bundled/huddles/HuddleCard";
 import { huddleComposerExtensions } from "../../src/bundled/huddles/composer-extensions";
@@ -54,10 +55,28 @@ import type {
 import type { RelayData } from "../../src/features/relay/service";
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { Button } from "../../src/shared/design-system/ui/Button";
+import { Context } from "@deepseek-ai/cordis";
+import { provideNavigation } from "../../src/features/navigation/service";
+import { PagesService } from "../../src/features/pages/service";
+import { PanelsService } from "../../src/features/panels/service";
+import { createJoinedLinks } from "../../src/features/navigation/joined-links";
+import { JoinedLinksContext } from "../../src/features/navigation/JoinedLinksContext";
+import { keypair } from "../../src/features/relay/testing";
+import { huddleLinkOpener } from "../../src/bundled/huddles/link-opener";
+import { ChannelWorkspaceFixture } from "./channel-workspace";
+import { joinedCommunity } from "./joined-community";
 import "../../src/shared/styles/globals.css";
 
-const viewer = "ab".repeat(32),
+// `joined`: the viewer has also joined Secondary, and the saved Huddle
+// conversation is open with a message linking there and to a community the
+// viewer hasn't joined.
+const joined = new URLSearchParams(location.search).has("joined");
+const viewerKey = joined ? keypair() : undefined;
+const viewer = viewerKey?.pubkey ?? "ab".repeat(32),
   peer = "cd".repeat(32);
+const secondary = viewerKey
+  ? await joinedCommunity(viewerKey, "Found from the Huddle")
+  : undefined;
 const destination = {
   scope: `https://fixture.example:${viewer}`,
   relayUrl: "wss://fixture.example",
@@ -145,7 +164,9 @@ let discussionRows: ChannelMessage[] = [
     channelId: roomId,
     authorId: peer,
     createdAt: Math.floor(Date.now() / 1000),
-    content: "Let’s keep our notes here while we talk.",
+    content: secondary
+      ? `Notes: ${secondary.link("Secondary plan")} and ${secondary.link("Unknown plan", "https://elsewhere.example")}`
+      : "Let’s keep our notes here while we talk.",
     mentions: [],
     attachments: [],
     reactions: [],
@@ -153,6 +174,9 @@ let discussionRows: ChannelMessage[] = [
     participants: [],
   },
 ];
+/** What this community's session was asked to fetch. */
+const reads: string[] = [];
+const read = (...args: unknown[]) => reads.push(JSON.stringify(args));
 const discussionListeners = new Set<() => void>();
 const session = {
   ...store.session,
@@ -193,10 +217,12 @@ const session = {
       id === roomId
         ? { ...room, ...(endedAt ? { archived: true as const } : {}) }
         : channelList.channels.find((c) => c.id === id),
-    resolve: async () => {},
+    resolve: async (...args: unknown[]) => {
+      read("resolve", ...args);
+    },
     ensure: () => {},
     window: (id: string) =>
-      id === roomId
+      read("window", id) && id === roomId
         ? {
             channelId: id,
             status: "ready" as const,
@@ -207,6 +233,7 @@ const session = {
           }
         : store.session.channels.window(id),
     subscribeWindow: (id: string, listener: () => void) => {
+      read("subscribeWindow", id);
       if (id !== roomId)
         return store.session.channels.subscribeWindow(id, listener);
       discussionListeners.add(listener);
@@ -275,7 +302,10 @@ const session = {
       return messageId;
     },
   },
-  read: async () => (legacyRoom ? [lifecycleEvent(48101, startedAt)] : []),
+  read: async (...args: unknown[]) => {
+    read("read", ...args);
+    return legacyRoom ? [lifecycleEvent(48101, startedAt)] : [];
+  },
   media: (url: string) =>
     url.startsWith("https://fixture.example/media/") && url.endsWith(".png")
       ? "/tests/fixtures/design-system/assets/avatar.png"
@@ -286,8 +316,33 @@ const snapshot = {
   generation: 1,
   viewer,
   scope: destination.scope,
+  origin: "https://fixture.example",
   session,
 };
+const ctx = new Context();
+ctx.provide("pluginStatus", {
+  isActive: () => true,
+  subscribe: () => () => {},
+});
+const host = provideNavigation(ctx, undefined);
+const pages = new PagesService(ctx),
+  panels = new PanelsService(ctx);
+const joinedLinks = secondary
+  ? createJoinedLinks({
+      snapshot: () => ({
+        status: "ready" as const,
+        relayAvailable: true,
+        viewer,
+        selected: "https://fixture.example",
+        profile: { name: "", picture: "", about: "" },
+        memberships: [
+          { id: "https://fixture.example", name: "Fixture" },
+          { id: secondary.origin, name: "Secondary" },
+        ],
+        sync: { known: [], outbox: [] },
+      }),
+    })
+  : undefined;
 const relay: RelayData = {
   snapshot: () => snapshot,
   subscribe: () => () => {},
@@ -506,6 +561,11 @@ declare global {
       participants(keys: string[]): void;
       speak(peer: string, level?: number): void;
       disconnect(error?: string): void;
+      secondary?:
+        | { origin: string; channelId: string; messageId: string }
+        | undefined;
+      target(): unknown;
+      reads(): readonly string[];
       dispose(): Promise<void>;
     };
   }
@@ -549,7 +609,15 @@ window.huddleFixture = {
     receive({ type: "participants", participants }),
   disconnect: (error = "Huddle disconnected. You can join again.") =>
     receive({ type: "ended", error }),
+  secondary: secondary && {
+    origin: secondary.origin,
+    channelId: secondary.channelId,
+    messageId: secondary.messageId,
+  },
+  target: () => host.navigation.snapshot().entry.target,
+  reads: () => reads,
   dispose: async () => {
+    secondary?.dispose();
     stopRing();
     await huddles.dispose();
     await companion.dispose();
@@ -596,7 +664,13 @@ function Fixture() {
     () => windowWidth,
   );
   const [dm, setDm] = useState(false);
-  const [chatTarget, setChatTarget] = useState<string>();
+  const [chatTarget, setChatTarget] = useState<string | undefined>(
+    secondary ? huddleTarget(destination.channelId, roomId) : undefined,
+  );
+  const shown = useSyncExternalStore(
+    host.navigation.subscribe,
+    host.navigation.snapshot,
+  ).entry.target;
   const [membersOpen, setMembersOpen] = useState(false);
   const view = useSyncExternalStore(
     (listener) => {
@@ -724,10 +798,23 @@ function Fixture() {
                 close={() => setChatTarget(undefined)}
                 relay={relay}
                 channelContext={destination}
+                openLink={huddleLinkOpener(relay, host.navigation)}
               />
             </Panel>
           </aside>
         )}
+        {secondary &&
+          shown.kind === "conversation" &&
+          shown.scope.communityOrigin === secondary.origin && (
+            <aside aria-label="Secondary" style={{ height: 480 }}>
+              <ChannelWorkspaceFixture
+                relay={secondary.relay}
+                panels={panels}
+                pages={pages}
+                host={host}
+              />
+            </aside>
+          )}
         <header
           style={{ display: "flex", alignItems: "center", gap: 4, padding: 12 }}
         >
@@ -834,7 +921,9 @@ function Fixture() {
 const root = document.getElementById("root");
 if (root)
   createRoot(root).render(
-    <ToastProvider>
-      <Fixture />
-    </ToastProvider>,
+    <JoinedLinksContext value={joinedLinks}>
+      <ToastProvider>
+        <Fixture />
+      </ToastProvider>
+    </JoinedLinksContext>,
   );

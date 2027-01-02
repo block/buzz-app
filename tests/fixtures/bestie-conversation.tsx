@@ -6,6 +6,8 @@ import { ForwardMessageProvider } from "../../src/features/messages/ForwardMessa
 import { BestieConversation } from "../../src/bundled/bestie/BestieConversation";
 import { createNavigationController } from "../../src/features/navigation/controller";
 import { createMemoryHistory } from "../../src/features/navigation/history";
+import { createJoinedLinks } from "../../src/features/navigation/joined-links";
+import { JoinedLinksContext } from "../../src/features/navigation/JoinedLinksContext";
 import type { PageNavigation } from "../../src/features/navigation/service";
 import { createRelaySession } from "../../src/features/relay/session";
 import type { RelayData } from "../../src/features/relay/service";
@@ -31,12 +33,31 @@ const id = "11111111-1111-4111-8111-111111111111";
 const scope = `https://test.example:${viewer.pubkey}`;
 const search = new URLSearchParams(location.search);
 const long = search.has("long");
+// `joined`: the viewer has also joined Secondary, and Bestie links to a
+// message there, in the conversation and in a thread, and to a community the
+// viewer hasn't joined.
+const joined = search.has("joined");
+const secondary = {
+  origin: "https://secondary.example",
+  channelId: "22222222-2222-4222-8222-222222222222",
+  messageId: "e".repeat(64),
+};
+const named = (label: string, origin: string) =>
+  `[${label}](buzz://message?channel=${secondary.channelId}&id=${secondary.messageId}&relay=${encodeURIComponent(origin)})`;
 const roots = [
   "Planning the day",
   "A second conversation",
   "[View profile](https://profile.test/person)",
 ]
   .concat(long ? ["A fourth planning message"] : [])
+  .concat(
+    joined
+      ? [
+          named("Secondary plan", secondary.origin),
+          named("Unknown plan", "https://elsewhere.example"),
+        ]
+      : [],
+  )
   .map((text, index) =>
     message(
       viewer,
@@ -48,10 +69,18 @@ const roots = [
     ),
   );
 const replies = roots.map((root, index) =>
-  message(agent, id, `Reply ${index + 1}`, 1700000010 + index, [
-    ["e", root.id, "", "reply"],
-  ]),
+  message(
+    agent,
+    id,
+    joined && index === 0
+      ? `Reply 1 ${named("Secondary reply", secondary.origin)}`
+      : `Reply ${index + 1}`,
+    1700000010 + index,
+    [["e", root.id, "", "reply"]],
+  ),
 );
+// Every filter this community's relay was asked to read.
+const reads: string[] = [];
 // The agent's details message, whose brief holds back the rest.
 const findings = search.has("details")
   ? [
@@ -78,8 +107,9 @@ const owner = createRelaySession(
       sign: async (event) => signed(viewer, event),
       publish: async () => {},
     },
-    query: async (filters) =>
-      (
+    query: async (filters) => {
+      reads.push(JSON.stringify(filters));
+      return (
         await Promise.all(
           filters.map(async (filter) => {
             if (filter.thread_window)
@@ -128,7 +158,8 @@ const owner = createRelaySession(
             );
           }),
         )
-      ).flat(),
+      ).flat();
+    },
   },
   { outboxStorage: { load: () => [], save() {} } },
 );
@@ -205,8 +236,21 @@ Object.assign(window, {
     tabs: channelTabs(owner.session, navigator),
     channelId: id,
     rootIds: roots.map((root) => root.id),
+    reads,
+    secondary,
   },
 });
+const joinedLinks = joined
+  ? createJoinedLinks({
+      snapshot: () => ({
+        viewer: viewer.pubkey,
+        memberships: [
+          { id: "https://test.example", name: "Test" },
+          { id: secondary.origin, name: "Secondary" },
+        ],
+      }),
+    })
+  : undefined;
 function Fixture() {
   const { entry, attempt } = useSyncExternalStore(
     navigator.subscribe,
@@ -223,36 +267,38 @@ function Fixture() {
     complete: () => true,
   };
   return (
-    <ToastProvider>
-      <div
-        style={{
-          height: long ? "calc(100% - 66px)" : "100%",
-          overflow: "hidden",
-          color: "var(--text-standard)",
-        }}
-      >
-        <BestieConversation
+    <JoinedLinksContext value={joinedLinks}>
+      <ToastProvider>
+        <div
+          style={{
+            height: long ? "calc(100% - 66px)" : "100%",
+            overflow: "hidden",
+            color: "var(--text-standard)",
+          }}
+        >
+          <BestieConversation
+            session={owner.session}
+            scope={scope}
+            channel={verifiedChannel}
+            agent={{ pubkey: agent.pubkey, name: "Bestie" }}
+            icon={<RobotIcon size="1rem" />}
+            host={{ relay, panels, navigation: navigator }}
+            extensions={{ tools: contribution, inline: contribution }}
+            navigator={navigator}
+            navigation={navigation}
+          />
+        </div>
+        {/* Separate dialog owner: Bestie must supply its own action context. */}
+        <ForwardMessageProvider
           session={owner.session}
           scope={scope}
-          channel={verifiedChannel}
-          agent={{ pubkey: agent.pubkey, name: "Bestie" }}
-          icon={<RobotIcon size="1rem" />}
-          host={{ relay, panels, navigation: navigator }}
-          extensions={{ tools: contribution, inline: contribution }}
-          navigator={navigator}
-          navigation={navigation}
-        />
-      </div>
-      {/* Separate dialog owner: Bestie must supply its own action context. */}
-      <ForwardMessageProvider
-        session={owner.session}
-        scope={scope}
-        navigation={navigator}
-        renderDialog
-      >
-        {null}
-      </ForwardMessageProvider>
-    </ToastProvider>
+          navigation={navigator}
+          renderDialog
+        >
+          {null}
+        </ForwardMessageProvider>
+      </ToastProvider>
+    </JoinedLinksContext>
   );
 }
 const root = document.getElementById("root");

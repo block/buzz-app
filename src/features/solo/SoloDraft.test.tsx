@@ -4133,6 +4133,46 @@ it("types prose after a seeded source link instead of extending it", async () =>
   await userEvent.keyboard("Investigate");
   expect(input.value).toBe(`${source.link} Investigate`);
 });
+it("seeds a source link that names its community and sends it", async () => {
+  const t = setup();
+  const scope = `https://relay.test:${"f".repeat(64)}`;
+  const linkedId = "22222222-2222-4222-8222-222222222222";
+  const source: LinkedChat = {
+    channelId: "design",
+    link: `buzz://message?channel=design&id=${"c".repeat(64)}`,
+  };
+  writeView(scope, linkedDraftKey(linkedId), source);
+  render(
+    <SoloDraft
+      session={t.session}
+      scope={scope}
+      linkedId={linkedId}
+      source={source}
+      extensions={withPill}
+      onStarted={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  const shared = `https://relay.test/open/message?channel=design&id=${"c".repeat(64)}`;
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+    `${shared} `,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  // The relay receives the HTTPS link for the agent, in the chat it started.
+  await waitFor(() =>
+    expect(t.messages.send).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining(shared),
+      ["a".repeat(64)],
+    ),
+  );
+  const [chat] = t.channelWrites.start.mock.calls[0] ?? [];
+  expect(t.messages.send).toHaveBeenCalledWith(
+    chat,
+    expect.stringContaining(shared),
+    ["a".repeat(64)],
+  );
+});
 it("starting again from a sent source seeds its link and the pill's default agent again", async () => {
   const t = setup();
   const linkedId = "22222222-2222-4222-8222-222222222222";

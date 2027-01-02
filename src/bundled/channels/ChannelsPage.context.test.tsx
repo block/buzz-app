@@ -305,6 +305,10 @@ async function channelsPage({
       else ({ rerender } = render(view(navigation)));
       shown = navigation;
     },
+    /** Messages that reach the relay after the device saved alpha's head. */
+    arrive(...events: RelayEvent[]) {
+      alpha.push(...events);
+    },
     /** Hand off to a live session in the same generation, as reconnecting
      * does once it has loaded the list and alpha's head. */
     async connect() {
@@ -533,6 +537,24 @@ it("shows a cached session's rows, then seeks beside them once it connects", asy
       .some((body) => body.holding),
   ).toBe(false);
   expect(timeline("alpha")).toBe(list);
+});
+
+it("hands a saved message the live head dropped to the exact reader once the relay connects", async () => {
+  const h = await channelsPage({ cached: true });
+  const saved = fixture.newer.at(-1);
+  if (!saved) throw new Error("No saved message");
+  h.go(h.visit(h.target("alpha", { messageId: saved.id }), "visit"));
+  await act(flush);
+  // Offline, the saved timeline shows it; no reader opens over it.
+  expect(screen.queryByText(saved.content)).toBeNull();
+  // More than a live head of messages arrived since the device saved it.
+  h.arrive(
+    ...Array.from({ length: 120 }, (_, index) =>
+      message(keypair(), "alpha", `Arrived ${index}`, 1_700_001_000 + index),
+    ),
+  );
+  await h.connect();
+  expect(await screen.findByText(saved.content)).toBeInTheDocument();
 });
 
 it("keeps channel settings opened from cached content through live hydration", async () => {

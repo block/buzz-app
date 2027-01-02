@@ -1,5 +1,5 @@
 import type { AddedTool } from "../../buzz-mcp/session-tools";
-import { parseBuzzLink } from "../../features/navigation/buzz-links";
+import { ownBuzzLink } from "../../buzz-mcp/own-link";
 import { messagePreview } from "../../features/notifications/content";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import { channelRowChannel, hasMember } from "../../features/relay/membership";
@@ -84,7 +84,7 @@ export function savedItemAddTool(
         throw new Error(`label must be one of ${LABELS.join(", ")}.`);
       const link =
         typeof messageUrl === "string"
-          ? parseBuzzLink(messageUrl, client.communityOrigin)
+          ? ownBuzzLink(messageUrl, client.communityOrigin)
           : null;
       const message =
         link?.format === "legacy" && link.messageId ? link : undefined;

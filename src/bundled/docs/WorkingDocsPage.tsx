@@ -1,6 +1,7 @@
 import { PAGE_ID, PLUGIN_ID } from "./links";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,6 +17,11 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 import { searchDebounce } from "../../shared/search-debounce";
 import { avatarMedia } from "../../shared/avatar-source";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import {
+  openJoinedLink,
+  type JoinedLinks,
+} from "../../features/navigation/joined-links";
 import { targetKey } from "../../features/navigation/targets";
 import {
   docKey,
@@ -63,18 +69,25 @@ import {
 
 export type DocsOwner = (session: RelaySession) => DocsWorkspace;
 
+/** A document's Buzz link: in its own community, or in another joined
+ * community it names. */
 function openBuzzLink(
   navigator: Navigation | undefined,
   session: RelaySession,
   url: string,
+  joinedLinks: JoinedLinks | undefined,
 ) {
-  const target = buzzLinkTarget(url, {
-    viewer: session.viewer ?? "",
-    communityOrigin: session.scope.replace(/:[0-9a-f]{64}$/, ""),
+  if (!navigator) return false;
+  const viewer = session.viewer ?? "";
+  return openJoinedLink(joinedLinks, navigator, url, viewer, () => {
+    const target = buzzLinkTarget(url, {
+      viewer,
+      communityOrigin: session.scope.replace(/:[0-9a-f]{64}$/, ""),
+    });
+    if (!target) return false;
+    void navigator.open(target);
+    return true;
   });
-  if (!navigator || !target) return false;
-  void navigator.open(target);
-  return true;
 }
 export function WorkingDocsPage({
   communities,
@@ -175,6 +188,7 @@ export function WorkingDocsCommunity({
   relay?: RelayData;
   navigator?: Navigation;
 }) {
+  const joinedLinks = useContext(JoinedLinksContext);
   const request = relay
     ? navigation?.forSession(relay, relay.snapshot())
     : undefined;
@@ -537,7 +551,7 @@ export function WorkingDocsCommunity({
                   }
                   onOpen={open}
                   onOpenLink={(url) =>
-                    openBuzzLink(navigator, workspace.session, url)
+                    openBuzzLink(navigator, workspace.session, url, joinedLinks)
                   }
                   onUnavailable={(missing) => {
                     newDocHandoffs.current.delete(key);
@@ -627,6 +641,7 @@ function DocPanelContents({
   context: PanelProps["context"];
 }) {
   const [title, setTitle] = useState("Doc");
+  const joinedLinks = useContext(JoinedLinksContext);
   const requestedEdit = initial.edit !== false;
   const [view, setView] = useState<DocumentView>(() => ({
     edit: requestedEdit,
@@ -701,7 +716,9 @@ function DocPanelContents({
         onUnavailable={() => setTitle("Doc")}
         onOpen={open}
         onOpenInDocs={showInDocs}
-        onOpenLink={(url) => openBuzzLink(navigator, workspace.session, url)}
+        onOpenLink={(url) =>
+          openBuzzLink(navigator, workspace.session, url, joinedLinks)
+        }
       />
     </div>
   );

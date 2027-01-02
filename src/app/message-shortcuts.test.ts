@@ -148,6 +148,6 @@ it("quotes selected message text with Q only when its composer can take it", () 
   expect(press("q")).toBe(true);
   expect(controller.quote).toHaveBeenCalledExactlyOnceWith(
     '<div data-buzz-copy="timeline">One</div>',
-    [`buzz://message?channel=general&id=${id}`],
+    [`https://relay.test/open/message?channel=general&id=${id}`],
   );
 });

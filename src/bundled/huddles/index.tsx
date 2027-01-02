@@ -4,8 +4,6 @@ import {
 } from "../../features/huddle/remote-dm-voice";
 import { dmVoiceAgent } from "../../features/huddle/dm-agent";
 import { createHuddleVoices } from "../../features/huddle/voice";
-import { buzzLinkTarget } from "../../features/navigation/buzz-links";
-import { openFromPanel } from "../../features/panels/opening-pane";
 import { createHuddleRing } from "../../features/huddle/ring";
 import type { PluginModule } from "../../plugins/api";
 import { nativeHuddles } from "../../features/huddle/bridge";
@@ -19,6 +17,7 @@ import { HuddleCapsule } from "./HuddleCapsule";
 import { HuddleLauncher, SoloHuddleMenu } from "./HuddleLauncher";
 import { HuddleCard, huddleTarget, parseHuddleTarget } from "./HuddleCard";
 import { HuddlePanel } from "./HuddlePanel";
+import { huddleLinkOpener } from "./link-opener";
 
 export const inject = [
   "panels",
@@ -49,18 +48,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   );
   provideHuddleStatus(ctx, huddles);
   const stopRing = createHuddleRing(huddles);
-  // The Huddle window has no pane; the side column's panel passes its own.
-  const openLink = (url: string, pane?: "main" | "side") => {
-    const connection = ctx.relay.snapshot();
-    if (!connection.viewer || !connection.origin) return false;
-    const target = buzzLinkTarget(url, {
-      viewer: connection.viewer,
-      communityOrigin: connection.origin,
-    });
-    if (!target) return false;
-    openFromPanel(ctx.navigation, target, pane);
-    return true;
-  };
+  const openLink = huddleLinkOpener(ctx.relay, ctx.navigation);
   const companion = createHuddleWindow(
     huddles,
     ctx.relay,

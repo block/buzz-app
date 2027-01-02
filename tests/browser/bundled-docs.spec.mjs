@@ -1074,3 +1074,48 @@ test("compact search temporarily replaces the Docs actions", async ({
   ).toBeFocused();
   await expect(views).toBeVisible();
 });
+
+test("a doc's link naming another joined community opens its message there", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/bundled-docs.html?joined");
+  // The fixture publishes its metadata before it renders the page.
+  const handoff = page.getByRole("link", { name: "Secondary handoff" });
+  await expect(handoff).toBeVisible();
+  const shown = () => page.evaluate(() => window.docsFixture.target());
+  const secondary = await page.evaluate(() => window.docsFixture.secondary);
+  await handoff.click();
+  const doc = page.getByRole("article", { name: "Secondary handoff" });
+  await doc.getByRole("combobox", { name: "Doc mode" }).click();
+  await page.getByRole("option", { name: "Viewing", exact: true }).click();
+  // A community the viewer hasn't joined opens nothing.
+  const unknown = doc.getByRole("link", { name: "Unknown plan", exact: true });
+  await expect(unknown).toHaveAttribute("aria-disabled", "true");
+  await unknown.click({ force: true });
+  await expect.poll(shown).toMatchObject({ kind: "page" });
+  const link = doc.getByRole("link", { name: "Secondary plan", exact: true });
+  await expect(link).not.toHaveAttribute("aria-disabled", "true");
+  const sourceReads = () =>
+    page.evaluate(
+      ({ channelId, messageId }) =>
+        window.docsFixture
+          .reads()
+          .filter(
+            (filters) =>
+              filters.includes(channelId) || filters.includes(messageId),
+          ),
+      secondary,
+    );
+  await link.hover();
+  expect(await sourceReads()).toEqual([]);
+  await link.click();
+  await expect.poll(shown).toMatchObject({
+    kind: "conversation",
+    scope: { communityOrigin: secondary.origin },
+    channelId: secondary.channelId,
+    messageId: secondary.messageId,
+  });
+  await expect(page.getByText("Found from Docs").first()).toBeVisible();
+  // The doc's own community never reads the other community's message.
+  expect(await sourceReads()).toEqual([]);
+});

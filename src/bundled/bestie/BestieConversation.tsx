@@ -1,6 +1,7 @@
 import { viewerMember } from "../../features/relay/membership";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -22,6 +23,8 @@ import {
   transcriptPanel,
 } from "../channels/placement";
 import { openFromTab } from "../../features/panels/opening-pane";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import { openJoinedLink } from "../../features/navigation/joined-links";
 import {
   historyPanel,
   useConversationTabs,
@@ -317,15 +320,19 @@ export function BestieConversation({
       }),
     );
   };
+  const joinedLinks = useContext(JoinedLinksContext);
   const openLink = (url: string, pane?: "main" | "side") => {
-    if (!session.viewer) return false;
-    const target = buzzLinkTarget(url, {
-      viewer: session.viewer,
-      communityOrigin: scope.slice(0, -65),
+    const viewer = session.viewer;
+    if (!viewer || !ownsCurrentVisit()) return false;
+    return openJoinedLink(joinedLinks, navigator, url, viewer, () => {
+      const target = buzzLinkTarget(url, {
+        viewer,
+        communityOrigin: scope.slice(0, -65),
+      });
+      if (!target) return false;
+      openFromTab(navigator, target, pane);
+      return true;
     });
-    if (!target || !ownsCurrentVisit()) return false;
-    openFromTab(navigator, target, pane);
-    return true;
   };
   const secondary = useConversationTabs({
     state,

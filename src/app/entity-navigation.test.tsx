@@ -457,6 +457,41 @@ it("keeps a malformed launch link on the start page when the catalog turning Inb
   });
 });
 
+it("refuses a launch link naming an unjoined community in Personal space with the notice, leaving the visit", async () => {
+  let release = () => {};
+  const identity = new Promise<void>((resolve) => (release = resolve));
+  const { current } = bindCommunityLinks(
+    null,
+    async () => [
+      `buzz://message?channel=general&id=${"a".repeat(64)}&relay=${encodeURIComponent("https://unjoined.example")}`,
+    ],
+    identity,
+  );
+  await waitFor(() => expect(current.plugins.startup()).not.toBe("loading"));
+  const before = current.navigation.snapshot();
+  release();
+  const notice = await screen.findByRole("dialog", {
+    name: "You haven’t joined this community",
+  });
+  expect(notice).toHaveTextContent(
+    "This link opens in unjoined.example. Ask whoever shared it for an invite.",
+  );
+  // Personal space stays on screen: no visit, failure or Retry for the link.
+  expect(current.navigation.snapshot()).toMatchObject({
+    status: "opened",
+    entry: {
+      id: before.entry.id,
+      target: { kind: "page", pluginId: "buzz.channels", pageId: "channels" },
+    },
+    canGoForward: false,
+  });
+  expect(current.navigation.snapshot().ingress).toBeUndefined();
+  expect(current.navigation.snapshot().entry.target).not.toHaveProperty(
+    "scope",
+  );
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
 it("a malformed link in a running app retires an earlier link's Try again", async () => {
   const queue: string[] = [];
   const { current, ping } = bindCommunityLinks(origin, async () =>

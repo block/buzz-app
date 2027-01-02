@@ -14,6 +14,12 @@ export const BUZZ_HELP_PROMPT = productHelp.trim();
 export const SOLO_CHAT_HINT =
   "start a Solo chat with channel_create solo; solo_worker tools act only on workers an owner authorized you to run";
 
+/** How to cite a message where people outside its community read, for the
+ * server instructions: `send` and `search` return links naming the community's
+ * host, and AGENTS.md allows only opaque IDs in public places. */
+export const PUBLIC_CITATION_HINT =
+  "In public PRs, GitHub comments and checked-in docs, cite a Buzz message as buzz://message?channel=<channel>&id=<event> with only those IDs, not the HTTPS link the tools return";
+
 /** The turn instruction for a conversation whose messages stay at the
  * channel's top level; the tools refuse a reply into a thread there. */
 export const TOP_LEVEL_PROMPT =

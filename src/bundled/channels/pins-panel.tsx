@@ -37,6 +37,8 @@ import { useReferenceDirectory } from "../../features/messages/ReferenceText";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import { openJoinedLink } from "../../features/navigation/joined-links";
 import {
   usePinnedMessages,
   usePinnedRows,
@@ -362,6 +364,7 @@ export function registerPins(ctx: Context) {
   function Panel({ channelContext, close, context }: PanelProps) {
     const state = useSyncExternalStore(ctx.relay.subscribe, ctx.relay.snapshot);
     const pane = useContext(PanelPane);
+    const joinedLinks = useContext(JoinedLinksContext);
     const ready =
       !!channelContext &&
       state.status === "ready" &&
@@ -377,16 +380,24 @@ export function registerPins(ctx: Context) {
               scope={state.scope}
               extensions={ctx.conversation}
               context={context}
-              openLink={(url) => {
-                const target = buzzLinkTarget(url, {
-                  viewer: state.viewer ?? "",
-                  communityOrigin: state.origin ?? "",
-                });
-                if (!target) return false;
-                close();
-                openFromPanel(ctx.navigation, target, pane);
-                return true;
-              }}
+              openLink={(url) =>
+                openJoinedLink(
+                  joinedLinks,
+                  ctx.navigation,
+                  url,
+                  state.viewer ?? "",
+                  () => {
+                    const target = buzzLinkTarget(url, {
+                      viewer: state.viewer ?? "",
+                      communityOrigin: state.origin ?? "",
+                    });
+                    if (!target) return false;
+                    close();
+                    openFromPanel(ctx.navigation, target, pane);
+                    return true;
+                  },
+                )
+              }
               open={(row) => {
                 // Go to message leaves the list, so it follows the channel's
                 // thread-opening setting instead of staying in the side pane.

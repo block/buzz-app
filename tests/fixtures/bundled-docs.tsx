@@ -37,6 +37,9 @@ import type { ComponentType } from "react";
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { Dialog } from "../../src/shared/design-system/ui/Dialog";
 import { ChannelWorkspaceFixture } from "./channel-workspace";
+import { createJoinedLinks } from "../../src/features/navigation/joined-links";
+import { JoinedLinksContext } from "../../src/features/navigation/JoinedLinksContext";
+import { joinedCommunity } from "./joined-community";
 import "../../src/shared/styles/globals.css";
 
 const params = new URLSearchParams(location.search);
@@ -81,6 +84,17 @@ if (artifactReadMode) {
       n === 24 ? `${body}Search marker: quartz-lantern` : body,
     );
 }
+// `joined`: the viewer has also joined Secondary, and a doc links to a message
+// there and to a community the viewer hasn't joined.
+const joined = params.has("joined");
+const secondary = joined
+  ? await joinedCommunity(f.viewer, "Found from Docs")
+  : undefined;
+if (secondary)
+  f.seed(
+    "Secondary handoff",
+    `# Secondary handoff\n\n${secondary.link("Secondary plan")}\n\n${secondary.link("Unknown plan", "https://elsewhere.example")}`,
+  );
 const general = "00000001-1111-4111-8111-111111111111";
 f.channels.set(general, {
   id: general,
@@ -159,7 +173,10 @@ const communitySnapshot = {
   viewer: f.viewer.pubkey,
   selected: f.origin,
   profile: { name: "", picture: "", about: "" },
-  memberships: [{ id: f.origin, name: "Docs fixture" }],
+  memberships: [
+    { id: f.origin, name: "Docs fixture" },
+    ...(secondary ? [{ id: secondary.origin, name: "Secondary" }] : []),
+  ],
   sync: { known: [], outbox: [] },
 };
 ctx.provide("communityReader", {
@@ -198,6 +215,13 @@ Object.assign(window, {
     research,
     agentDoc,
     artifactReads: f.artifactReads.snapshot,
+    secondary: secondary && {
+      origin: secondary.origin,
+      channelId: secondary.channelId,
+      messageId: secondary.messageId,
+    },
+    target: () => host.navigation.snapshot().entry.target,
+    reads: () => f.queries.map((filters) => JSON.stringify(filters)),
     holdSaveReceipt() {
       pendingReceipt = new Promise((resolve) => {
         releaseReceipt = resolve;
@@ -302,6 +326,9 @@ function ArtifactReadCounts() {
     </section>
   );
 }
+const joinedLinks = joined
+  ? createJoinedLinks({ snapshot: () => communitySnapshot })
+  : undefined;
 function Fixture() {
   const navigation = useSyncExternalStore(
     host.navigation.subscribe,
@@ -316,6 +343,12 @@ function Fixture() {
   const entries = useSyncExternalStore(pages.subscribe, pages.snapshot);
   const Entry = entries.find((entry) => entry.id === "docs")?.component;
   const target = navigation.entry.target;
+  const shownRelay =
+    secondary &&
+    target.kind === "conversation" &&
+    target.scope.communityOrigin === secondary.origin
+      ? secondary.relay
+      : relay;
   const cards = useSyncExternalStore(settings.subscribe, settings.snapshot);
   const SettingsCard =
     target.kind === "settings"
@@ -331,83 +364,89 @@ function Fixture() {
     return binding.dispose;
   }, [navigation.attempt, SettingsCard]);
   return (
-    <ToastProvider>
-      <div
-        style={{
-          height: "100dvh",
-          display: "flex",
-          flexDirection: "column",
-          padding: "1rem",
-          gap: "0.75rem",
-        }}
-      >
-        <nav
-          aria-label="Fixture navigation"
-          style={{ display: "flex", gap: "1rem" }}
+    <JoinedLinksContext value={joinedLinks}>
+      <ToastProvider>
+        <div
+          style={{
+            height: "100dvh",
+            display: "flex",
+            flexDirection: "column",
+            padding: "1rem",
+            gap: "0.75rem",
+          }}
         >
-          <button
-            type="button"
-            onClick={() => {
-              void host.navigation.open(docsTarget);
-            }}
+          <nav
+            aria-label="Fixture navigation"
+            style={{ display: "flex", gap: "1rem" }}
           >
-            Docs browser
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void host.navigation.open({
-                version: 1,
-                kind: "conversation",
-                scope: docsTarget.scope,
-                channelId: general,
-              });
-            }}
-          >
-            Conversation
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void host.navigation.open({
-                version: 1,
-                kind: "settings",
-                section: "buzz.docs/settings",
-              });
-            }}
-          >
-            Docs settings
-          </button>
-        </nav>
-        {artifactReadMode && <ArtifactReadCounts />}
-        {SettingsCard && (
-          <Dialog
-            open
-            title="Settings"
-            closeLabel="Close Settings"
-            onOpenChange={(open) => {
-              if (!open) host.navigation.back();
-            }}
-          >
-            <SettingsCard active={() => true} />
-          </Dialog>
-        )}
-        <main style={{ flex: 1, minHeight: 0 }}>
-          <div hidden={selected !== "docs"} style={{ height: "100%" }}>
-            {Entry && <RoutedDocs Entry={Entry} />}
-          </div>
-          <div hidden={selected !== "conversation"} style={{ height: "100%" }}>
-            <ChannelWorkspaceFixture
-              extensions={conversation}
-              relay={relay}
-              panels={panels}
-              pages={pages}
-              host={host}
-            />
-          </div>
-        </main>
-      </div>
-    </ToastProvider>
+            <button
+              type="button"
+              onClick={() => {
+                void host.navigation.open(docsTarget);
+              }}
+            >
+              Docs browser
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void host.navigation.open({
+                  version: 1,
+                  kind: "conversation",
+                  scope: docsTarget.scope,
+                  channelId: general,
+                });
+              }}
+            >
+              Conversation
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void host.navigation.open({
+                  version: 1,
+                  kind: "settings",
+                  section: "buzz.docs/settings",
+                });
+              }}
+            >
+              Docs settings
+            </button>
+          </nav>
+          {artifactReadMode && <ArtifactReadCounts />}
+          {SettingsCard && (
+            <Dialog
+              open
+              title="Settings"
+              closeLabel="Close Settings"
+              onOpenChange={(open) => {
+                if (!open) host.navigation.back();
+              }}
+            >
+              <SettingsCard active={() => true} />
+            </Dialog>
+          )}
+          <main style={{ flex: 1, minHeight: 0 }}>
+            <div hidden={selected !== "docs"} style={{ height: "100%" }}>
+              {Entry && <RoutedDocs Entry={Entry} />}
+            </div>
+            <div
+              hidden={selected !== "conversation"}
+              style={{ height: "100%" }}
+            >
+              <ChannelWorkspaceFixture
+                key={shownRelay === relay ? "docs" : "secondary"}
+                extensions={conversation}
+                relay={shownRelay}
+                panels={panels}
+                pages={pages}
+                host={host}
+              />
+            </div>
+          </main>
+        </div>
+      </ToastProvider>
+    </JoinedLinksContext>
   );
 }
 const root = document.getElementById("root");
@@ -421,4 +460,5 @@ window.addEventListener("pagehide", () => {
   void scope.dispose();
   void ctx.fiber.dispose();
   f.dispose();
+  secondary?.dispose();
 });

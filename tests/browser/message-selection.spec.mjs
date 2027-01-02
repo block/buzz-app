@@ -231,7 +231,7 @@ for (const [scheme, width, scale] of [
       input.locator(":scope > p:first-child [data-source]").first(),
     ).toHaveAttribute(
       "data-source",
-      `buzz://message?channel=alpha&id=${message.id}`,
+      `https://primary.example/open/message?channel=alpha&id=${message.id}`,
     );
     await expect(input.locator(":scope > p:first-child")).toHaveText(
       /^From .+:$/,

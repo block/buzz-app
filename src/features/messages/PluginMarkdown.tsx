@@ -16,6 +16,8 @@ import type { RelaySession } from "../relay/session";
 import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
 import { splitPartition } from "../relay/partition";
 import { openFromPanel, PanelPane } from "../panels/opening-pane";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
+import { openJoinedLink } from "../navigation/joined-links";
 
 /** Host document rendering with optional local link handling before host navigation. */
 export type MarkdownProps = {
@@ -48,6 +50,7 @@ export function PluginMarkdown({
   // In a panel, the link opens from the pane the panel is in.
   const pane = useContext(PanelPane);
   const hostOpener = useHostTargetOpener();
+  const joinedLinks = useContext(JoinedLinksContext);
   return plain ? (
     <MarkdownSource content={content} />
   ) : (
@@ -66,10 +69,18 @@ export function PluginMarkdown({
             ? splitPartition(session.scope)
             : undefined;
           if (!scope?.viewer || !navigation) return false;
-          const target = buzzLinkTarget(url, scope);
-          if (!target) return false;
-          openFromPanel(navigation, target, pane);
-          return true;
+          return openJoinedLink(
+            joinedLinks,
+            navigation,
+            url,
+            scope.viewer,
+            () => {
+              const target = buzzLinkTarget(url, scope);
+              if (!target) return false;
+              openFromPanel(navigation, target, pane);
+              return true;
+            },
+          );
         },
       }}
     />

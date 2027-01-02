@@ -36,19 +36,31 @@ export function useFallbackDue(
   return status === "failed" || (status === "loading" && (failing || late));
 }
 
-/** Draws the part of `image` that covers the canvas's box, at the screen's
- * resolution but never above the image's own. False if it can't be drawn. */
-function draw(image: HTMLImageElement, canvas: HTMLCanvasElement) {
+/** Draws the part of `image` that covers the canvas's box, cropped about its
+ * centre or from its top left, or all of it for `contain`, at the screen's resolution but never above the image's own. False
+ * if it can't be drawn. */
+function draw(
+  image: HTMLImageElement,
+  canvas: HTMLCanvasElement,
+  fit: "cover" | "contain",
+  position: "center" | "top left",
+) {
   const { clientWidth, clientHeight } = canvas;
   const context = canvas.getContext("2d");
   if (!context) return false;
-  const ratio = clientHeight / clientWidth;
   const { naturalWidth, naturalHeight } = image;
   // An SVG may have no size of its own; it fills the canvas.
   const sized = naturalWidth > 0 && naturalHeight > 0;
+  // A contained picture keeps its own shape; CSS `object-fit` places it.
+  const whole = fit === "contain" && sized;
+  const ratio = whole
+    ? naturalHeight / naturalWidth
+    : clientHeight / clientWidth;
   const width = sized ? Math.min(naturalWidth, naturalHeight / ratio) : 0;
   const height = width * ratio;
-  const shown = clientWidth * window.devicePixelRatio;
+  const shown =
+    (whole ? Math.min(clientWidth, clientHeight / ratio) : clientWidth) *
+    window.devicePixelRatio;
   const scaled = sized ? Math.min(shown, width) : shown;
   canvas.width = Math.max(1, Math.round(scaled));
   canvas.height = Math.max(1, Math.round(scaled * ratio));
@@ -57,8 +69,8 @@ function draw(image: HTMLImageElement, canvas: HTMLCanvasElement) {
     if (sized)
       context.drawImage(
         image,
-        (naturalWidth - width) / 2,
-        (naturalHeight - height) / 2,
+        position === "center" ? (naturalWidth - width) / 2 : 0,
+        position === "center" ? (naturalHeight - height) / 2 : 0,
         width,
         height,
         0,
@@ -79,10 +91,19 @@ export function StillFrame({
   src,
   fallback,
   loading,
+  fit = "cover",
+  position = "center",
+  onFail,
 }: {
   src: string;
   fallback?: ReactNode;
   loading?: "eager" | "lazy" | undefined;
+  /** As the canvas's CSS `object-fit`. */
+  fit?: "cover" | "contain";
+  /** As CSS `object-position`, for `cover`. */
+  position?: "center" | "top left";
+  /** The picture couldn't be loaded or drawn. */
+  onFail?: () => void;
 }) {
   const { status, failing, image } = useReadyImage(src, loading);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -113,7 +134,7 @@ export function StillFrame({
         return;
       width = clientWidth;
       height = clientHeight;
-      setDrawn(draw(picture, target));
+      setDrawn(draw(picture, target, fit, position));
     };
     update();
     const observer =
@@ -126,7 +147,13 @@ export function StillFrame({
       // Browsers can hold a dropped canvas's pixels for a while.
       target.width = 0;
     };
-  }, [status, ref]);
+  }, [status, ref, fit, position]);
+  const failed = status === "failed" || drawn === false;
+  const report = useRef(onFail);
+  report.current = onFail;
+  useEffect(() => {
+    if (failed) report.current?.();
+  }, [failed]);
   return (
     <>
       {drawn === undefined && status !== "failed" && (

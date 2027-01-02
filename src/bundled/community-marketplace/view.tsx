@@ -1,3 +1,4 @@
+import { ListingPicture } from "../../features/marketplace/ListingPicture";
 import { installedPluginsTarget } from "../../features/marketplace/installed-plugins";
 import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -254,7 +255,12 @@ export function createViews(
     const [failed, setFailed] = useState(false);
     if (src && !failed)
       return (
-        <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+        <ListingPicture
+          key={src}
+          src={src}
+          position="top left"
+          onFail={() => setFailed(true)}
+        />
       );
     const initials = listing.name
       .split(/\s+/)

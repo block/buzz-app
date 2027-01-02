@@ -1449,7 +1449,10 @@ it("closes a removed DM's menu and focuses its neighbor before the exit ends", a
   expect(bob).toHaveFocus();
 });
 
-it("opens an Activity mention at its message, with no thread root", async () => {
+it.each([
+  ["as a top-level message, placed by its replies", undefined],
+  ["where it is placed, as a reply whose root is unknown", true as const],
+])("opens an Activity mention %s", async (_, rootUnknown) => {
   const message = "e".repeat(64);
   const h = fixture();
   const mention = {
@@ -1458,6 +1461,7 @@ it("opens an Activity mention at its message, with no thread root", async () => 
     authorId: "b".repeat(64),
     preview: "Can you sign off?",
     createdAt: 1,
+    rootUnknown,
   };
   // Stable per channel, as external-store snapshots must be.
   const snapshots = new Map(
@@ -1518,8 +1522,10 @@ it("opens an Activity mention at its message, with no thread root", async () => 
       messageId: message,
     }),
   );
-  expect(vi.mocked(h.navigator.open).mock.lastCall?.[0]).not.toHaveProperty(
-    "threadRootId",
+  const target = vi.mocked(h.navigator.open).mock.lastCall?.[0];
+  expect(target).not.toHaveProperty("threadRootId");
+  expect(target && "context" in target ? target.context : undefined).toBe(
+    rootUnknown ? undefined : "message",
   );
 });
 

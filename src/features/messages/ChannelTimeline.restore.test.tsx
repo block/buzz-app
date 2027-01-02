@@ -3876,6 +3876,23 @@ it.each([
   expect(navigation.complete).toHaveBeenCalledWith({ status: "opened" });
 });
 
+it("a linked message that arrives after the person moved on leaves their focus", async () => {
+  const h = linkVisits();
+  const link = { ...h.visit("link", h.linked.id), interrupted: true };
+  h.show(link, { ...h.window, rows: h.window.rows.slice(1) });
+  await h.settle();
+  h.history.focus();
+  const held = document.activeElement;
+  expect(held).not.toBe(document.body);
+  h.show(link);
+  await h.settle();
+  expect(
+    vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts,
+  ).toContain(h.row(h.linked.id));
+  expect(document.activeElement).toBe(held);
+  expect(link.complete).toHaveBeenCalledWith({ status: "opened" });
+});
+
 it("records a link's place only once its visit was presented", async () => {
   const h = linkVisits();
   h.show();

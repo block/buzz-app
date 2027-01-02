@@ -3,6 +3,7 @@ import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PagePreviewProps } from "../../features/pages/service";
+import { rootlessOpening } from "../../features/conversation/exact-opening";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { useRelayConnection } from "../../features/relay/react";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
@@ -270,8 +271,17 @@ function InboxPreviewCard({
             channelId: row.item.channelId,
             messageId: row.item.message.id,
             rootId: row.item.message.threadRootId,
+            rootUnknown: undefined,
           }
-        : row.item;
+        : {
+            ...row.item,
+            // A thread's row can resume at the root itself, which names none.
+            rootId:
+              row.item.rootId ??
+              (row.item.target.kind === "thread"
+                ? row.item.target.rootId
+                : undefined),
+          };
     close();
     void navigator.open({
       version: 1,
@@ -280,10 +290,9 @@ function InboxPreviewCard({
       channelId: item.channelId,
       messageId: item.messageId,
       // A page may claim the thread, as it may a link to it.
-      ...(item.rootId && {
-        threadRootId: item.rootId,
-        messageLink: "thread" as const,
-      }),
+      ...(item.rootId
+        ? { threadRootId: item.rootId, messageLink: "thread" as const }
+        : rootlessOpening(item)),
     });
   };
   return (

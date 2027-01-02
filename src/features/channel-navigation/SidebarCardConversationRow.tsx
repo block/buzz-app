@@ -29,7 +29,10 @@ import { useChannelReadAction } from "../../bundled/channels/useChannelReadActio
 import { useWorkingAgents } from "../../bundled/channels/useWorkingAgents";
 import { channelIcon } from "../channels/channel-icon";
 import { ContributionBoundary } from "../conversation/ContributionBoundary";
-import { placeExactOpening } from "../conversation/exact-opening";
+import {
+  placeExactOpening,
+  rootlessOpening,
+} from "../conversation/exact-opening";
 import type { ChatIcon } from "../conversation/service";
 import { dmIdentity } from "../identity-names/participant-order";
 import { buzzOpenUrl } from "../navigation/buzz-links";
@@ -39,7 +42,11 @@ import { usePresenceStatus } from "../presence/react";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import { relayPartition, splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
-import type { ThreadActivityItem, UnreadCapability } from "../relay/unread";
+import type {
+  MentionActivityItem,
+  ThreadActivityItem,
+  UnreadCapability,
+} from "../relay/unread";
 import { useConfirmedMute, useNeedsYou } from "../relay/useNeedsYou";
 import { canEditLifetime } from "../solo/Lifetime";
 import { SoloChatTitle } from "../solo/SoloChatTitle";
@@ -88,7 +95,7 @@ export type SidebarCardConversationHost = Readonly<{
   chatIcon?: ChatIcon["component"] | undefined;
   pendingClick?: RefObject<ReturnType<typeof setTimeout> | undefined>;
   onOpenThread?: (item: ThreadActivityItem) => void;
-  onOpenMessage?: (channelId: string, messageId: string) => void;
+  onOpenMention?: (item: MentionActivityItem) => void;
   onOpenWorkingAgent?: (
     channelId: string,
     agent: string,
@@ -564,7 +571,9 @@ export function SidebarCardConversationRow({
     current.kind === "conversation" &&
     current.channelId === channel.id &&
     !current.threadRootId &&
-    current.context !== "channel" &&
+    // The page seeks a message known to be top-level, and drops the context
+    // if it opens as its thread.
+    !current.context &&
     current.messageId === threadRootId;
   const bareMessageOpensThread = useBareMessageOpensThread(
     session,
@@ -581,7 +590,7 @@ export function SidebarCardConversationRow({
     current.kind === "conversation" &&
     current.channelId === channel.id &&
     !current.threadRootId &&
-    current.context !== "channel" &&
+    !current.context &&
     !!deepLinkBareMessageId &&
     current.messageId === deepLinkBareMessageId;
   const deepLinkBareMessageOpensThread = useBareMessageOpensThread(
@@ -863,14 +872,15 @@ export function SidebarCardConversationRow({
         scope: navScope,
       });
   };
-  const openMessage = (channelId: string, messageId: string) => {
-    if (host.onOpenMessage) host.onOpenMessage(channelId, messageId);
+  const openMention = (item: MentionActivityItem) => {
+    if (host.onOpenMention) host.onOpenMention(item);
     else if (navScope)
       open({
         version: 1,
         kind: "conversation",
-        channelId,
-        messageId,
+        channelId: item.channelId,
+        messageId: item.messageId,
+        ...rootlessOpening(item),
         scope: navScope,
       });
   };
@@ -1038,9 +1048,7 @@ export function SidebarCardConversationRow({
                 ? { onOpenAgentActivity: host.onOpenAgentActivity }
                 : {})}
               onOpenThread={openThread}
-              onOpenMention={(item) =>
-                openMessage(item.channelId, item.messageId)
-              }
+              onOpenMention={openMention}
               trigger={trigger}
             />
           );

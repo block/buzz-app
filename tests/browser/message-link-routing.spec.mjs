@@ -227,6 +227,39 @@ test("declined, failed, invalid and disabled providers leave the ordinary reveal
     await expect.poll(async () => (await state(page)).status).toBe("opened");
     expect(await offers(page)).toHaveLength(index + 1);
   }
+  // A link known to be top-level is offered too; declined, a message with no
+  // replies stays in the timeline.
+  await page.evaluate(() => {
+    window.fixtureMessageLinks.mode = "decline";
+  });
+  const topLevel = {
+    version: 1,
+    kind: "conversation",
+    scope: scope(app),
+    channelId: "alpha",
+    messageId: plain.id,
+    messageLink: true,
+    context: "message",
+  };
+  await page.evaluate(
+    (target) => window.fixtureNavigation.open(target),
+    topLevel,
+  );
+  await expect.poll(async () => (await offers(page)).length).toBe(4);
+  expect((await offers(page)).at(-1)).toMatchObject({ messageId: plain.id });
+  await expect(linked).toBeFocused();
+  await expect(page.getByLabel("Thread messages")).toHaveCount(0);
+  // Members over it settles too, rather than failing at the visit's deadline.
+  await page.evaluate((target) => window.fixtureNavigation.open(target), {
+    ...topLevel,
+    panel: "members",
+  });
+  const members = page.getByRole("dialog", { name: "Manage members" });
+  await expect(members).toBeVisible();
+  await expect.poll(async () => (await state(page)).status).toBe("opened");
+  await page.keyboard.press("Escape");
+  await expect(members).toHaveCount(0);
+  await expect(linked).toBeVisible();
   // A declined reply still opens and settles when revisiting its reading place.
   await activate(0);
   await expect(row(page, reply.id)).toBeFocused();

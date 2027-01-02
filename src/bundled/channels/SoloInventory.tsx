@@ -46,6 +46,7 @@ import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import type { Navigation } from "../../features/navigation/controller";
+import { rootlessOpening } from "../../features/conversation/exact-opening";
 import type { OpenTarget } from "../../features/navigation/targets";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import {
@@ -185,7 +186,7 @@ export function SoloInventory({
     [navigator, scope],
   );
   const openMessage = useCallback(
-    (channelId: string, messageId?: string) => {
+    (channelId: string, messageId?: string, context?: "message") => {
       if (handoff && handoff.session !== session) return;
       const destination =
         messageId && session.viewer
@@ -197,7 +198,12 @@ export function SoloInventory({
               },
             )
           : conversationTarget(scope, channelId);
-      if (destination) void navigator.open(destination);
+      if (destination)
+        void navigator.open(
+          context && destination.kind === "conversation"
+            ? { ...destination, context }
+            : destination,
+        );
     },
     [handoff, session, navigator, scope],
   );
@@ -242,7 +248,11 @@ export function SoloInventory({
         onRename={rename}
         onOpenThread={(thread) => openMessage(thread.channelId, thread.rootId)}
         onOpenMention={(mention) =>
-          openMessage(mention.channelId, mention.messageId)
+          openMessage(
+            mention.channelId,
+            mention.messageId,
+            rootlessOpening(mention).context,
+          )
         }
         onOpenWorkingAgent={(id, _agent, messageId) => {
           if (messageId) openMessage(id, messageId);

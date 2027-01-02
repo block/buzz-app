@@ -524,3 +524,28 @@ it("reads an empty channel again when the stream drops before its queued retry r
     owner.dispose();
   }
 });
+
+it("opens as the thread when a slow search passes its limit", () => {
+  vi.useFakeTimers();
+  try {
+    const c = channel([["target"], ["b"], ["c"]]);
+    const seek = { limitMs: 5_000, hasReplies: async () => false };
+    const view = renderHook(() =>
+      useMessageOpening(c.queries, "c", "target", 0, seek),
+    );
+    // A slow newest page doesn't count: the message may be on it.
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(view.result.current).toBeUndefined();
+    c.head();
+    act(() => vi.advanceTimersByTime(4_999));
+    expect(view.result.current).toBeUndefined();
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.result.current).toBe(false);
+    // A page landing later doesn't move it.
+    c.deliver();
+    c.deliver();
+    expect(view.result.current).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

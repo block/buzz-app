@@ -2175,7 +2175,11 @@ function Timeline({
   useMessageReveal({
     scroller,
     focus:
-      focusesTarget && inlineTarget?.focus !== false && !composerTakesFocus,
+      focusesTarget &&
+      inlineTarget?.focus !== false &&
+      !composerTakesFocus &&
+      // Someone who moved on while it loaded, as to type, keeps their focus.
+      !(navigation?.interrupted && targetSignal === navigation.signal),
     mark: focusesTarget,
     arrived: composerTakesFocus ? announceArrival : undefined,
     settled,

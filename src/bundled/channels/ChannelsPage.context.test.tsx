@@ -23,6 +23,7 @@ import {
   message,
   metadata,
   roster,
+  summary,
   type Key,
 } from "../../features/relay/testing";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
@@ -120,6 +121,13 @@ function page(filter: ReadFilter, history: readonly RelayEvent[]) {
   const more = rows.length > served.length;
   return [
     ...served,
+    ...(served.includes(fixture.root)
+      ? [
+          summary(fixture.authority, channelId, fixture.root.id, {
+            reply_count: 1,
+          }),
+        ]
+      : []),
     bounds(
       fixture.authority,
       channelId,
@@ -155,7 +163,17 @@ async function channelsPage({
     query: async (filters) => {
       const window = filters.find((filter) => filter.top_level);
       if (!window)
-        return [...channels, ...alpha].filter((event) =>
+        return [
+          ...channels,
+          ...alpha,
+          ...(root
+            ? [
+                summary(authority, "alpha", fixture.root.id, {
+                  reply_count: 1,
+                }),
+              ]
+            : []),
+        ].filter((event) =>
           filters.some((filter) => matchesEvent(event, filter)),
         );
       const channelId = window["#h"]?.[0];
@@ -455,6 +473,74 @@ it("shows a thread's root in its channel with the thread closed, from the thread
   expect(screen.queryByRole("tab")).not.toBeInTheDocument();
 });
 
+it("finds a top-level message past the newest page, then opens its thread only if it has replies", async () => {
+  const h = await channelsPage({ cached: true });
+  const topLevel = (message: RelayEvent) =>
+    h.target("alpha", { messageId: message.id, context: "message" });
+  const [unanswered] = fixture.newer;
+  if (!unanswered) throw new Error("fixture");
+  const plain = h.visit(topLevel(unanswered), "plain");
+  h.go(plain);
+  // Saved rows decide nothing.
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  h.connect();
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  await h.release();
+  await vi.waitFor(() =>
+    expect(latest("alpha")).toMatchObject({ navigation: plain }),
+  );
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  h.go(h.visit(topLevel(fixture.root), "root"));
+  expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
+  expect(latest("alpha")?.navigation).toBeUndefined();
+});
+
+it("opens a top-level message's thread on its replies alone, while older pages are slow", async () => {
+  const h = await channelsPage();
+  const root = h.target("alpha", {
+    messageId: fixture.root.id,
+    context: "message",
+  });
+  const visit = h.visit(root, "root");
+  h.go(visit);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  try {
+    expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
+    expect(latest("alpha")?.holding).toBe(false);
+    // The visit becomes the message's own, for the sidebar and history. It
+    // names no thread, which would open at the newest reply instead.
+    const placed = h.target("alpha", { messageId: fixture.root.id });
+    expect(visit.resolve).toHaveBeenLastCalledWith(placed);
+    // Presenting that visit keeps the thread open without seeking again.
+    h.go(h.visit(placed, "root"));
+    expect(await screen.findByRole("tab", { name: /Thread/ })).toBeVisible();
+    expect(latest("alpha")?.navigation).toBeUndefined();
+    expect(h.held).toHaveLength(1);
+  } finally {
+    await h.release();
+  }
+});
+
+it("holds a cold list until a top-level message is placed in it", async () => {
+  const h = await channelsPage();
+  const [unanswered] = fixture.newer;
+  if (!unanswered) throw new Error("fixture");
+  const plain = h.visit(
+    h.target("alpha", { messageId: unanswered.id, context: "message" }),
+    "plain",
+  );
+  h.go(plain);
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  await h.release();
+  await vi.waitFor(() => expect(latest("alpha")?.holding).toBe(false));
+  // The list never mounted as an ordinary opening, at its old place.
+  expect(
+    renders("alpha")
+      .filter((body) => !body.holding)
+      .every((body) => body.navigation === plain),
+  ).toBe(true);
+});
+
 it("opens the channel alone when the root its link named is not in its history", async () => {
   const h = await channelsPage({ root: false });
   const first = h.visit(h.rootInChannel(), "visit");
@@ -567,6 +653,35 @@ it("seeks nothing and holds nothing under Members", async () => {
   await act(flush);
   expect(renders("alpha").some((body) => body.holding)).toBe(false);
   expect(latest("alpha")?.inlineTarget).toBeUndefined();
+  expect(h.held).toHaveLength(0);
+});
+
+it("keeps a top-level message placed under Members, for its visit to settle", async () => {
+  const h = await channelsPage();
+  const members = (message: RelayEvent, entryId: string) =>
+    h.visit(
+      h.target("alpha", {
+        messageId: message.id,
+        context: "message",
+        panel: "members",
+      }),
+      entryId,
+    );
+  const shown = fixture.newer.at(-1);
+  if (!shown) throw new Error("fixture");
+  const plain = members(shown, "plain");
+  h.go(plain);
+  await vi.waitFor(() =>
+    expect(latest("alpha")).toMatchObject({
+      holding: false,
+      navigation: plain,
+    }),
+  );
+  expect(screen.queryByRole("tab", { hidden: true })).not.toBeInTheDocument();
+  h.go(members(fixture.root, "root"));
+  expect(
+    await screen.findByRole("tab", { name: /Thread/, hidden: true }),
+  ).toBeInTheDocument();
   expect(h.held).toHaveLength(0);
 });
 

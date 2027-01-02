@@ -87,7 +87,7 @@ function fixture() {
             selected={selected}
             onSelect={() => {}}
             onOpenThread={() => {}}
-            onOpenMessage={() => {}}
+            onOpenMention={() => {}}
           />
         </div>
       ))}

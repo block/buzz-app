@@ -28,12 +28,20 @@ export const SEEK_PAGES = 25;
  * its own ensure, with no head or page read in flight. Each request decides
  * once, so later arrivals do not switch it. `request` asks again for the same
  * message.
+ *
+ * With `seek`, a message that has replies opens as its thread as soon as
+ * `hasReplies` finds them, asked once older pages are needed; and one still
+ * undecided `limitMs` after the head page loads opens as its thread.
  */
 export function useMessageOpening(
   channels: ChannelQueries,
   channelId: string,
   messageId: string | undefined,
   request?: number,
+  seek?: Readonly<{
+    limitMs: number;
+    hasReplies: (signal: AbortSignal) => Promise<boolean>;
+  }>,
 ): boolean | undefined {
   const key = messageId && JSON.stringify([channelId, messageId, request]);
   // Read the window only to open at a message, so other readers load nothing.
@@ -99,5 +107,26 @@ export function useMessageOpening(
     // Declined with no read in flight: no page will come.
     else if (!after.refreshing) setDecided({ key, inTimeline: false });
   }, [key, deciding, found, seekable, busy, channels, channelId]);
+  // The head page is always waited for: the newest messages are on it.
+  const searching = deciding && !window.refreshing;
+  const { limitMs, hasReplies } = seek ?? {};
+  useEffect(() => {
+    if (!key || !searching || limitMs === undefined) return;
+    const timer = setTimeout(
+      () => setDecided({ key, inTimeline: false }),
+      limitMs,
+    );
+    return () => clearTimeout(timer);
+  }, [key, searching, limitMs]);
+  const pastHead = searching && !found && seekable;
+  useEffect(() => {
+    if (!key || !pastHead || !hasReplies) return;
+    const lookup = new AbortController();
+    void hasReplies(lookup.signal).then((replies) => {
+      if (replies && !lookup.signal.aborted)
+        setDecided({ key, inTimeline: false });
+    });
+    return () => lookup.abort();
+  }, [key, pastHead, hasReplies]);
   return key && decided?.key === key ? decided.inTimeline : undefined;
 }

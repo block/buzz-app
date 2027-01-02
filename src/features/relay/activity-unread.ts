@@ -1448,6 +1448,7 @@ function mentionItemActivity(item: InboxItem): MentionActivityItem {
     authorId: item.authorId,
     workflowOwnerId: item.workflowOwnerId,
     createdAt: item.createdAt,
+    ...(item.rootUnknown ? { rootUnknown: true as const } : {}),
     preview: item.preview,
     previewMentions: item.previewMentions,
   });

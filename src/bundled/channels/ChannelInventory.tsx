@@ -1,3 +1,4 @@
+import { rootlessOpening } from "../../features/conversation/exact-opening";
 import {
   newMessageTarget,
   starredMessageTarget,
@@ -110,6 +111,7 @@ import {
   type SidebarSortMode,
 } from "../../features/relay/sidebar-sort";
 import type {
+  MentionActivityItem,
   ThreadActivityItem,
   UnreadSnapshot,
 } from "../../features/relay/unread";
@@ -1450,6 +1452,7 @@ export function ChannelInventory({
       messageId: string | undefined,
       threadRootId?: string,
       revealReply?: string,
+      context?: "message",
     ) => {
       if (!viewer || relay.snapshot().session !== queries) return;
       const trigger =
@@ -1469,6 +1472,7 @@ export function ChannelInventory({
               ...(revealReply ? { revealReply } : {}),
             }
           : {}),
+        ...(messageId && context ? { context } : {}),
         scope: {
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
@@ -1515,6 +1519,17 @@ export function ChannelInventory({
             item.rootId,
             item.latestMessageId,
           ),
+    [openActivityMessage],
+  );
+  const openActivityMention = useCallback(
+    (item: MentionActivityItem) =>
+      openActivityMessage(
+        item.channelId,
+        item.messageId,
+        undefined,
+        undefined,
+        rootlessOpening(item).context,
+      ),
     [openActivityMessage],
   );
   const openWorkingAgent = useCallback(
@@ -2707,7 +2722,7 @@ export function ChannelInventory({
       chatIcon,
       pendingClick: pendingChatClick,
       onOpenThread: openActivityThread,
-      onOpenMessage: openActivityMessage,
+      onOpenMention: openActivityMention,
       onOpenWorkingAgent: openWorkingAgent,
       onOpenAgentActivity: openAgentActivity,
       menuItems: (channel, options) =>
@@ -2721,7 +2736,7 @@ export function ChannelInventory({
       workingChannels,
       chatIcon,
       openActivityThread,
-      openActivityMessage,
+      openActivityMention,
       openWorkingAgent,
       openAgentActivity,
     ],
@@ -3152,7 +3167,7 @@ export function ChannelInventory({
       contextMenuClosed: handleContextMenuClosed,
       rowMenuFinalFocus,
       openActivityThread,
-      openActivityMessage,
+      openActivityMention,
       openWorkingAgent,
       openAgentActivity,
     };
@@ -4057,7 +4072,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   contextMenuClosed,
   rowMenuFinalFocus,
   openActivityThread,
-  openActivityMessage,
+  openActivityMention,
   openWorkingAgent,
   openAgentActivity,
 }: {
@@ -4126,7 +4141,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   contextMenuClosed: (channelId: string, sectionKey: string) => void;
   rowMenuFinalFocus: (channelId: string) => HTMLElement | false;
   openActivityThread: CardItemProps["onOpenThread"];
-  openActivityMessage: CardItemProps["onOpenMessage"];
+  openActivityMention: CardItemProps["onOpenMention"];
   openWorkingAgent: CardItemProps["onOpenWorkingAgent"];
   openAgentActivity: CardItemProps["onOpenAgentActivity"];
 }) {
@@ -4410,7 +4425,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
                     : undefined
                 }
                 onOpenThread={openActivityThread}
-                onOpenMessage={openActivityMessage}
+                onOpenMention={openActivityMention}
                 onOpenWorkingAgent={openWorkingAgent}
                 onOpenAgentActivity={openAgentActivity}
                 menuEnabled

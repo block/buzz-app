@@ -140,7 +140,10 @@ import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { placeExactOpening } from "../../features/conversation/exact-opening";
+import {
+  placeExactOpening,
+  readHasReplies,
+} from "../../features/conversation/exact-opening";
 import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { ConversationHost } from "../../features/conversation/ConversationHost";
 import { ThreadLinkOffer } from "../../features/messages/thread-link-offer";
@@ -505,6 +508,10 @@ type StartupFallback = {
       }
     | undefined;
 };
+
+/** How long a top-level message is sought before its thread opens instead:
+ * well within the visit's own deadline, so the thread has time to load. */
+const TOP_LEVEL_SEEK_MS = 5_000;
 
 function ChannelWorkspace({
   extensions,
@@ -1153,6 +1160,17 @@ function ChannelWorkspace({
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
+  // A message known to be top-level is found in the channel's history first;
+  // its replies then decide between its thread and the timeline. Beneath
+  // Members nothing seeks, so what is loaded places it, as for any message;
+  // closing Members seeks it again.
+  const requestedTopLevel =
+    navigation?.target.kind === "conversation" &&
+    navigation.target.context === "message" &&
+    !requestedThread &&
+    !membersRequested
+      ? requestedMessage
+      : undefined;
   // This page stays presented beneath Settings and the join dialog. Members
   // stays its visit's state throughout, so nothing behind it wakes; only its
   // dialog steps aside while a covering visit is on screen, and returns with
@@ -1543,6 +1561,7 @@ function ChannelWorkspace({
       !requestedMessage ||
       requestedThread === requestedMessage ||
       requestedInChannel ||
+      requestedTopLevel ||
       !currentId ||
       navigation.signal.aborted
     )
@@ -1578,6 +1597,7 @@ function ChannelWorkspace({
     requestedMessage,
     requestedThread,
     requestedInChannel,
+    requestedTopLevel,
     currentId,
     queries,
   ]);
@@ -1671,10 +1691,12 @@ function ChannelWorkspace({
     current &&
     !current.cached &&
     !membersRequested &&
-    navigation?.target.kind === "conversation" &&
-    navigation.target.context === "channel"
-      ? (requestedInChannel ??
-        (exact?.inTimeline ? undefined : requestedThread))
+    navigation?.target.kind === "conversation"
+      ? (requestedTopLevel ??
+        requestedInChannel ??
+        (navigation.target.context !== "channel" || exact?.inTimeline
+          ? undefined
+          : requestedThread))
       : undefined;
   // Each visit seeks again, Back and Forward included: the channel may have
   // dropped the older pages an earlier visit read.
@@ -1684,12 +1706,57 @@ function ChannelWorkspace({
       navigation,
       request: contextVisit.current.request + 1,
     };
+  const topLevelSeek = useMemo(
+    () =>
+      requestedTopLevel && currentId
+        ? {
+            limitMs: TOP_LEVEL_SEEK_MS,
+            hasReplies: (signal: AbortSignal) =>
+              readHasReplies(queries, currentId, requestedTopLevel, signal),
+          }
+        : undefined,
+    [requestedTopLevel, currentId, queries],
+  );
   const contextInTimeline = useMessageOpening(
     queries.channels,
     currentId ?? "",
     contextRoot,
     contextVisit.current.request,
+    topLevelSeek,
   );
+  // Found or not, the message is placed once per visit, as any exact opening.
+  // One that opens its thread becomes a plain visit to the message, which the
+  // sidebar and Back and Forward place the same way without seeking again. It
+  // names no thread, so the reader still reveals the message that was chosen.
+  useLayoutEffect(() => {
+    if (
+      !navigation ||
+      !currentId ||
+      !requestedTopLevel ||
+      contextRoot !== requestedTopLevel ||
+      contextInTimeline === undefined ||
+      navigation.signal.aborted
+    )
+      return;
+    const placed = placeExactOpening(
+      queries.channels.window(currentId),
+      requestedTopLevel,
+    );
+    setExactOpening((last) =>
+      last?.request === navigation ? last : { request: navigation, ...placed },
+    );
+    if (!placed.inTimeline && navigation.target.kind === "conversation") {
+      const { context: _context, ...target } = navigation.target;
+      navigation.resolve(target);
+    }
+  }, [
+    navigation,
+    currentId,
+    requestedTopLevel,
+    contextRoot,
+    contextInTimeline,
+    queries,
+  ]);
   // A composer-focused opening focuses the conversation composer unless its
   // message opens in a thread, inline or not, which then owns focus, or the connection can
   // only read, leaving no box to focus. A live reader waits for the exact
@@ -1703,7 +1770,7 @@ function ChannelWorkspace({
     (!requestedMessage ||
       cached ||
       !!current?.cached ||
-      (contextRoot ? contextInTimeline !== undefined : !!exact));
+      (requestedInChannel ? contextInTimeline !== undefined : !!exact));
   // The conversation already shown keeps its composer mounted, so autofocus
   // cannot take it; request it once per opening.
   useOpeningFocus(
@@ -1733,21 +1800,33 @@ function ChannelWorkspace({
   const contextSignal = navigation?.signal;
   const contextTarget = useMemo(
     () =>
-      contextRouted && contextRoot && contextInTimeline && contextSignal
+      contextRouted &&
+      !requestedTopLevel &&
+      contextRoot &&
+      contextInTimeline &&
+      contextSignal
         ? {
             messageId: contextRoot,
             signal: contextSignal,
             focus: false as const,
           }
         : undefined,
-    [contextRouted, contextRoot, contextInTimeline, contextSignal],
+    [
+      contextRouted,
+      requestedTopLevel,
+      contextRoot,
+      contextInTimeline,
+      contextSignal,
+    ],
   );
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members
   // closes, seeks with the list in place and reveals the root there.
+  // A top-level message is held until it is placed, a render after it is found.
   const contextHolding =
     !!contextRoot &&
-    contextInTimeline === undefined &&
+    (contextInTimeline === undefined ||
+      (!!requestedTopLevel && !exact && !navigation?.signal.aborted)) &&
     listedChannel.current !== current?.id;
   const conversationIcon = (item: (typeof channels)[number]) => {
     const person = item.participants?.[0];
@@ -2597,7 +2676,8 @@ function ChannelWorkspace({
       !activity.signal.aborted &&
       exact?.request === navigation
     ) {
-      threadTrigger.current = activity.trigger;
+      // Only a thread returns focus to its row when it closes.
+      if (!exact.inTimeline) threadTrigger.current = activity.trigger;
       handoff.activityThread.current = undefined;
     }
     const activityAgent = handoff?.activityAgent.current;

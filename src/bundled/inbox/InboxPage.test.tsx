@@ -679,13 +679,47 @@ it("previews recent conversations and opens a row directly", async () => {
     scope: h.scope,
     channelId: "room",
     messageId: newest.messageId,
-    ...(newest.rootId && {
-      threadRootId: newest.rootId,
-      messageLink: "thread",
-    }),
+    ...(newest.rootId
+      ? { threadRootId: newest.rootId, messageLink: "thread" }
+      : { context: "message" }),
   });
+  // A top-level DM is left for its conversation to place by its replies.
+  const dm = h.session.unread
+    .inbox()
+    .items.find((item) => item.channelId === "dm-room");
+  const dmRow = previewRows().find((row) => row.dataset.previewRow === dm?.id);
+  const openDm = dmRow && within(dmRow).getAllByRole("button")[0];
+  if (!dm || !openDm) throw new Error("Missing DM preview row");
+  fireEvent.click(openDm);
+  expect(h.open).toHaveBeenLastCalledWith({
+    version: 1,
+    kind: "conversation",
+    scope: h.scope,
+    channelId: "dm-room",
+    messageId: dm.messageId,
+    context: "message",
+  });
+  // A mention with an unread reply previews the reply, so it opens the thread
+  // even though the row resumes at the root.
+  const root = h.session.unread
+    .inbox()
+    .items.find((item) => item.preview.startsWith("Please review"));
+  if (!root) throw new Error("Missing standalone mention");
+  const answer = message(h.alice, "room", "Any thoughts?", 40, [
+    ["e", root.messageId, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  h.addEvent(answer);
+  act(() => h.emit([answer]));
+  fireEvent.click(await screen.findByText("Any thoughts?"));
+  expect(h.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      messageId: root.messageId,
+      threadRootId: root.messageId,
+    }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Open Activity" }));
-  expect(close).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledTimes(4);
   expect(h.open).toHaveBeenLastCalledWith(inboxTarget);
 });
 

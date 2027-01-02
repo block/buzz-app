@@ -2177,6 +2177,13 @@ it("keeps a bare message link on the channel row when exact placement stays in t
   expect(threadButton).not.toHaveAttribute("aria-current");
   expect(adjacentConversation("next", false)).toBe(threadButton);
 
+  // The page is still seeking an older message known to be top-level: a window
+  // without it says nothing, so its unopened thread row is not current.
+  windowSnap = { status: "ready", freshness: "live", rows: [] };
+  rerender(renderAt({ ...bareTarget, context: "message" }));
+  expect(channelButton).toHaveAttribute("aria-current", "page");
+  expect(threadButton).not.toHaveAttribute("aria-current");
+
   // A fresh navigation attempt resolves once the window finishes loading and
   // selects the thread row when the post already has replies.
   windowSnap = { status: "loading", freshness: "live", rows: [] };

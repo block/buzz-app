@@ -114,8 +114,12 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         /** The message is shown in the channel timeline, sought even beyond its
          * newest page. With threadRootId the thread opens beside its root
          * there. Without it, messageId is shown with its thread closed,
-         * whatever replies it has, as a thread's channel link asks. */
-        context?: "channel";
+         * whatever replies it has, as a thread's channel link asks.
+         *
+         * `"message"` says only that messageId is top-level: it is sought the
+         * same way, then opens its thread if it has replies, and otherwise is
+         * shown in the timeline. */
+        context?: "channel" | "message";
         /** Presentation within this conversation; never mutation or confirmation state. */
         panel?: "members";
         /** Message selected for the forwarding dialog; never submission state. */
@@ -545,7 +549,8 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           throw invalid();
         if (
           value.context !== undefined &&
-          (value.context !== "channel" || value.messageId === undefined)
+          ((value.context !== "channel" && value.context !== "message") ||
+            value.messageId === undefined)
         )
           throw invalid();
         if (value.inlineMessage !== undefined && value.inline === undefined)
@@ -632,7 +637,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           ...(value.revealReply !== undefined
             ? { revealReply: text(value.revealReply, hex).toLowerCase() }
             : {}),
-          ...(value.context === "channel" ? { context: value.context } : {}),
+          ...(value.context === "channel" || value.context === "message"
+            ? { context: value.context }
+            : {}),
           ...(value.panel === "members" ? { panel: value.panel } : {}),
           ...(value.forward !== undefined
             ? { forward: text(value.forward, hex).toLowerCase() }

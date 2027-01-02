@@ -129,7 +129,8 @@ function requestVisit(
   const link =
     source.kind === "conversation" &&
     source.messageLink &&
-    !source.context &&
+    // Buzz still places a link that says only that its message is top-level.
+    source.context !== "channel" &&
     !source.panel &&
     !source.detail &&
     !source.forward &&

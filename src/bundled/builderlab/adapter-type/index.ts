@@ -146,12 +146,52 @@ export function builderlabType(
     icon: BuilderlabLogoIcon,
     description: "Sign in to Builderlab when creating an agent.",
     defaults: () => ({ config: { ...EMPTY_CREATION } }),
-    // Instructions brought to a new agent, as from an agent card.
+    // Instructions brought to or carried from a new agent.
+    carry: (saved) => ({
+      instructions: (saved as CreationConfig).instructions,
+    }),
     adopt: (carry, saved) => ({
       ...(saved as CreationConfig),
       instructions:
         carry.instructions ?? (saved as CreationConfig).instructions,
     }),
+    recommendDefault: async (signal) => {
+      const login = session.snapshot();
+      if (
+        login.status !== "signed-in" ||
+        login.checking ||
+        !login.account?.canUseRemoteAgents
+      )
+        return undefined;
+      const subject = login.account.subject;
+      const catalog = await client.modelCatalog(signal);
+      const current = session.snapshot();
+      if (
+        current.status !== "signed-in" ||
+        current.checking ||
+        current.account?.subject !== subject
+      )
+        return undefined;
+      const recommended = catalog.recommended;
+      if (!recommended) return undefined;
+      const model = catalog.models.find(
+        (choice) => choice.id === recommended.modelId,
+      );
+      if (
+        !model?.supportedReasoningEfforts.includes(recommended.reasoningEffort)
+      )
+        return undefined;
+      return {
+        label: model.displayName,
+        effort: recommended.reasoningEffort,
+        config: {
+          instructions: "",
+          modelId: model.id,
+          reasoningEffort: recommended.reasoningEffort,
+          subject,
+        } satisfies CreationConfig,
+      };
+    },
     ...createCreationFields(client, session),
     CreateAction: createCreationAction(session),
     ProfileActions: createProfileActions(session),

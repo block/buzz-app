@@ -399,17 +399,37 @@ export function recommendedRun(
   };
 }
 
+/** A type-supplied creation default for Automatic when no configured local
+ * candidate is ready on this computer, such as a signed-in hosted runtime. */
+export type RecommendedDefault = Readonly<{
+  /** The model's display name, e.g. `Model A`. */
+  label: string;
+  /** Thinking or reasoning effort, when the runtime exposes one. */
+  effort?: string;
+  /** Ready-to-create config for this type. */
+  config: unknown;
+}>;
+
 /** The agent type fields a pick reads. */
 export type RecommendedHarness = Readonly<{
   id: string;
   title: string;
   remote?: unknown;
   recommends?(candidate: RecommendedCandidate): Promise<boolean>;
+  /** Ready-to-create default for Automatic when no configured candidate is
+   * ready, such as a signed-in hosted type with its own recommended model. */
+  recommendDefault?(
+    signal: AbortSignal,
+  ): Promise<RecommendedDefault | undefined>;
 }>;
 export type RecommendedPick<T extends RecommendedHarness = RegisteredType> =
   Readonly<{
     type: T;
     candidate: RecommendedCandidate;
+    /** Ready-to-create config supplied by `type.recommendDefault`, when
+     * Automatic picked a type-owned default instead of a configured local
+     * candidate pointer. */
+    defaultConfig?: unknown;
     /** Other installed harnesses ahead of it that aren't ready here. */
     skipped: readonly T[];
   }>;
@@ -423,27 +443,53 @@ export const recommendedNote = (pick: RecommendedPick<RecommendedHarness>) => {
     : undefined;
 };
 
+/** `type.recommendDefault`, bounded by `CHECK_MS`; a timeout or rejection
+ * returns undefined so Automatic moves on to the next type. */
+const boundedDefault = (
+  check: NonNullable<RecommendedHarness["recommendDefault"]>,
+) =>
+  new Promise<RecommendedDefault | undefined>((resolve) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+      resolve(undefined);
+    }, CHECK_MS);
+    const done = (value: RecommendedDefault | undefined) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    Promise.resolve()
+      .then(() => check(controller.signal))
+      .then(
+        (value) => done(value && filled(value.label) ? value : undefined),
+        () => done(undefined),
+      );
+  });
+
 /** The first candidate this computer can run now: its harness is installed
  * here (Codex and Claude Code are not on Windows), follows Recommended, and says, within
- * `CHECK_MS`, that it is ready and offers the candidate's model. Undefined
- * when none is. */
+ * `CHECK_MS`, that it is ready and offers the candidate's model. When no local
+ * candidate is ready, falls back to the first type whose `recommendDefault`
+ * returns a ready-to-create default. Undefined when none is. */
 export async function pickRecommended<T extends RecommendedHarness>(
   types: readonly T[],
 ): Promise<RecommendedPick<T> | undefined> {
-  const pick = await firstReady(types, false);
+  const pick = await firstReady(types, false, true);
   return pick === "unsure" ? undefined : pick;
 }
 
 /** `pickRecommended`, but "unsure" when a check ahead of the pick, or every
  * check when none is ready, rejected or took longer than `CHECK_MS`: then
- * nobody knows which candidate is first. */
+ * nobody knows which candidate is first. Only considers local candidates so
+ * existing local agents are never retyped onto hosted runtimes. */
 export const pickRecommendedSurely = <T extends RecommendedHarness>(
   types: readonly T[],
-) => firstReady(types, true);
+) => firstReady(types, true, false);
 
 async function firstReady<T extends RecommendedHarness>(
   types: readonly T[],
   sure: boolean,
+  allowDefaults: boolean,
 ): Promise<RecommendedPick<T> | "unsure" | undefined> {
   // A bundled plugin may still be giving this launch its setup.
   await recommendationReady();
@@ -463,6 +509,23 @@ async function firstReady<T extends RecommendedHarness>(
       };
     if (sure && answered === "unsure") return "unsure";
     if (!skipped.includes(type)) skipped.push(type);
+  }
+  if (!allowDefaults) return undefined;
+  for (const type of types) {
+    if (!type.recommendDefault) continue;
+    const resolved = await boundedDefault(type.recommendDefault);
+    if (!resolved) continue;
+    return {
+      type,
+      candidate: Object.freeze({
+        harness: type.id,
+        model: resolved.label,
+        effort: resolved.effort ?? "",
+        label: resolved.label,
+      }),
+      defaultConfig: resolved.config,
+      skipped: skipped.filter((item) => item !== type),
+    };
   }
   return undefined;
 }

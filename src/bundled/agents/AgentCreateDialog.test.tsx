@@ -3685,4 +3685,117 @@ describe("Recommended setup", () => {
       expect.objectContaining({ type: "test/echo", config: { reply: "" } }),
     );
   });
+
+  it("picks a hosted recommendDefault under Automatic when no local harness is set up", async () => {
+    codexReady = false;
+    const unready = harness("goose", "Goose", () => false);
+    const hostedAuto = {
+      ...hosted(),
+      key: "test/hosted-auto",
+      id: "hosted-auto",
+      title: "Hosted Auto",
+      defaults: () => ({
+        config: { instructions: "", modelId: "", reasoningEffort: "" },
+      }),
+      carry: (saved: { instructions?: string }) => ({
+        instructions: saved.instructions ?? "",
+      }),
+      adopt: (
+        carry: { instructions?: string },
+        saved: {
+          instructions?: string;
+          modelId?: string;
+          reasoningEffort?: string;
+        },
+      ) => ({
+        ...saved,
+        instructions: carry.instructions ?? saved.instructions ?? "",
+      }),
+      recommendDefault: vi.fn(async () => ({
+        label: "Cloud Model",
+        effort: "medium",
+        config: {
+          instructions: "",
+          modelId: "cloud-1",
+          reasoningEffort: "medium",
+        },
+      })),
+      Create: function HostedInstructions({
+        config,
+        onChange,
+      }: {
+        config: { instructions: string };
+        onChange(next: unknown): void;
+      }) {
+        return (
+          <textarea
+            aria-label="Instructions"
+            value={config.instructions}
+            onChange={(event) =>
+              onChange({ ...config, instructions: event.target.value })
+            }
+          />
+        );
+      },
+      CreateConfiguration: function HostedAutoRows({
+        harnessControl,
+        rowsOnly,
+        onReadyChange,
+      }: {
+        harnessControl: ReactNode;
+        rowsOnly?: boolean;
+        onReadyChange?: (ready: boolean) => void;
+      }) {
+        useEffect(() => {
+          onReadyChange?.(true);
+        }, [onReadyChange]);
+        const rows = (
+          <>
+            {harnessControl}
+            <p>Hosted auto rows</p>
+          </>
+        );
+        return rowsOnly ? rows : <SettingsGroup>{rows}</SettingsGroup>;
+      },
+    } as unknown as RegisteredAgentType;
+
+    const { agents, dialog, user } = setup([unready, codex, hostedAuto]);
+    await inspectModel(user, dialog, "Cloud Model · Medium");
+    expect(aiSettings(dialog)).toHaveTextContent(/^Automatic$/);
+    expect(
+      within(dialog).queryByText("One thing to set up first"),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Hosted auto rows")).toBeNull();
+
+    // Switching to Custom exposes its rows in place without losing AI setup.
+    await chooseCustom(user, dialog);
+    expect(folded(within(dialog).getByText("Hosted auto rows"))).toBe(false);
+    await pickOption(user, aiSettings(dialog), /^Automatic/);
+    expect(folded(within(dialog).getByText("Hosted auto rows"))).toBe(true);
+
+    await user.type(within(dialog).getByLabelText("Name"), "Cloud Helper");
+    await user.type(
+      within(dialog).getByLabelText("Instructions"),
+      "Keep answers concise.",
+    );
+    expect(createButton()).toBeEnabled();
+    await user.click(createButton());
+    await user.click(
+      within(
+        screen.getByRole("dialog", { name: "Meet your remote agent" }),
+      ).getByRole("button", { name: "Let’s go" }),
+    );
+    await waitFor(() => expect(agents.create).toHaveBeenCalled());
+    expect(agents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "test/hosted-auto",
+        name: "Cloud Helper",
+        config: {
+          instructions: "Keep answers concise.",
+          modelId: "cloud-1",
+          reasoningEffort: "medium",
+        },
+      }),
+    );
+  });
 });

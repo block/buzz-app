@@ -577,3 +577,97 @@ it("keeps the build's setup when a plugin gives nothing, fails, gives an invalid
     setRuntimeRecommendation(undefined);
   }
 });
+
+it("falls back to a hosted recommendDefault when no local candidate is ready, but keeps pickRecommendedSurely local-only", async () => {
+  recommend(CODEX, GOOSE);
+  const codex = harness("codex", false);
+  const goose = harness("goose", false);
+  const hosted = {
+    id: "hosted",
+    title: "Hosted",
+    remote: {},
+    recommendDefault: vi.fn(async () => ({
+      label: "Cloud Model",
+      effort: "medium",
+      config: { modelId: "cloud-1", reasoningEffort: "medium" },
+    })),
+  };
+
+  const pick = await pickRecommended([codex, goose, hosted]);
+  expect(pick).toEqual({
+    type: hosted,
+    candidate: {
+      harness: "hosted",
+      model: "Cloud Model",
+      effort: "medium",
+      label: "Cloud Model",
+    },
+    defaultConfig: { modelId: "cloud-1", reasoningEffort: "medium" },
+    skipped: [codex, goose],
+  });
+  if (!pick) throw new Error("Expected a hosted default pick");
+  expect(recommendedNote(pick)).toBe(
+    "Codex isn’t set up on this computer, so this uses Hosted.",
+  );
+  // Existing local agents must never be retyped onto hosted defaults.
+  expect(await pickRecommendedSurely([codex, goose, hosted])).toBeUndefined();
+
+  // A ready local harness still wins ahead of a hosted default.
+  const readyCodex = harness("codex", true);
+  hosted.recommendDefault.mockClear();
+  const localPick = await pickRecommended([readyCodex, hosted]);
+  expect(localPick?.type).toBe(readyCodex);
+  expect(localPick?.defaultConfig).toBeUndefined();
+  expect(hosted.recommendDefault).not.toHaveBeenCalled();
+});
+
+it("aborts a hung recommendDefault after CHECK_MS and skips rejecting defaults", async () => {
+  recommend(CODEX);
+  vi.useFakeTimers();
+  try {
+    let aborted = false;
+    const hung = {
+      id: "hosted-hung",
+      title: "Hung",
+      remote: {},
+      recommendDefault: (signal: AbortSignal) =>
+        new Promise<undefined>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    };
+    const failing = {
+      id: "hosted-fail",
+      title: "Failing",
+      remote: {},
+      recommendDefault: async () => {
+        throw new Error("network down");
+      },
+    };
+    const ready = {
+      id: "hosted-ready",
+      title: "Ready",
+      remote: {},
+      recommendDefault: async () => ({
+        label: "Cloud Model",
+        config: { modelId: "cloud-1" },
+      }),
+    };
+
+    const pending = pickRecommended([
+      harness("codex", false),
+      hung,
+      failing,
+      ready,
+    ]);
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    const pick = await pending;
+    expect(aborted).toBe(true);
+    expect(pick?.type).toBe(ready);
+    expect(pick?.defaultConfig).toEqual({ modelId: "cloud-1" });
+  } finally {
+    vi.useRealTimers();
+  }
+});

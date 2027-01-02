@@ -335,14 +335,21 @@ export function AgentCreateDialog({
       ? { kind: "gloopie", picture }
       : { kind: "image", picture };
   });
-  // A new agent starts on Recommended when this build has candidates and
-  // this computer can run one; until that is known, the choice waits.
+  // A new agent starts on Automatic when this build has local candidates or
+  // any registered type supplies an automatic creation default (such as a
+  // signed-in hosted runtime); until that is known, the choice waits.
+  const hasLocalCandidates = recommendedCandidates().length > 0;
   const recommendable =
-    !update && !request && recommendedCandidates().length > 0;
+    !update &&
+    !request &&
+    (hasLocalCandidates ||
+      types.some((item) => Boolean(item.recommendDefault)));
   const [typeKey, setTypeKey] = useState(
     (update ? (update.request.type ?? update.agent.type) : request?.type) ??
-      // Automatic is for local harnesses; it starts on one.
-      (recommendable ? types.find((item) => !item.remote) : types[0])?.key ??
+      // When local candidates are configured, start on a local harness while
+      // checking so Automatic checks local runtimes first.
+      (hasLocalCandidates ? types.find((item) => !item.remote) : types[0])
+        ?.key ??
       types[0]?.key ??
       "",
   );
@@ -443,9 +450,15 @@ export function AgentCreateDialog({
   // A plugin's route that Automatic runs on for the pick's harness.
   useModelRoutes(pick?.type.id ?? "");
   const automaticRoute = pick && activeRoute(pick.type.id, "", true);
-  // No local harness can run an Automatic agent here: one thing to set up.
+  // No local harness or hosted default can run an Automatic agent here.
+  // When no local candidates are configured in this build, fall back to Custom
+  // so a hosted type's own sign-in controls are immediately available.
+  useEffect(() => {
+    if (!hasLocalCandidates && automatic && recommendation.status === "none")
+      setAutomatic(false);
+  }, [hasLocalCandidates, automatic, recommendation.status]);
   const nothingSetUp =
-    automatic && recommendable && recommendation.status === "none";
+    automatic && hasLocalCandidates && recommendation.status === "none";
   const preview = migration(type);
   const [dirty, setDirty] = useState(Boolean(update));
   const [pending, setPending] = useState(false);
@@ -543,10 +556,26 @@ export function AgentCreateDialog({
       ? item.adopt({ instructions }, next)
       : next;
   };
-  // Once known, Automatic on this computer takes its harness.
+  /** `item`'s automatic default config, preserving any instructions typed or
+   * carried from an agent card. */
+  const seededDefault = (item: RegisteredAgentType, defaultConfig: unknown) => {
+    const kept =
+      update || !type?.carry ? undefined : type.carry(config).instructions;
+    const instructions =
+      kept ?? (type?.key === item.key ? undefined : draft?.instructions);
+    return instructions !== undefined && item.adopt
+      ? item.adopt({ instructions }, defaultConfig)
+      : defaultConfig;
+  };
+  // Once known, Automatic takes its picked harness (local or hosted default).
   // biome-ignore lint/correctness/useExhaustiveDependencies: Follows only the pick.
   useEffect(() => {
     if (!pick || !automatic) return;
+    if (pick.defaultConfig !== undefined) {
+      setTypeKey(pick.type.key);
+      setConfig(seededDefault(pick.type, pick.defaultConfig));
+      return;
+    }
     if (pick.type.key !== type?.key) {
       setTypeKey(pick.type.key);
       setConfig(carried(pick.type));
@@ -567,11 +596,22 @@ export function AgentCreateDialog({
     setDirty(true);
     setError("");
     // While the pick runs, its effect takes the harness once known.
-    if (on && pick && pick.type.key !== type?.key)
-      chooseModel(pick.type, carried(pick.type));
+    if (on && pick) {
+      if (pick.defaultConfig !== undefined) {
+        chooseModel(pick.type, seededDefault(pick.type, pick.defaultConfig));
+      } else if (pick.type.key !== type?.key) {
+        chooseModel(pick.type, carried(pick.type));
+      }
+    }
     // Manual starts from what Automatic picked: its route, when a plugin
-    // offers one, on the candidate's provider.
-    if (!on && pick && pick.type.key === type?.key) {
+    // offers one, on the candidate's provider. Type-owned defaults already
+    // carry concrete model settings in `config`.
+    if (
+      !on &&
+      pick &&
+      pick.defaultConfig === undefined &&
+      pick.type.key === type?.key
+    ) {
       const picked = followRecommended(
         withRecommended(config as object),
         config as { model: string; effort: string },
@@ -585,7 +625,7 @@ export function AgentCreateDialog({
     }
   };
   // Automatic has nothing to create with until, and unless, a pick is found.
-  const waiting = automatic && !type?.remote && !pick;
+  const waiting = automatic && !pick;
   const create = async (introduced = false, settings?: { config: unknown }) => {
     if (!type || pending || waiting || (!settings && !canCreate)) return;
     if (avatarBusy) {
@@ -619,8 +659,13 @@ export function AgentCreateDialog({
         : undefined;
     try {
       // The pick was ready when found; it may have been signed out since.
-      // A check that fails or takes too long counts as not ready.
-      if (picked && !(await bounded(pick.type.recommends?.(pick.candidate)))) {
+      // A check that fails or takes too long counts as not ready. Type-owned
+      // defaults (e.g. hosted runtimes) validate during their own provision.
+      if (
+        picked &&
+        pick.defaultConfig === undefined &&
+        !(await bounded(pick.type.recommends?.(pick.candidate)))
+      ) {
         setAsked((count) => count + 1);
         setError(`${pick.type.title} isn’t ready on this computer.`);
         setPending(false);
@@ -664,7 +709,9 @@ export function AgentCreateDialog({
           : config !== undefined
             ? {
                 config:
-                  automatic && pick?.type.key === type.key
+                  automatic &&
+                  pick?.type.key === type.key &&
+                  pick.defaultConfig === undefined
                     ? withRecommended(config as object)
                     : config,
               }
@@ -975,9 +1022,11 @@ export function AgentCreateDialog({
           >
             {reviewingSettings ? (
               <SettingsGroup>{harnessControl}</SettingsGroup>
-            ) : recommendable && !type?.remote ? (
-              // Local harnesses only. A hosted type, chosen under Manual's
-              // Harness, keeps its own group below, as on main.
+            ) : recommendable &&
+              (!type?.remote || Boolean(type?.recommendDefault)) ? (
+              // Local harnesses and hosted types that supply an automatic
+              // creation default share AI setup; other hosted types keep their
+              // own configuration group below.
               <SettingsGroup>
                 <AISettings
                   automatic={automatic}

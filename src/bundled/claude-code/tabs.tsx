@@ -88,6 +88,7 @@ import { Missing, PROTECTED_NEEDS, SignedIn, SignIn } from "./auth";
 import type { ClaudeModel } from "./claude";
 import type { ClaudeSetup } from "./setup";
 import type { ClaudeDefaults } from "./defaults";
+import { grantLabel, ToolGrant } from "./ToolGrant";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -96,6 +97,7 @@ const SETTINGS = {
   ...COMMON_SETTINGS,
   // Automatic (Recommended) is a model choice too.
   model: { label: "Model and thinking", keys: ["model", "effort", "preset"] },
+  tools: { label: "Tools", keys: ["tools"], describe: grantLabel },
 } as const satisfies Record<string, Setting<Config>>;
 
 const options = (choices: readonly (readonly [string, string])[]) => [
@@ -1600,6 +1602,14 @@ export function createTabs({
                   scope: sessionScope(value),
                 })
               }
+            />
+            <SettingConflict form={form} group="tools" />
+            <ToolGrant
+              value={draft}
+              disabled={saving}
+              protectedAgent={!!agent.protection}
+              remote={remote}
+              onChange={setDraft}
             />
           </>
         )}

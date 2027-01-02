@@ -12,6 +12,14 @@ import {
   reportMcpFailures,
   untilMcpSettled,
 } from "../../features/agents/mcp-servers";
+import {
+  type Grant,
+  GRANT_ENV,
+  type GrantedTools,
+  grantArgs,
+  grantedTools,
+  refusalOnly,
+} from "./grant";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
 import type { ClaudeSnapshot } from "./inherited";
 import { until } from "./native";
@@ -71,6 +79,10 @@ export type Spawn = (
 
 export type ClaudeLaunch = Readonly<{
   protection?: ClaudeProtection;
+  /** Holds the session to the tools its owner granted: these built-ins, the
+   * Buzz tools `buzz` names, and its own MCP servers. Absent for an agent
+   * with every tool. A spare is never started with one. */
+  grant?: Readonly<{ builtins: readonly Grant[]; buzz: readonly string[] }>;
   cwd: string;
   /** Folders besides `cwd` that the session may work in and stay in. */
   directories?: readonly string[];
@@ -225,6 +237,8 @@ export class ClaudeProcess {
       }>
     | undefined;
   private protection: ClaudeProtection | undefined;
+  /** The tools it was held to when it started; undefined for every tool. */
+  private granted: GrantedTools | undefined;
   private protectionLifetime = new AbortController();
   private protectedInstructions = "";
   private protectedHistory: unknown = [];
@@ -268,6 +282,13 @@ export class ClaudeProcess {
   private readonly stdout = new LineBuffer();
   private stderr = "";
   private lastError: string | undefined;
+  /** Why it was stopped for good, once it may no longer use its tools. It
+   * takes no more messages while it exits. */
+  revoked: string | undefined;
+  /** Claude ended its work with a full answer, and has begun nothing since. */
+  private answered = false;
+  /** `revoked` came before the turn's full answer. */
+  private cut = false;
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
    * compaction's mid-turn. */
   private compacting = false;
@@ -344,13 +365,16 @@ export class ClaudeProcess {
         resolve({ subtype: "error", error: "Claude exited" });
       this.calls.clear();
       const error =
+        (this.cut ? this.revoked : undefined) ??
         this.lastError ??
         (this.stderr.trim().split("\n").at(-1) ||
           `Claude exited (${code ?? "signal"})`);
       this.settle(
         this.stopped && !this.lastError
           ? { ok: true, stopped: true }
-          : { ok: false, error },
+          : this.revoked && !this.cut && !this.lastError
+            ? { ok: true }
+            : { ok: false, error },
       );
       return code;
     });
@@ -405,6 +429,22 @@ export class ClaudeProcess {
       Object.keys(on).length && launch.mcpFile
         ? await launch.mcpFile({ mcpServers: on })
         : undefined;
+    // A protected session's tools are its policy's, and a discovery has none.
+    const granted =
+      launch.grant && !security && !launch.discovery
+        ? grantedTools(
+            launch.grant.builtins,
+            launch.tools
+              ? launch.grant.buzz.map((name) => `mcp__${TOOL_SERVER}__${name}`)
+              : [],
+            launch.tools
+              ? [
+                  ...(file ? Object.keys(on) : []),
+                  ...(mcp?.servers ?? []).map((server) => server.name),
+                ]
+              : [],
+          )
+        : undefined;
     let process: HostProcess;
     try {
       process = await spawn(pinned ?? "claude", {
@@ -445,8 +485,11 @@ export class ClaudeProcess {
                 "--strict-mcp-config",
                 "--no-session-persistence",
               ]
-            : ["--permission-mode", "bypassPermissions"]),
-          ...(launch.directories ?? []).flatMap((folder) => [
+            : granted
+              ? grantArgs(granted)
+              : ["--permission-mode", "bypassPermissions"]),
+          // Its file tools stay in the folder it starts in.
+          ...(granted ? [] : (launch.directories ?? [])).flatMap((folder) => [
             "--add-dir",
             folder,
           ]),
@@ -487,6 +530,7 @@ export class ClaudeProcess {
                 CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
               }
             : {}),
+          ...(granted ? GRANT_ENV : {}),
           ...(launch.compactAt && !security
             ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(launch.compactAt) }
             : {}),
@@ -569,6 +613,7 @@ export class ClaudeProcess {
       launch.hook,
     );
     claude.protection = launch.protection;
+    claude.granted = granted;
     if (mcp?.servers.length && launch.agent)
       claude.mcp = { agent: launch.agent.pubkey, list: mcp };
     if (native)
@@ -882,6 +927,12 @@ export class ClaudeProcess {
         ok: false,
         error: "Claude is not running",
       });
+    if (this.revoked)
+      return Promise.resolve({
+        ok: false,
+        error: this.revoked,
+        undelivered: true,
+      });
     // The model first: effort applies to whichever model runs.
     this.setModel(model !== undefined || !this.busy ? model : this.pickedModel);
     this.setEffort(effort !== undefined || !this.busy ? effort : this.effort);
@@ -926,7 +977,7 @@ export class ClaudeProcess {
     return done;
   }
   private async stop() {
-    if (!this.alive || !this.active) return;
+    if (!this.alive || !this.active || this.revoked) return;
     this.stopping = true;
     const work = this.workLifetime;
     const fresh = !work.signal.aborted;
@@ -957,6 +1008,14 @@ export class ClaudeProcess {
   kill() {
     this.protectionLifetime.abort();
     return this.process.kill();
+  }
+  /** Stops it at once, not as Interrupt does: a turn it runs fails with
+   * `reason`, however Claude ends it, unless its full answer was already in. */
+  revoke(reason: string) {
+    // A message Claude has not taken in yet is not answered.
+    this.cut ||= !this.answered || this.receipts.size > 0;
+    this.revoked = reason;
+    return this.kill();
   }
 
   private write(message: Message) {
@@ -1082,6 +1141,7 @@ export class ClaudeProcess {
     this.receipts.clear();
     this.activeReceipts.clear();
     this.lastError = undefined;
+    this.answered = false;
     this.stopping = false;
     this.stopped = false;
     this.compacting = false;
@@ -1136,6 +1196,14 @@ export class ClaudeProcess {
     }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
+      const widened = this.granted && widenedBy(this.granted, message);
+      if (widened) {
+        // Managed settings, or a Claude that reads its launch another way,
+        // gave it more than its grant: it does not run.
+        this.lastError = `Claude started with more than this agent's granted tools (${widened}), so Buzz stopped it.`;
+        void this.process.kill();
+        return;
+      }
       // Only states here: a server that failed late is asked about.
       const listed = message.mcp_servers;
       if (
@@ -1235,6 +1303,7 @@ export class ClaudeProcess {
     ) {
       const receipt = this.receipts.get(message.uuid);
       if (receipt) {
+        this.answered = false;
         this.receipts.delete(message.uuid);
         receipt.delivered?.();
         const steering = this.activeReceipts.size > 0;
@@ -1249,6 +1318,7 @@ export class ClaudeProcess {
       return;
     }
     if (message.type === "assistant") {
+      if (!message.parent_tool_use_id) this.answered = false;
       // Each model call's usage, repeated on each of its content blocks. A
       // subagent's calls have their own context.
       if (!message.parent_tool_use_id) {
@@ -1295,6 +1365,8 @@ export class ClaudeProcess {
       return;
     }
     if (message.type !== "result") return;
+    this.answered =
+      !message.is_error && message.terminal_reason !== "aborted_streaming";
     // A turn that finished before the interrupt took effect is not stopped,
     // and a stopped turn of its own has no message to settle.
     if (
@@ -1323,14 +1395,11 @@ export class ClaudeProcess {
   }
   private done() {
     if (!this.pending) return this.endTurn();
-    const error = this.lastError;
-    this.settle(
-      error
-        ? { ok: false, error }
-        : this.stopped
-          ? { ok: true, stopped: true }
-          : { ok: true },
-    );
+    // The owner's own Stop stays one, whatever they save after it.
+    if (this.stopped && !this.lastError)
+      return this.settle({ ok: true, stopped: true });
+    const error = this.cut ? this.revoked : this.lastError;
+    this.settle(error ? { ok: false, error } : { ok: true });
   }
   /** Answers what Claude asks its host: calls to the Buzz tools, the
    * hook after `send`, and, since permissions are bypassed, anything else only
@@ -1544,7 +1613,7 @@ export class ClaudeProcess {
       }
     } else if (request.subtype === "can_use_tool")
       response = success({
-        behavior: this.protection ? "deny" : "allow",
+        behavior: this.protection || this.granted ? "deny" : "allow",
         updatedInput: request.input ?? {},
       });
     else if (request.subtype === "hook_callback") {
@@ -1554,7 +1623,7 @@ export class ClaudeProcess {
           ? request.callback_id.slice(5)
           : undefined;
       try {
-        response = success(
+        const output =
           event && CLAUDE_HOOK_EVENTS.includes(event as never)
             ? ((await this.hook?.(
                 this.sessionId ?? "",
@@ -1563,7 +1632,9 @@ export class ClaudeProcess {
               )) ?? {})
             : request.callback_id === "final" && this.final(request.input)
               ? { continue: false }
-              : {},
+              : {};
+        response = success(
+          this.granted && event ? refusalOnly(event, output) : output,
         );
       } catch (error) {
         response = { subtype: "error", request_id: id, error: String(error) };
@@ -1589,6 +1660,18 @@ export class ClaudeProcess {
       this.pending === 1
     );
   }
+}
+
+/** What `init` reports beyond `granted`: another permission mode, or a tool
+ * outside the grant. Undefined when it reports neither. */
+function widenedBy(granted: GrantedTools, init: Message) {
+  const mode = init.permissionMode;
+  if (typeof mode === "string" && mode !== "dontAsk")
+    return `permission mode ${mode}`;
+  const extra = Array.isArray(init.tools)
+    ? init.tools.find((tool) => typeof tool === "string" && !granted.has(tool))
+    : undefined;
+  return typeof extra === "string" ? extra : undefined;
 }
 
 /** A model call's size, from an assistant message's usage: everything it

@@ -131,6 +131,24 @@ const SEARCHED = new Set([
   "tabs",
 ]);
 
+/** The Buzz tools of an agent held to the tools its owner granted: reading
+ * and answering in the conversations it is in, and nothing that changes
+ * agents, channels, members, attention, plugins or settings. Plugins' tools
+ * are not among them. */
+export const CONVERSATION_TOOLS: readonly string[] = [
+  "send",
+  "reply_in_subthread",
+  "edit",
+  "delete",
+  "react",
+  "read",
+  "search",
+  "channel_list",
+  "channel_get",
+  "users",
+  "buzz_help",
+];
+
 /** The tools a session lists: the Buzz tools, then those plugins add. */
 export const sessionTools = (
   added: readonly AddedTool[] = [],

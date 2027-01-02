@@ -148,9 +148,10 @@ createInterface({input:process.stdin}).on('line', (line) => {
           );
     },
     wires: async () =>
-      (await readFile(join(directory, "wire.jsonl"), "utf8"))
-        .trim()
+      // No file while no Claude has started there.
+      (await readFile(join(directory, "wire.jsonl"), "utf8").catch(() => ""))
         .split("\n")
+        .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>),
     cleanup: async () => {
       await guest.dispose();
@@ -372,7 +373,7 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     };
     await runtime.run({
       agent: handle,
-      config: DEFAULT_CONFIG,
+      config: agent.config,
       channelId: channel,
       trigger: { type: "mention", event },
       signal,
@@ -396,6 +397,10 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     /** Updates the execution provider: every open session drains. */
     update: () => {
       for (const drain of [...drains]) drain();
+    },
+    save: (config: object) => {
+      Object.assign(agent, { config: { ...DEFAULT_CONFIG, ...config } });
+      runtime.sync([agent]);
     },
     prompted: async (text: string) =>
       (await guest.wires()).some(
@@ -457,6 +462,36 @@ it("keeps a remote session open across a provider update until its turn and comp
     await vi.waitFor(() => expect(f.disposed).toHaveLength(2));
   } finally {
     f.finish();
+    await f.cleanup();
+  }
+});
+
+it("starts no Claude on a target for an agent held to granted tools, and says so", async () => {
+  const f = await remoteFixture();
+  try {
+    f.save({ tools: "read" });
+    await f.deliver("granted-before");
+    expect(await f.prompted("granted-before")).toBe(false);
+    expect(f.handle.publish).toHaveBeenCalledOnce();
+    f.save({});
+    const turn = f.deliver("hold-request");
+    await vi.waitFor(async () =>
+      expect(await f.prompted("hold-request")).toBe(true),
+    );
+    // Turned on while it works there: that turn stops, and none follows.
+    f.save({ tools: "" });
+    await turn;
+    expect(f.handle.publish).toHaveBeenCalledTimes(2);
+    await f.deliver("granted-after");
+    expect(await f.prompted("granted-after")).toBe(false);
+    await expect(
+      f.runtime.session(f.agent, { channelId: "room" }, "compact"),
+    ).rejects.toThrow();
+    expect(await f.prompted("/compact")).toBe(false);
+    f.save({});
+    await f.deliver("every tool again");
+    expect(await f.prompted("every tool again")).toBe(true);
+  } finally {
     await f.cleanup();
   }
 });

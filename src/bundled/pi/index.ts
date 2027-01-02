@@ -11,6 +11,7 @@ import { repositoriesContext } from "../../features/communities/repositories";
 import type { PluginModule } from "../../plugins/api";
 import { PiLogoIcon } from "../../shared/design-system/icons";
 import { type Config, config, DEFAULT_CONFIG, PiRuntime } from "./runtime";
+import { explainTurn } from "./setup";
 import { createTabs } from "./tabs";
 import { upstreamFor } from "../../features/agents/gateway/route";
 import { refreshModelLists } from "../../features/agents/model-routes";
@@ -71,6 +72,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
   ctx.effect(() => runtime.setup.subscribe(refreshModelLists));
+  // Failed turns' reports link to where Pi's provider keys are saved.
+  runtime.explain = (error) =>
+    explainTurn(
+      error,
+      `buzz://settings?section=agents&provider=${encodeURIComponent(typeKey)}`,
+    );
   ctx.agentProtection.registerModels({
     label: "Pi",
     models: async () => {

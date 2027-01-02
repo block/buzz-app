@@ -641,7 +641,12 @@ test.describe("Solo chat lifecycle", () => {
       page.getByRole("region", { name: "Archived chat", exact: true }),
     ).toHaveText("This chat is archived");
     await expect(composer).toHaveCount(0);
-    await header.click();
+    await page
+      .getByRole("heading", { name: "Lifecycle channel", exact: true })
+      .click({ button: "right" });
+    await expect(
+      page.getByRole("menu", { name: "Chat actions" }),
+    ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "View members" }),
     ).toHaveCount(0);

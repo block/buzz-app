@@ -88,14 +88,35 @@ export function ContextMenuRoot({
   );
 }
 
-export function ContextMenuTrigger(
-  props: ComponentProps<typeof BaseContextMenu.Trigger>,
-) {
+export function ContextMenuTrigger({
+  clearTextSelection,
+  onContextMenu,
+  ...props
+}: ComponentProps<typeof BaseContextMenu.Trigger> & {
+  /** Clear a word selected inside the trigger by WebKit before opening the menu. */
+  clearTextSelection?: boolean;
+}) {
   const present = useContext(ContextMenuPresence);
   return (
     <BaseContextMenu.Trigger
       {...props}
       data-context-menu-present={present || undefined}
+      onContextMenu={
+        clearTextSelection
+          ? (event) => {
+              const trigger = event.currentTarget;
+              const selection = trigger.ownerDocument.getSelection();
+              if (
+                selection &&
+                !selection.isCollapsed &&
+                trigger.contains(selection.anchorNode) &&
+                trigger.contains(selection.focusNode)
+              )
+                selection.removeAllRanges();
+              onContextMenu?.(event);
+            }
+          : onContextMenu
+      }
     />
   );
 }

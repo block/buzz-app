@@ -107,16 +107,20 @@ export function SoloColumn({
 export function SoloTitle({
   channel,
   children,
+  wrapTitle = (title) => title,
 }: {
   channel: Pick<ChannelSummary, "name">;
   children?: ReactNode;
+  wrapTitle?: (title: ReactNode) => ReactNode;
 }) {
-  const Icon = ChatCircleIcon;
   return (
     <PanelHeader
-      title={
-        <PanelHeaderLabel title={channel.name} icon={<Icon size="1rem" />} />
-      }
+      title={wrapTitle(
+        <PanelHeaderLabel
+          title={channel.name}
+          icon={<ChatCircleIcon size="1rem" />}
+        />,
+      )}
       actions={children}
     />
   );

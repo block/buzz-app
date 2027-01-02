@@ -24,6 +24,7 @@ import {
   useState,
   useSyncExternalStore,
   type PointerEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
@@ -503,11 +504,14 @@ export function ChannelMembersButton({
   owner,
   label = "Access",
   conversationName,
+  wrapButton,
 }: {
   session: RelaySession;
   channelId: string;
   label?: string;
   conversationName?: string;
+  /** Decorates the access button without wrapping its dialog. */
+  wrapButton?: (button: ReactNode) => ReactNode;
   /** Someone else's Solo chat names its owner on the Access control. */
   owner?: { name: string; picture?: string | undefined } | undefined;
   agents?: Agents | undefined;
@@ -523,37 +527,39 @@ export function ChannelMembersButton({
   const setOpen = presentation ? presentation.onOpenChange : setLocalOpen;
   const trigger = useRef<HTMLButtonElement>(null);
   const access = useHeaderChannel(session.channels, channelId, memberAccess);
+  const button =
+    conversationName !== undefined ? (
+      <ChannelHeaderIdentity
+        ref={trigger}
+        session={session}
+        channelId={channelId}
+        name={conversationName}
+        access={access}
+        detail={owner && soloOwnerLabel(owner)}
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      />
+    ) : (
+      <IconButton
+        ref={trigger}
+        size="sm"
+        aria-label={owner ? `${label}, ${soloOwnerLabel(owner)}` : label}
+        title={owner ? soloOwnerLabel(owner) : label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+        icon={
+          owner ? (
+            <SoloOwnerAvatar owner={owner} />
+          ) : (
+            <UsersIcon size="1rem" aria-hidden="true" />
+          )
+        }
+      />
+    );
   return (
     <>
-      {conversationName !== undefined ? (
-        <ChannelHeaderIdentity
-          ref={trigger}
-          session={session}
-          channelId={channelId}
-          name={conversationName}
-          access={access}
-          detail={owner && soloOwnerLabel(owner)}
-          aria-expanded={open}
-          onClick={() => setOpen(true)}
-        />
-      ) : (
-        <IconButton
-          ref={trigger}
-          size="sm"
-          aria-label={owner ? `${label}, ${soloOwnerLabel(owner)}` : label}
-          title={owner ? soloOwnerLabel(owner) : label}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={() => setOpen(true)}
-          icon={
-            owner ? (
-              <SoloOwnerAvatar owner={owner} />
-            ) : (
-              <UsersIcon size="1rem" aria-hidden="true" />
-            )
-          }
-        />
-      )}
+      {wrapButton ? wrapButton(button) : button}
       {open && (
         <ChannelMembersDialog
           key={channelId}

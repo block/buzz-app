@@ -22,6 +22,8 @@ import type { Navigation } from "../../features/navigation/controller";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
   MenuIcon,
   MenuItem,
   MenuPopup,
@@ -64,29 +66,44 @@ type SoloToolbarProps = {
   onMove(move: Promise<unknown>): void;
 };
 
+function hasChatActions(channel: ChannelSummary) {
+  return (
+    !channel.cached && (!channel.readOnly || channel.viewerRole === "guest")
+  );
+}
+
 /** The header of a conversation shown with the Solo treatment. */
 export function SoloHeading(props: SoloToolbarProps) {
   const owner = useSoloOwner(props.session, props.channel);
-  return props.channel.archived ? (
-    <SoloTitle channel={props.channel}>
-      <SoloToolbar {...props} />
-    </SoloTitle>
-  ) : (
-    <div className={identityStyles.soloHeader}>
-      <PanelHeader
-        title={
-          <ChannelMembersButton
-            session={props.session}
-            channelId={props.channel.id}
-            conversationName={props.channel.name}
-            owner={owner}
-            navigator={props.navigator}
-            signal={props.signal}
-          />
-        }
-        actions={<SoloToolbar {...props} membershipInHeader />}
-      />
-    </div>
+  return (
+    <SoloToolbar
+      {...props}
+      key={props.channel.archived ? "archived" : "active"}
+      renderHeader={(actions, wrapTitle) =>
+        props.channel.archived ? (
+          <SoloTitle channel={props.channel} wrapTitle={wrapTitle}>
+            {actions}
+          </SoloTitle>
+        ) : (
+          <div className={identityStyles.soloHeader}>
+            <PanelHeader
+              title={
+                <ChannelMembersButton
+                  session={props.session}
+                  channelId={props.channel.id}
+                  conversationName={props.channel.name}
+                  owner={owner}
+                  navigator={props.navigator}
+                  signal={props.signal}
+                  wrapButton={wrapTitle}
+                />
+              }
+              actions={actions}
+            />
+          </div>
+        )
+      }
+    />
   );
 }
 
@@ -104,8 +121,13 @@ export function SoloToolbar({
   onConvert,
   onLifecycle,
   onMove,
-  membershipInHeader = false,
-}: SoloToolbarProps & { membershipInHeader?: boolean }) {
+  renderHeader,
+}: SoloToolbarProps & {
+  renderHeader?: (
+    actions: ReactNode,
+    wrapTitle: (title: ReactNode) => ReactNode,
+  ) => ReactNode;
+}) {
   const menus = useSyncExternalStore(
     chatMenus?.subscribe ?? noSubscription,
     () => chatMenus?.snapshot(),
@@ -127,9 +149,58 @@ export function SoloToolbar({
   const owner = useSoloOwner(session, channel);
   const [readError, setReadError] = useState<string>();
   const preferences = session.sidebarPreferences;
-  const canOpenActions =
-    !channel.cached && (!channel.readOnly || channel.viewerRole === "guest");
-  return (
+  const menuItems = (
+    <>
+      {onOpen && (
+        <>
+          <MenuItem onClick={onOpen}>
+            <MenuIcon>
+              <ArrowSquareOutIcon size={14} />
+            </MenuIcon>
+            Open in main view
+          </MenuItem>
+          <MenuSeparator />
+        </>
+      )}
+      <SoloChatMenuItems
+        session={session}
+        channel={channel}
+        onShare={() => setSharing({ visit: signal })}
+        onConvert={onConvert && (() => onConvert(actionsTrigger.current))}
+        onMove={(projectId) => {
+          if (!prepareSoloMove(session, channel.id))
+            onMove(preferences.assign(channel.id, projectId));
+        }}
+        onStar={(starred) => {
+          if (!prepareSoloMove(session, channel.id))
+            onMove(preferences.setStar(channel.id, starred));
+        }}
+        onNewWorkspace={() => setCreatingWorkspace(true)}
+        onSettings={() =>
+          setSettingsOpen({
+            visit: signal,
+            trigger: actionsTrigger,
+          })
+        }
+        onLifecycle={(action) =>
+          onLifecycle(action, actionsTrigger.current ?? undefined)
+        }
+        onReadResult={setReadError}
+      >
+        {menus
+          ?.slice()
+          .sort(
+            (a, b) =>
+              Number(a.pluginId === "buzz.huddles") -
+              Number(b.pluginId === "buzz.huddles"),
+          )
+          .map(({ key, component: Item }) => (
+            <Item key={key} session={session} channelId={channel.id} />
+          ))}
+      </SoloChatMenuItems>
+    </>
+  );
+  const toolbar = (
     <>
       {region && !region.hidden && (
         <Button
@@ -145,7 +216,7 @@ export function SoloToolbar({
         <span>Archived</span>
       ) : (
         <>
-          {!membershipInHeader && (
+          {!renderHeader && (
             <ChannelMembersButton
               session={session}
               channelId={channel.id}
@@ -159,7 +230,7 @@ export function SoloToolbar({
         </>
       )}
       {/* Archived chats keep their lifecycle actions, including Unarchive. */}
-      {canOpenActions && (
+      {hasChatActions(channel) && (
         <MenuRoot key={regions.binding?.incarnation ?? "recovery"}>
           <MenuTrigger
             render={
@@ -174,57 +245,34 @@ export function SoloToolbar({
             }
           />
           <MenuPopup aria-label="Chat actions" align="end">
-            {onOpen && (
-              <>
-                <MenuItem onClick={onOpen}>
-                  <MenuIcon>
-                    <ArrowSquareOutIcon size={14} />
-                  </MenuIcon>
-                  Open in main view
-                </MenuItem>
-                <MenuSeparator />
-              </>
-            )}
-            <SoloChatMenuItems
-              session={session}
-              channel={channel}
-              onShare={() => setSharing({ visit: signal })}
-              onConvert={onConvert && (() => onConvert(actionsTrigger.current))}
-              onMove={(projectId) => {
-                if (!prepareSoloMove(session, channel.id))
-                  onMove(preferences.assign(channel.id, projectId));
-              }}
-              onStar={(starred) => {
-                if (!prepareSoloMove(session, channel.id))
-                  onMove(preferences.setStar(channel.id, starred));
-              }}
-              onNewWorkspace={() => setCreatingWorkspace(true)}
-              onSettings={() =>
-                setSettingsOpen({
-                  visit: signal,
-                  trigger: actionsTrigger,
-                })
-              }
-              onLifecycle={(action) =>
-                onLifecycle(action, actionsTrigger.current ?? undefined)
-              }
-              onReadResult={setReadError}
-            >
-              {menus
-                ?.slice()
-                .sort(
-                  (a, b) =>
-                    Number(a.pluginId === "buzz.huddles") -
-                    Number(b.pluginId === "buzz.huddles"),
-                )
-                .map(({ key, component: Item }) => (
-                  <Item key={key} session={session} channelId={channel.id} />
-                ))}
-            </SoloChatMenuItems>
+            {menuItems}
           </MenuPopup>
         </MenuRoot>
       )}
       {!channel.archived && paneToggle}
+    </>
+  );
+
+  const wrapTitle = (title: ReactNode) =>
+    hasChatActions(channel) ? (
+      <ContextMenuRoot key={regions.binding?.incarnation ?? "recovery"}>
+        <ContextMenuTrigger
+          render={<span className="contents" />}
+          clearTextSelection
+        >
+          {title}
+        </ContextMenuTrigger>
+        <MenuPopup aria-label="Chat actions" finalFocus={actionsTrigger}>
+          {menuItems}
+        </MenuPopup>
+      </ContextMenuRoot>
+    ) : (
+      title
+    );
+
+  return (
+    <>
+      {renderHeader ? renderHeader(toolbar, wrapTitle) : toolbar}
       {sharing && (
         <ChannelMembersDialog
           key={channel.id}

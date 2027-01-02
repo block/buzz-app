@@ -442,6 +442,8 @@ if that desktop app is up and running.
   Markdown formats as you type. Backspace on an empty last line of a quote
   makes it a plain line. Editing a sent, queued or scheduled message opens it
   formatted the same way; headings, tables and task lists stay as Markdown.
+  On desktop, right-click in the composer and choose **Paste from Markdown**
+  to insert copied Markdown with editable formatting.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its

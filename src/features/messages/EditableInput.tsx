@@ -17,6 +17,7 @@ import {
   type HTMLAttributes,
 } from "react";
 import { createPortal } from "react-dom";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   EditorState,
   Plugin,
@@ -181,6 +182,7 @@ import { macWebKit, webKit } from "./mac-webkit";
 import { useMessageAutocorrectPreference } from "./autocorrect-preference";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { composerLinkUrl } from "./composer-link";
+import { messageEditDraft } from "./message-edit";
 import { messageLinkParts } from "./message-link-parts";
 import { updatePlainLinks, type PlainLink } from "./composer-link-edit";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -666,6 +668,7 @@ export function EditableInput({
     settleHeld(): void;
     /** Nests the caret's list item, or outdents it; false outside a list. */
     indent(outdent: boolean): boolean;
+    openContextMenu(x: number, y: number, pointer: boolean): boolean;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -4294,6 +4297,53 @@ export function EditableInput({
       return true;
     };
     api.current = {
+      openContextMenu(x, y, pointer) {
+        if (
+          !editable() ||
+          current.current.markdownMode !== "chat" ||
+          composing.current ||
+          editor.composing
+        )
+          return false;
+        syncNativeSelection();
+        const hit = pointer && editor.posAtCoords({ left: x, top: y });
+        const { from, to } = editor.state.selection;
+        if (hit && (hit.pos < from || hit.pos > to))
+          editor.dispatch(
+            editor.state.tr.setSelection(
+              Selection.near(editor.state.doc.resolve(hit.pos)),
+            ),
+          );
+        editor.focus();
+        const { doc, selection } = editor.state;
+        const scale =
+          editor.dom.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+        void invoke<string | null>("composer_context_menu", {
+          x: Math.round(x * scale),
+          y: Math.round(y * scale),
+          hasSelection: !selection.empty,
+          formatMarkdown: !selection.$from.parent.type.spec.code,
+        })
+          .then((text) => {
+            if (
+              !text ||
+              released ||
+              !editor.hasFocus() ||
+              editor.state.doc !== doc ||
+              !editor.state.selection.eq(selection)
+            )
+              return;
+            const draft = messageEditDraft(text, current.current.maxLength, {
+              formatLinks: true,
+            });
+            flushTokens();
+            insertDocument(readComposerDocument(draft, []));
+          })
+          .catch((error) =>
+            console.warn("Could not open the composer menu", error),
+          );
+        return true;
+      },
       settleHeld() {
         // ProseMirror skips its own compositionend handler while the view is
         // not editable, as during a send, and leaves its `composing` set until
@@ -4541,6 +4591,19 @@ export function EditableInput({
           )
             event.preventDefault();
           events.onContextMenu?.(event as never);
+          if (
+            !event.defaultPrevented &&
+            isTauri() &&
+            event.target instanceof Element &&
+            event.currentTarget.contains(event.target) &&
+            !event.target.closest("a, [contenteditable='false']") &&
+            api.current?.openContextMenu(
+              event.clientX,
+              event.clientY,
+              event.button === 2 || event.ctrlKey,
+            )
+          )
+            event.preventDefault();
         }}
         onCompositionStart={(event) => {
           composing.current = true;

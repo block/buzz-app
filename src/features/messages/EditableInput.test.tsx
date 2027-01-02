@@ -6104,6 +6104,50 @@ it("toggles inline code, quote and code block with Slack's chords as well as Buz
   }
 });
 
+describe("Paste from Markdown", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("replaces the selected text with formatted clipboard content in one undo step", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValue(
+        "**bold** and [site](https://example.org) with `code`",
+      );
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    const h = mount("Before replace after");
+    act(() => h.input.setSelectionRange(7, 14));
+    expect(fireEvent.contextMenu(h.input)).toBe(false);
+    await waitFor(() =>
+      expect(h.input.querySelector("strong")).toHaveTextContent("bold"),
+    );
+    expect(h.input.querySelector("code")).toHaveTextContent("code");
+    expect(h.input).toHaveTextContent("Before bold and site with code after");
+    expect(h.markdown()).toBe(
+      "Before **bold** and [site](https://example.org) with `code` after",
+    );
+    act(() => h.input.undo(false));
+    expect(h.input).toHaveTextContent("Before replace after");
+  });
+
+  it("leaves the browser's context menu available", () => {
+    const h = mount("draft");
+    expect(fireEvent.contextMenu(h.input)).toBe(true);
+  });
+
+  it("pastes Markdown list items between the draft's existing text", async () => {
+    vi.stubGlobal("isTauri", true);
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: vi.fn().mockResolvedValue("- First\n- Second"),
+    });
+    const h = mount("Before after");
+    act(() => h.input.setSelectionRange(6, 6));
+    fireEvent.contextMenu(h.input);
+    await waitFor(() => expect(h.input.querySelectorAll("li")).toHaveLength(2));
+    expect(h.markdown()).toBe("Before\n\n- First\n- Second\n\n after");
+  });
+});
+
 describe("oversized paste feedback", () => {
   it.each([16000, 16001])("checks the %i-character boundary", (length) => {
     const onPasteTooLong = vi.fn();

@@ -129,6 +129,7 @@
     "allow-media-lift-subject-supported",
     "allow-clipboard-write-text",
     "allow-clipboard-read-pasted-image",
+    "allow-composer-context-menu",
     "allow-draft-diagnostics-save",
     "allow-web-inspector",
     "allow-get-build-identity",

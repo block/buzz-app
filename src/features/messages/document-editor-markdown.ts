@@ -103,6 +103,7 @@ class DraftReader {
     private readonly markdown: string,
     renderImages: boolean,
     mode: ComposerMarkdownMode,
+    private readonly formatLinks: boolean,
   ) {
     this.#remainingImages = renderImages ? MARKDOWN_IMAGE_LIMIT : 0;
     this.#chat = mode === "chat";
@@ -134,7 +135,7 @@ class DraftReader {
       return node.children.flatMap((child) =>
         this.inline(child, mark.create().addToSet(marks), previewImages),
       );
-    if (!this.#chat && editableLink(node))
+    if (this.formatLinks && editableLink(node))
       return node.children.flatMap((child) =>
         this.inline(
           child,
@@ -351,6 +352,7 @@ export function documentEditorDraft(
   markdown: string,
   renderImages = false,
   mode: ComposerMarkdownMode = "document",
+  formatLinks = mode === "document",
 ) {
   if (markdown.length > DOCUMENT_DRAFT_LENGTH) return mentionDraft(markdown);
   if (scanMarkdown(markdown).tooDeep) return mentionDraft(markdown);
@@ -362,7 +364,7 @@ export function documentEditorDraft(
       gfmTaskListItemFromMarkdown(),
     ],
   });
-  const reader = new DraftReader(markdown, renderImages, mode);
+  const reader = new DraftReader(markdown, renderImages, mode, formatLinks);
   const tables =
     !tree.children.some((node) => node.type === "table") ||
     fitsDocumentRenderBudget(markdown, undefined, DOCUMENT_MARKDOWN_LENGTH);

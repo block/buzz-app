@@ -74,6 +74,7 @@ mod claude_key;
 #[cfg(unix)]
 mod cli_link;
 mod clipboard;
+mod composer_context_menu;
 mod input_mute;
 mod jev;
 mod keep_awake;
@@ -967,6 +968,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         subject_lift::media_lift_subject_supported,
         clipboard::clipboard_write_text,
         clipboard::clipboard_read_pasted_image,
+        composer_context_menu::composer_context_menu,
         media_stream_base,
         get_os_idle_seconds,
         system_clock::system_hour_cycle,
@@ -1618,6 +1620,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol(script_frame::SCHEME, script_frame::protocol);
     let app = builder
         .manage(clipboard::Clipboard::default())
+        .manage(composer_context_menu::OpenMenu::default())
+        .on_menu_event(composer_context_menu::handle)
         .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())

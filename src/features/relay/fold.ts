@@ -253,7 +253,7 @@ function onlyPreviewsRemoved(before: string, after: string) {
 
 function parseSummary(
   event: EventData | undefined,
-): Pick<ChannelMessage, "replyCount" | "participants"> {
+): Pick<ChannelMessage, "replyCount" | "participants" | "lastReplyAt"> {
   if (!event) return { replyCount: 0, participants: freezeArray([]) };
   try {
     const body = objectBody(event.content);
@@ -277,6 +277,11 @@ function parseSummary(
     return {
       replyCount,
       participants: freezeArray([...new Set(participants)]),
+      ...(typeof body.last_reply_at === "number" &&
+      Number.isInteger(body.last_reply_at) &&
+      body.last_reply_at > 0
+        ? { lastReplyAt: body.last_reply_at }
+        : {}),
     };
   } catch {
     return { replyCount: 0, participants: freezeArray([]) };
@@ -805,6 +810,7 @@ export function foldMessages(
         participants: freezeArray([
           ...new Set([...repliers, ...summary.participants]),
         ]),
+        ...(summary.lastReplyAt ? { lastReplyAt: summary.lastReplyAt } : {}),
       }),
     );
   }

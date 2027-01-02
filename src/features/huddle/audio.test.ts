@@ -14,7 +14,9 @@ function stream() {
 }
 function harness() {
   const initial = stream();
-  const getUserMedia = vi.fn(async () => initial);
+  const getUserMedia = vi.fn(
+    async (_constraints?: MediaStreamConstraints) => initial,
+  );
   const media = Object.assign(new EventTarget(), {
     getUserMedia,
     enumerateDevices: async () => [
@@ -133,6 +135,132 @@ it("switches microphone only after acquisition, preserving mute and the old inpu
   } finally {
     audio.close();
   }
+});
+it("restores chosen devices across calls without forgetting unavailable ones", async () => {
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+    removeItem: (key: string) => saved.delete(key),
+  });
+  const first = await harness().open();
+  await first.settings.select("input", "mic");
+  await first.settings.select("output", "speaker");
+  first.close();
+
+  const away = harness();
+  away.getUserMedia.mockImplementationOnce(async (constraints) => {
+    if (
+      constraints?.audio &&
+      typeof constraints.audio === "object" &&
+      constraints.audio.deviceId
+    )
+      throw Object.assign(new Error(), { name: "OverconstrainedError" });
+    return away.initial;
+  });
+  const fallback = await away.open();
+  expect(fallback.settings.snapshot()).toMatchObject({
+    input: "",
+    output: "speaker",
+  });
+  expect(away.elements[0]?.setSinkId).toHaveBeenCalledWith("speaker");
+  fallback.close();
+
+  const missing = harness();
+  missing.getUserMedia.mockRejectedValueOnce(
+    new DOMException("", "NotFoundError"),
+  );
+  const pause = vi.fn();
+  vi.stubGlobal(
+    "Audio",
+    class {
+      srcObject: unknown;
+      setSinkId = async () => {
+        throw new DOMException("", "NotFoundError");
+      };
+      pause = pause;
+    },
+  );
+  const defaults = await missing.open();
+  expect(defaults.settings.snapshot()).toMatchObject({ input: "", output: "" });
+  expect(missing.output.disconnect).not.toHaveBeenCalledWith(
+    missing.context.destination,
+  );
+  expect(missing.routed.stream.track.stop).toHaveBeenCalledOnce();
+  expect(pause).toHaveBeenCalledOnce();
+  defaults.close();
+
+  const busy = harness();
+  busy.getUserMedia.mockRejectedValueOnce(
+    new DOMException("", "NotReadableError"),
+  );
+  const retry = await busy.open();
+  expect(retry.settings.snapshot().input).toBe("");
+  expect(busy.getUserMedia).toHaveBeenCalledTimes(2);
+  retry.close();
+
+  const denied = harness();
+  denied.getUserMedia.mockRejectedValueOnce(
+    new DOMException("", "NotAllowedError"),
+  );
+  await expect(denied.open()).rejects.toMatchObject({
+    name: "NotAllowedError",
+  });
+  expect(denied.getUserMedia).toHaveBeenCalledOnce();
+
+  const back = harness();
+  const restored = await back.open();
+  expect(back.getUserMedia).toHaveBeenCalledWith({
+    audio: expect.objectContaining({ deviceId: { exact: "mic" } }),
+  });
+  expect(restored.settings.snapshot()).toMatchObject({
+    input: "mic",
+    output: "speaker",
+  });
+  await restored.settings.select("input", "");
+  await restored.settings.select("output", "");
+  restored.close();
+  const last = await harness().open();
+  expect(last.settings.snapshot()).toMatchObject({ input: "", output: "" });
+  last.close();
+});
+it("can join when restoring the saved speaker never finishes", async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  const pending = deferred<void>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => (key.includes("output") ? "speaker" : null),
+  });
+  const pause = vi.fn();
+  const play = vi.fn(async () => {});
+  const route = vi.fn(() => pending.promise);
+  vi.stubGlobal(
+    "Audio",
+    class {
+      srcObject: unknown;
+      setSinkId = route;
+      pause = pause;
+      play = play;
+    },
+  );
+  const opening = h.open();
+  let joined = false;
+  void opening.then(() => {
+    joined = true;
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(route).toHaveBeenCalledWith("speaker");
+    expect(joined).toBe(true);
+    expect(h.routed.stream.track.stop).toHaveBeenCalledOnce();
+    expect((await opening).settings.snapshot().output).toBe("");
+  } finally {
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    (await opening).close();
+    vi.useRealTimers();
+  }
+  expect(play).not.toHaveBeenCalled();
 });
 it("releases a replacement microphone that arrives after leaving", async () => {
   const h = harness();

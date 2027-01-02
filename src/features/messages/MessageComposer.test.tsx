@@ -18850,6 +18850,58 @@ it("keeps the draft when a failed Solo send's storage event arrives after the fa
   expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
 });
 
+it("edits the link its menu opened on, wherever the caret is", async () => {
+  const h = mount();
+  h.fill("Read http://example.com/docs or http://example.com/faq today");
+  const editor = h.input();
+  act(() => editor.setSelectionRange(0, 0));
+  const [link] = editor.querySelectorAll('[data-source*="/faq"]');
+  if (!link) throw new Error("Draft link did not render");
+  fireEvent.contextMenu(link);
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Edit link" }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Edit link" }),
+  ).toBeInTheDocument();
+  const url = screen.getByRole("textbox", { name: "URL" });
+  expect(url).toHaveValue("http://example.com/faq");
+  fireEvent.change(url, { target: { value: "http://example.com/help" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Text" }), {
+    target: { value: "help" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(editor).toHaveValue("Read http://example.com/docs or help today");
+  expect(
+    editor.querySelector('a[href="http://example.com/help"]'),
+  ).toHaveTextContent("help");
+});
+
+it.each<[string, (h: ReturnType<typeof mount>) => void]>([
+  [
+    "an added issue",
+    (h) => {
+      h.fill("See ");
+      expect(h.commands().insertResource(resource)).toBe(true);
+    },
+  ],
+  [
+    "a link right before inline code",
+    (h) => h.fill("See [docs](http://example.com/docs)`code` today"),
+  ],
+])("leaves Edit link out of the menu for %s", async (_, fill) => {
+  const h = mount();
+  act(() => fill(h));
+  const [link] = h.input().querySelectorAll("[data-source], a[href]");
+  if (!link) throw new Error("Draft link did not render");
+  fireEvent.contextMenu(link);
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy link" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Edit link" })).toBeNull();
+});
+
 it("keeps an open link dialog and the draft under it when the draft changes in another window", () => {
   const h = mount();
   h.fill("docs");

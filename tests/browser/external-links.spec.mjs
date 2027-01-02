@@ -375,6 +375,7 @@ test("composer link menu opens the GitHub pane, copies the URL and opens ordinar
   await pull.click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Open in browser",
+    "Edit link",
     "Copy link",
     "Open in GitHub",
   ]);
@@ -426,6 +427,7 @@ test("composer link menu opens the GitHub pane, copies the URL and opens ordinar
   await pull.click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Open in browser",
+    "Edit link",
     "Copy link",
   ]);
 });

@@ -12,10 +12,16 @@ function paste(
   items: Pick<DataTransferItem, "kind" | "type">[] = [],
   files: File[] = [],
   isTrusted = true,
+  text = "",
 ) {
   return {
     isTrusted,
-    clipboardData: { types, items, files } as unknown as DataTransfer,
+    clipboardData: {
+      types,
+      items,
+      files,
+      getData: () => text,
+    } as unknown as DataTransfer,
   };
 }
 
@@ -46,6 +52,23 @@ it.each([
   },
 );
 
+it("reads an image WebKitGTK leaves out of a Linux paste", async () => {
+  vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+  expect(readUnexposedClipboardImage(paste(["text/plain"]))).toBeUndefined();
+  // Text from xclip and older X11 apps has no listed type.
+  expect(
+    readUnexposedClipboardImage(paste([], [], [], true, "copied")),
+  ).toBeUndefined();
+  expect(native).not.toHaveBeenCalled();
+  native.mockResolvedValue(
+    Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10).buffer,
+  );
+  await expect(readUnexposedClipboardImage(paste([]))).resolves.toMatchObject({
+    name: "Pasted image.png",
+    type: "image/png",
+  });
+});
+
 it("returns no attachment when the native pasteboard has no candidate image", async () => {
   native.mockResolvedValue(new ArrayBuffer(0));
   await expect(readUnexposedClipboardImage(paste())).resolves.toBeUndefined();
@@ -72,11 +95,12 @@ it("leaves regular file, rich text, ordinary text, and synthetic paste alone", (
   expect(native).not.toHaveBeenCalled();
 });
 
-it("leaves browser and non-macOS desktop paste alone", () => {
+it("leaves browser and Windows desktop paste alone", () => {
   desktop.mockReturnValue(false);
   expect(readUnexposedClipboardImage(paste())).toBeUndefined();
   desktop.mockReturnValue(true);
   vi.stubGlobal("navigator", { platform: "Win32" });
   expect(readUnexposedClipboardImage(paste())).toBeUndefined();
+  expect(readUnexposedClipboardImage(paste([]))).toBeUndefined();
   expect(native).not.toHaveBeenCalled();
 });

@@ -1,20 +1,20 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { imageType } from "../relay/attachment-limits";
 
-/** WebKit advertises some macOS images as Files with no accessible file. Keep
- * ordinary file, rich-text and text paste on their existing paths. */
+/** WebKit advertises some macOS images as Files with no accessible file, and
+ * WebKitGTK advertises nothing for an image on Linux. Keep ordinary file,
+ * rich-text and text paste on their existing paths. */
 export function readUnexposedClipboardImage(
   event: Pick<ClipboardEvent, "isTrusted" | "clipboardData">,
 ): Promise<File | undefined> | undefined {
   const data = event.clipboardData;
   if (
     !event.isTrusted ||
-    data?.types.length !== 1 ||
-    data.types[0] !== "Files" ||
+    !data ||
     data.items.length ||
     data.files.length ||
     !isTauri() ||
-    !/Mac/.test(navigator.platform)
+    !hidesImage(data)
   )
     return;
 
@@ -25,4 +25,16 @@ export function readUnexposedClipboardImage(
     if (type === "image/jpeg")
       return new File([image], "Pasted image.jpg", { type });
   });
+}
+
+function hidesImage(data: DataTransfer) {
+  if (/Mac/.test(navigator.platform))
+    return data.types.length === 1 && data.types[0] === "Files";
+  // WebKitGTK lists no type for text offered only as X11's UTF8_STRING either,
+  // but still returns it.
+  return (
+    /Linux/.test(navigator.platform) &&
+    !data.types.length &&
+    !data.getData("text/plain")
+  );
 }

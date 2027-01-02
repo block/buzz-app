@@ -537,6 +537,9 @@ export function createRelaySession(
   const liveEventListeners = new Set<LiveListener>();
   const replayListeners = new Set<LiveListener>();
   const profilesResumedListeners = new Set<(continuous: boolean) => void>();
+  const agentRecordDeletionListeners = new Set<
+    (deletion: AgentRecordDeletion) => void
+  >();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const pendingConfirmation = new Set<string>();
   /** NIP-MA: member additions the relay stored for the channel's membership
@@ -4603,6 +4606,18 @@ export function createRelaySession(
         profilesResumedListeners.delete(listener);
       };
     },
+    /** Fires for each of the viewer's NIP-09 deletions of their own kind
+     * 30177 agent record, live or replayed, which visibility otherwise drops.
+     * Matches the relay: no `e` tag, and only the first `a` counts. */
+    subscribeAgentRecordDeletions(
+      listener: (deletion: AgentRecordDeletion) => void,
+    ) {
+      if (closed) return () => {};
+      agentRecordDeletionListeners.add(listener);
+      return () => {
+        agentRecordDeletionListeners.delete(listener);
+      };
+    },
     typing: {
       ...typing.capability,
       async send(
@@ -6695,6 +6710,10 @@ export function createRelaySession(
       }
       receiveSidebar(events);
       reminders?.receive(events);
+      if (agentRecordDeletionListeners.size)
+        for (const deletion of agentRecordDeletions(events, transport.viewer))
+          for (const listener of [...agentRecordDeletionListeners])
+            listener(deletion);
       const candidates = new Set<string>();
       if (provenance?.phase === "live" && provenance.channelId) {
         for (const event of events) {
@@ -7203,6 +7222,7 @@ export function createRelaySession(
       liveEventListeners.clear();
       replayListeners.clear();
       profilesResumedListeners.clear();
+      agentRecordDeletionListeners.clear();
       observations.clear();
       acceptedResets.clear();
       for (const timer of timers) clearTimeout(timer);
@@ -7231,3 +7251,30 @@ export function createRelaySession(
   };
 }
 export type RelaySession = ReturnType<typeof createRelaySession>["session"];
+/** The viewer's deletion of their record of `agent`, as of `deletedAt`. */
+export type AgentRecordDeletion = Readonly<{
+  agent: string;
+  deletedAt: number;
+}>;
+/** The viewer's own NIP-09 deletions of their kind 30177 agent records. */
+export function agentRecordDeletions(
+  events: readonly EventData[],
+  viewer: string,
+): AgentRecordDeletion[] {
+  const prefix = `30177:${viewer}:`;
+  return events.flatMap((event) => {
+    if (
+      event.kind !== 5 ||
+      event.pubkey !== viewer ||
+      event.tags.some(([name]) => name === "e")
+    )
+      return [];
+    const coordinate = event.tags.find(([name]) => name === "a")?.[1];
+    const agent = coordinate?.startsWith(prefix)
+      ? coordinate.slice(prefix.length)
+      : "";
+    return /^[0-9a-f]{64}$/.test(agent)
+      ? [Object.freeze({ agent, deletedAt: event.created_at })]
+      : [];
+  });
+}

@@ -53,7 +53,13 @@ export function createHuddleComposerOwner(
         const type =
           agent && agents?.types().find((item) => item.key === agent.type);
         // An agent on Automatic gets no picker, as in the main composer.
-        if (!agent || !type?.models || onAutomatic(agent.config, type.id))
+        // A self-hosted agent's server has its models, not this computer.
+        if (
+          !agent ||
+          agent.selfHosted ||
+          !type?.models ||
+          onAutomatic(agent.config, type.id)
+        )
           return [];
         const models = await type.models(agent);
         if (

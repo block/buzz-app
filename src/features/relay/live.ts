@@ -57,6 +57,10 @@ import {
   SCHEDULE_MAX_RELEASE_WINDOW_SECS,
 } from "./scheduled-sends-protocol.ts";
 
+/** A NIP-09 deletion of a kind 30177 agent record, as tagged for `profiles`. */
+const isAgentRecordDeletion = (event: { kind: number; tags: string[][] }) =>
+  event.kind === 5 &&
+  event.tags.some(([name, value]) => name === "k" && value === "30177");
 export const LIVE_CHANNEL_CAPACITY = 1022;
 export const LIVE_BATCH_SIZE = 2048; // Relay limit for explicit channel IDs per REQ.
 const REPLAY_BATCH_SIZE = 10; // Relay limit for filters per REQ.
@@ -1676,6 +1680,15 @@ export function subscribeRelayTraffic(
           : []),
         ...(route.id === "profiles"
           ? [
+              // The viewer's agent-record deletions from another device. As
+              // with reminder deletions, `#k` applies after the limit.
+              {
+                kinds: [5],
+                authors: [viewer],
+                "#k": ["30177"],
+                since: route.since,
+                limit: LIVE_REPLAY_LIMIT,
+              },
               {
                 kinds: [30315],
                 "#d": ["general"],
@@ -2421,9 +2434,11 @@ export function subscribeRelayTraffic(
           // A pin list (30623) names pins, not replies; its store reads it
           // again on catch-up.
           // A reminder deletion changes no channel; the reminders apply it.
+          // Nor does an agent-record deletion on `profiles`: Agents applies it.
           else if (
             incoming.kind !== 30623 &&
             !isReminderDeletion(incoming) &&
+            !(route.id === "profiles" && isAgentRecordDeletion(incoming)) &&
             (targets.length || incoming.kind === 5 || incoming.kind === 9005)
           )
             owesRepair(route, owners);

@@ -44,11 +44,14 @@ export function AgentDelete({
   agents,
   agent,
   onRemoved,
+  remove: removeAgent = (key) => agents.remove(key),
   trigger,
 }: {
   agents: Agents;
   agent: Agent;
   onRemoved(): void;
+  /** Runs Remove in place of `agents.remove`. */
+  remove?: Agents["remove"];
   trigger?: (open: () => void) => ReactNode;
 }) {
   const notify = useToastNotification();
@@ -102,7 +105,7 @@ export function AgentDelete({
     setError("");
     setForgot(false);
     try {
-      const removal = await agents.remove(agent.key);
+      const removal = await removeAgent(agent.key);
       setConfirming(false);
       onRemoved();
       // Gone from every channel it could check. The few the owner can no
@@ -178,7 +181,8 @@ export function AgentDelete({
           variant="ghost"
           onClick={() => setConfirming(true)}
         >
-          <TrashIcon size={14} aria-hidden="true" /> Delete agent
+          <TrashIcon size={14} aria-hidden="true" />{" "}
+          {agent.selfHosted ? "Remove from Buzz" : "Delete agent"}
         </Button>
       )}
       <Dialog
@@ -189,13 +193,19 @@ export function AgentDelete({
           setConfirming(open);
           if (!open) setError("");
         }}
-        title={`Delete ${agent.name}?`}
+        title={
+          agent.selfHosted
+            ? `Remove ${agent.name} from Buzz?`
+            : `Delete ${agent.name}?`
+        }
         description={
-          agent.place === "hosted"
-            ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
-            : several
-              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device.${promoted} This can't be undone.`
-              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device.${promoted} This can't be undone.`
+          agent.selfHosted
+            ? `Removes ${agent.name} from all channels and your agents list, so it can no longer act in Buzz. Run buzz-agent-host remove on your server to delete its key there.`
+            : agent.place === "hosted"
+              ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
+              : several
+                ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device.${promoted} This can't be undone.`
+                : `Stops ${agent.name}, removes it from all channels, and deletes it from this device.${promoted} This can't be undone.`
         }
         preventClose={busy}
         actions={
@@ -216,7 +226,7 @@ export function AgentDelete({
               disabled={dropping}
               onClick={() => void remove()}
             >
-              {error ? "Retry" : "Delete"}
+              {error ? "Retry" : agent.selfHosted ? "Remove" : "Delete"}
             </Button>
           </>
         }

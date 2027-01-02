@@ -101,6 +101,7 @@ it("archives, deletes the owner record, then removes channel memberships", async
   // The outbox adds its client-id; the native signer admits exactly this shape.
   expect(deletion?.tags).toEqual([
     ["a", coordinate()],
+    ["k", "30177"],
     ["client-id", expect.any(String)],
   ]);
   expect(fixture.deleted).toEqual(new Set([coordinate()]));
@@ -404,6 +405,19 @@ it("publishes the owner's record of an agent with its runtime", async () => {
     ["runtime", "example/echo"],
     ["client-id", expect.any(String)],
   ]);
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});
+
+it("leaves no refused agent record in the outbox", async () => {
+  const { fixture, instance } = setup();
+  fixture.removal.fail = new PublishRejected("rate-limited: retry in 1s");
+  await expect(
+    publishAgentRecord(
+      instance.session,
+      { pubkey: agent.pubkey, name: "Agent", runtime: "example/echo" },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("rate-limited");
   expect(instance.session.outbox?.snapshot()).toEqual([]);
 });
 

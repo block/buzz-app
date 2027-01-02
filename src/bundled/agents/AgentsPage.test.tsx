@@ -1,4 +1,5 @@
 import { ProfilePanel } from "../profiles/ProfilePanel";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { createAgentMemories } from "../../features/agents/memory";
 import {
   createRelaySession,
@@ -504,6 +505,7 @@ function setup(
     removeFromDevice: vi.fn(),
     promotions: async () => ({ count: 0, complete: true }),
     removeFromBuzz: vi.fn(),
+    addRemoteAgents: vi.fn(async () => {}),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
     ensure: vi.fn(),
@@ -586,7 +588,9 @@ function setup(
     snapshot: () => disconnected,
     subscribe: () => () => {},
   } as unknown as RelayData;
-  const view = render(<AgentsPage agents={agents} relay={relay} {...page} />);
+  const view = render(<AgentsPage agents={agents} relay={relay} {...page} />, {
+    wrapper: ToastProvider,
+  });
   const show = (next: Agent[]) => {
     snapshot = { ...snapshot, agents: next };
     for (const listener of listeners) listener();
@@ -3507,6 +3511,97 @@ it("offers New team again when the team being edited disappears", async () => {
   await act(() => agents.removeTeam("gone"));
   expect(screen.getByRole("button", { name: "Crew" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "New team" })).toBeInTheDocument();
+});
+
+it("closes a self-hosted agent's panel when its row goes with no Remove pending", async () => {
+  const user = userEvent.setup();
+  const scout = {
+    ...agent("Scout", 3),
+    place: "elsewhere",
+    selfHosted: true,
+  } as Agent;
+  const { show } = setup([scout]);
+  await user.click(
+    within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
+  );
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  expect(
+    screen.getByRole("button", { name: "Remove from Buzz" }),
+  ).toBeInTheDocument();
+  act(() => show([]));
+  expect(
+    screen.queryByRole("button", { name: "Remove from Buzz" }),
+  ).not.toBeInTheDocument();
+});
+
+it("keeps a self-hosted agent's Remove error and Retry while Remove unlists it", async () => {
+  const user = userEvent.setup();
+  const scout = {
+    ...agent("Scout", 3),
+    place: "elsewhere",
+    selfHosted: true,
+  } as Agent;
+  const { agents, show } = setup([scout]);
+  let fail: (error: Error) => void = () => {};
+  agents.remove.mockImplementationOnce(
+    () =>
+      new Promise<void>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  await user.click(
+    within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
+  );
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  await user.click(screen.getByRole("button", { name: "Remove from Buzz" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Remove Scout from Buzz?",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  act(() => show([]));
+  expect(dialog).toBeInTheDocument();
+  act(() => show([scout]));
+  act(() =>
+    fail(new Error("Scout was removed, but its config wasn't archived.")),
+  );
+  expect(
+    await within(dialog).findByText(/its config wasn't archived/),
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).queryByRole("button", { name: /anyway/ }),
+  ).not.toBeInTheDocument();
+  await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+  expect(agents.remove).toHaveBeenCalledTimes(2);
+  expect(agents.remove).toHaveBeenLastCalledWith(scout.key);
+});
+
+it("shows a warning after a self-hosted agent is deleted as a page toast", async () => {
+  const user = userEvent.setup();
+  const scout = {
+    ...agent("Scout", 3),
+    place: "elsewhere",
+    selfHosted: true,
+  } as Agent;
+  const { agents, show } = setup([scout]);
+  agents.remove.mockImplementationOnce(async () => {
+    show([]);
+    throw new Error(
+      "Scout was deleted, but Buzz couldn't clear it as your Bestie.",
+    );
+  });
+  await user.click(
+    within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
+  );
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  await user.click(screen.getByRole("button", { name: "Remove from Buzz" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Remove Scout from Buzz?",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+  expect(
+    await screen.findByText(/couldn't clear it as your Bestie/),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 it("explains an unavailable harness without claiming the key is on another device", async () => {

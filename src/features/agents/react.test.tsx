@@ -83,6 +83,42 @@ it("loads models and their effort levels asynchronously before an agent runs", a
   ]);
 });
 
+it("offers a self-hosted agent no models or session controls from this computer", async () => {
+  const agent = {
+    pubkey: "agent",
+    type: "pi",
+    name: "Pi",
+    selfHosted: true,
+  } as Agent;
+  const snapshot = { status: "ready", agents: [agent] };
+  const listed = { called: false };
+  const types = [
+    {
+      key: "pi",
+      models: () => {
+        listed.called = true;
+        return models("local model");
+      },
+      sessionControls: { scope: () => "thread" },
+    },
+  ];
+  const service = {
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+  } as unknown as Agents;
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <AgentsContext.Provider value={service}>{children}</AgentsContext.Provider>
+  );
+  const { result } = renderHook(() => useMentionModels(["agent"]), {
+    wrapper,
+  });
+  expect(result.current).toEqual([]);
+  await act(async () => {});
+  expect(result.current).toEqual([]);
+  expect(listed.called).toBe(false);
+});
+
 it("loads a single model without effort levels for saved-choice validation", async () => {
   const agents = ["fixed", "tunable"].map(
     (pubkey) => ({ pubkey, type: pubkey, name: pubkey }) as Agent,

@@ -1,5 +1,9 @@
 import * as React from "react";
-import { attentionOf, type WatchObject } from "../../features/agents/attention";
+import {
+  attentionOf,
+  interestSlug,
+  type WatchObject,
+} from "../../features/agents/attention";
 import { relayOrigin } from "../../features/communities/destination";
 import { relayPartition } from "../../features/relay/partition";
 import {
@@ -356,7 +360,11 @@ function createAttentionComponents({
               subtitle={
                 readOnly
                   ? `What ${agent.name} watches for and when it checks in. It runs on its host, even while Buzz is closed. Ask ${agent.name} to change it.`
-                  : `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this device.`
+                  : agent.selfHosted && agent.attentionProblem
+                    ? `Let ${agent.name} watch for updates and check in on a schedule.`
+                    : agent.selfHosted
+                      ? `Let ${agent.name} watch for updates and check in on a schedule. It runs on its server, even while Buzz is closed.`
+                      : `Let ${agent.name} watch for updates and check in on a schedule. Runs while Buzz is open on this device.`
               }
             />
           </section>
@@ -425,6 +433,12 @@ function createAttentionComponents({
                       void action.run(() =>
                         agents.save(agent.key, {
                           attention: { [object.slug]: null },
+                          // Still stray: neither it nor its Interest was
+                          // repaired since it was shown.
+                          attentionExpected: {
+                            [object.slug]: object,
+                            [interestSlug(object.value.interest_id)]: null,
+                          },
                         }),
                       )
                     }
@@ -573,7 +587,11 @@ function createAttentionComponents({
     const agent =
       place === "hosted"
         ? (shownAgent as Agent)
-        : snapshot.running.find((agent) => agent.key === key);
+        : (snapshot.running.find((agent) => agent.key === key) ??
+          // A self-hosted agent runs on its server; here it is only edited.
+          snapshot.agents.find(
+            (agent) => agent.key === key && agent.selfHosted,
+          ));
     const here = (() => {
       try {
         return (
@@ -596,6 +614,8 @@ function createAttentionComponents({
         <div className="attention-content">
           {agent &&
             here &&
+            // Its server's classifier, not this device's, filters its messages.
+            !agent.selfHosted &&
             agents.classifier(agent.relay) !== "available" &&
             Object.values(agent.attention).some(
               ({ value }) => value.type === "event" && value.classifier,

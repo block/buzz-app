@@ -82,26 +82,7 @@ export async function removeRelayAgent(
 ): Promise<void> {
   await archiveAgent(session, pubkey, signal, owner, allowMissingProfile);
   await deleteAgentRecord(session, viewer, pubkey, signal);
-  try {
-    await removeAgentFromChannels(session, pubkey, signal);
-  } catch (error) {
-    signal.throwIfAborted();
-    // Best effort: leave no failed channel removals in the outbox to retry.
-    const outbox = session.outbox;
-    await Promise.all(
-      (outbox?.snapshot() ?? [])
-        .filter(
-          ({ event, delivery }) =>
-            delivery !== "sending" &&
-            event.kind === 9001 &&
-            event.tags.some(
-              ([name, value]) => name === "p" && value === pubkey,
-            ),
-        )
-        .map(({ event }) => outbox?.dismiss(event.id)),
-    );
-    console.warn("Agent channel removal was not confirmed", error);
-  }
+  await leaveAgentChannels(session, pubkey, signal);
 }
 
 /** The content and tags of a kind 30177 record as read. */
@@ -172,7 +153,14 @@ export async function publishAgentRecord(
   const failure = "The agent list was not updated. Retry.";
   const sent = outbox.snapshot().find(({ event }) => event.id === id);
   if (!sent) throw new Error(failure);
-  await delivered(outbox, id, signal, failure);
+  try {
+    await delivered(outbox, id, signal, failure);
+  } catch (error) {
+    // A refused write is retried as a new one; an unknown one may have landed.
+    const item = outbox.snapshot().find((entry) => entry.event.id === id);
+    if (item?.delivery === "failed") await outbox.dismiss(id);
+    throw error;
+  }
   await outbox.dismiss(id);
   return {
     prior: { content, tags },
@@ -206,7 +194,15 @@ export async function deleteAgentRecord(
   const id =
     previous?.event.id ??
     outbox.send(
-      { kind: 5, content: "", tags: [["a", coordinate]] },
+      {
+        kind: 5,
+        content: "",
+        // `k` lets the owner's other devices hear it on `profiles`.
+        tags: [
+          ["a", coordinate],
+          ["k", "30177"],
+        ],
+      },
       undefined,
       active,
     );
@@ -531,4 +527,33 @@ export function delivered(
     if (signal.aborted) cancelled();
     else inspect();
   });
+}
+
+/** Takes the agent out of its channels, best effort: a failed removal is
+ * logged and dismissed from the outbox rather than retried. */
+export async function leaveAgentChannels(
+  session: RemovalSession,
+  pubkey: string,
+  signal: AbortSignal,
+): Promise<void> {
+  try {
+    await removeAgentFromChannels(session, pubkey, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    // Best effort: leave no failed channel removals in the outbox to retry.
+    const outbox = session.outbox;
+    await Promise.all(
+      (outbox?.snapshot() ?? [])
+        .filter(
+          ({ event, delivery }) =>
+            delivery !== "sending" &&
+            event.kind === 9001 &&
+            event.tags.some(
+              ([name, value]) => name === "p" && value === pubkey,
+            ),
+        )
+        .map(({ event }) => outbox?.dismiss(event.id)),
+    );
+    console.warn("Agent channel removal was not confirmed", error);
+  }
 }

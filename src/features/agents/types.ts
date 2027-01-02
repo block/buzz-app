@@ -41,6 +41,7 @@ import type { SettingsSchema, Subject } from "./agent-config";
 import type { Mode } from "./agent-start";
 import type { ConfigBase, Side } from "./community-config";
 import type { Expected, SnapshotRead } from "./agent-config-artifacts";
+import type { AgentModels } from "./agent-models";
 import type { revertTemplate, SettingsCheck } from "./agent-config-history";
 import type { RevertOutcome } from "./AgentConfigHistory";
 import type { PanelSubview } from "../panels/PanelSubview";
@@ -111,6 +112,7 @@ import type {
 } from "./native";
 import type { MentionRefusal } from "./owner-attestation";
 import type { AgentKey } from "./membership";
+import type { AddedAgent } from "../pairing/client";
 import type { AgentStore } from "./state";
 import type { AgentRecord, SharedChannels, SkippedObject, Team } from "./store";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
@@ -144,6 +146,9 @@ export type Agent<Config = unknown> = Readonly<{
   /** A hosted agent its provider made whose setup has not finished; `finish`
    * continues it. */
   unfinished?: true;
+  /** Runs on the owner's own server (`buzz-agent-host`), listed with the
+   * `remote` tag `self-hosted`; its place is `elsewhere`. */
+  selfHosted?: true;
   /** Why its last Delete stopped after it was archived (or its community
    * archives nothing) and its provider couldn't remove it; `removeFromBuzz`
    * then takes it out of Buzz without its provider. */
@@ -196,7 +201,8 @@ export type AgentChange<Config = unknown> = Readonly<{
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
   /** Rejects an Attention edit if any displayed object changed before saving. */
-  attentionExpected?: Readonly<Record<string, AttentionObject>>;
+  /** Each slug's object as last read; `null` expects it absent. */
+  attentionExpected?: Readonly<Record<string, AttentionObject | null>>;
   /** Sets only a watch's enabled state, if the displayed object is still current. */
   watchEnabled?: Readonly<
     Record<string, Readonly<{ enabled: boolean; expected: AttentionObject }>>
@@ -2273,7 +2279,12 @@ export type Agents = {
   ): Promise<Team>;
   /** Saves the owner's change. Its name and config change in every
    * community the agent is in; its picture and attention only in this one. */
-  save(agent: AgentKey, change: AgentChange): Promise<void>;
+  save(
+    agent: AgentKey,
+    change: AgentChange,
+    /** Called as each synced side's revision is confirmed. */
+    onRevision?: (side: Side, revision: string) => void,
+  ): Promise<void>;
   /** Saves only this owner's device preference, independently of Save. */
   setSharedChannels?(agent: AgentKey, value: SharedChannels): Promise<void>;
   /** Saves `list` as the agent's MCP servers with its settings, which sync
@@ -2284,6 +2295,12 @@ export type Agents = {
   /** The History of each of the agent's synced config sides; undefined while
    * none syncs here. */
   configHistory(agent: AgentKey): ConfigHistory | undefined;
+  /** The models the agent's server last reported, when the agent signed the
+   * current list for its current type; undefined otherwise. */
+  agentModels?(
+    agent: AgentKey,
+    signal?: AbortSignal,
+  ): Promise<AgentModels | undefined>;
   /** The History of a synced team's name and instructions; undefined for a
    * team kept only on this device. */
   teamHistory(id: string): ConfigHistory | undefined;
@@ -2316,6 +2333,9 @@ export type Agents = {
    * it couldn't check, for an agent here. */
   // biome-ignore lint/suspicious/noConfusingVoidType: fakes and hosted agents resolve with nothing
   remove(agent: AgentKey): Promise<AgentRemoval | void>;
+  /** Lists agents a server just stored from a remote-agent pairing in the
+   * selected community, each with its config channel. */
+  addRemoteAgents(agents: readonly AddedAgent[]): Promise<void>;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */

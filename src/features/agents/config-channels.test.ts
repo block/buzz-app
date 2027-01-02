@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import type { EventTemplate } from "nostr-tools";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemberAdministration } from "../channel-members/administration";
 import { PublishRejected } from "../relay/outbox";
 import type { ChannelSummary } from "../relay/contracts";
@@ -11,6 +11,7 @@ import { keypair, signed } from "../relay/testing";
 import type { RelaySession } from "../relay/session";
 import { ARTIFACT_MAX_EVENT_BYTES, uuidv5 } from "./agent-config-artifacts";
 import {
+  attentionSupport,
   BUZZ_TEAM_IMPORT_NS,
   configSupport,
   createConfigChannels,
@@ -38,6 +39,33 @@ describe("relay support", () => {
       configSupport({ supported_extensions: ["nip-cl", "nip-ar"] }),
     ).toMatchObject({ supported: false });
     expect(configSupport(null)).toMatchObject({ supported: false });
+  });
+
+  it("holds attention only with a head sync of a full attention set", () => {
+    const relay = (sync: object, modes = ["current", "head"]) => ({
+      supported_extensions: ["nip-cl", "nip-ar"],
+      artifacts: { ...artifacts, modes, sync },
+    });
+    expect(attentionSupport(relay({ version: 1, max_events: 500 }))).toBe(true);
+    expect(attentionSupport(relay({ version: 1, max_events: 499 }))).toBe(
+      false,
+    );
+    expect(attentionSupport(relay({ version: 1, max_events: 500.5 }))).toBe(
+      false,
+    );
+    expect(attentionSupport(relay({ version: 1 }))).toBe(false);
+    expect(
+      attentionSupport(relay({ version: 1, max_events: 500 }, ["current"])),
+    ).toBe(false);
+    expect(attentionSupport(relay({ version: 2, max_events: 500 }))).toBe(
+      false,
+    );
+    expect(
+      attentionSupport({
+        ...relay({ version: 1, max_events: 500 }),
+        supported_extensions: ["nip-ar"],
+      }),
+    ).toBe(false);
   });
 
   it("keeps signed artifacts within a smaller advertised frame", () => {
@@ -289,9 +317,13 @@ describe("config channel membership and lifecycle", () => {
       mine = "owner",
       theirs = "bot" as string | null,
       profiles = [profile()],
+      onRead = undefined as
+        | ((read: number, land: () => void) => Promise<void> | void)
+        | undefined,
     } = {},
   ) {
     let botRole: string | undefined = theirs ?? undefined;
+    let reads = 0;
     const elevated = mine === "owner" || mine === "admin";
     const roster = () => [
       signed(relay, {
@@ -315,7 +347,15 @@ describe("config channel membership and lifecycle", () => {
       }),
     ];
     const admin = createMemberAdministration({
-      reader: { read: async () => roster() } as never,
+      reader: {
+        read: async () => {
+          // `land`: another device's add of the agent takes effect.
+          await onRead?.(++reads, () => {
+            botRole = "bot";
+          });
+          return roster();
+        },
+      } as never,
       writer: {
         sign: async (template: EventTemplate) => signed(me, template),
         publish: async (event: RelayEvent) => {
@@ -395,10 +435,105 @@ describe("config channel membership and lifecycle", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it("reports uncertain when readback still lacks the added agent", async () => {
-    const channels = members(() => "ignored", { theirs: null });
-    expect(await channels.addMember(id, bot)).toMatchObject({
-      status: "uncertain",
+  describe("when another device adds the agent too", () => {
+    const counting = () => {
+      const published: RelayEvent[] = [];
+      const publish = (event: RelayEvent) => {
+        published.push(event);
+        return "ignored" as const;
+      };
+      return { published, publish };
+    };
+    /** Runs `work` to its end, firing each timer it sets only once its real
+     * work so far has run: a slow signature check can't leave a recheck
+     * waiting on a clock that stopped, or fire the recheck limit early. */
+    async function settle<T>(work: Promise<T>) {
+      let done = false;
+      const end = () => {
+        done = true;
+      };
+      work.then(end, end);
+      for (;;) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (done) return work;
+        await vi.advanceTimersToNextTimerAsync();
+      }
+    }
+    beforeEach(() =>
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+    );
+    afterEach(() => vi.useRealTimers());
+
+    it("confirms an uncertain add once a later read shows the agent, sending one add", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read === 5) land();
+        },
+      });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "confirmed",
+      });
+      expect(published).toHaveLength(1);
+    });
+
+    it("confirms a refused add when the other device's add landed before the send", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read === 2) land();
+        },
+      });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "confirmed",
+      });
+      expect(published).toHaveLength(0);
+    });
+
+    it("keeps the original result when no fresh read shows the agent", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, { theirs: null });
+      expect(await settle(channels.addMember(id, bot))).toMatchObject({
+        status: "uncertain",
+      });
+      expect(published).toHaveLength(1);
+    });
+
+    it("keeps the failure when the recheck's read fails over an old roster showing the agent", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, {
+        onRead: (read) => {
+          if (read > 1) throw new Error("read failed");
+        },
+      });
+      // The first add finds the agent already there, leaving that roster.
+      expect(await channels.addMember(id, bot)).toEqual({
+        status: "confirmed",
+      });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "failed",
+        error: "read failed",
+      });
+      expect(published).toHaveLength(0);
+    });
+
+    it("stops the recheck when setup is cancelled during a read", async () => {
+      const { publish } = counting();
+      const controller = new AbortController();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read < 5) return;
+          controller.abort();
+          land();
+          return new Promise(() => {});
+        },
+      });
+      expect(
+        await settle(channels.addMember(id, bot, controller.signal)),
+      ).toMatchObject({ status: "uncertain" });
     });
   });
 

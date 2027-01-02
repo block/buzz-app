@@ -1,13 +1,15 @@
 // Agent and team config channels (NIP-AP "Config channels"): the relay
 // support check, labels, and the only calls this app makes into the NIP-CL
 // system-channel API.
+import { HEAD_LIMIT } from "./attention-relay";
 import {
   administerMember,
   type MemberResult,
 } from "../channel-members/administration";
-import type {
-  MemberChange,
-  MemberRole,
+import {
+  type MemberChange,
+  type MemberRole,
+  memberChangeConfirmed,
 } from "../channel-members/administration-protocol";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
@@ -66,6 +68,25 @@ export function configSupport(info: unknown): ConfigSupport {
   };
 }
 
+/** Whether the relay can hold an agent's attention (NIP-AP): config
+ * channels, plus a complete head sync of a full attention set. */
+export function attentionSupport(info: unknown) {
+  if (!configSupport(info).supported) return false;
+  const artifacts = (info as Record<string, unknown>).artifacts as
+    | {
+        modes?: unknown;
+        sync?: { version?: unknown; max_events?: unknown };
+      }
+    | undefined;
+  const max = artifacts?.sync?.max_events;
+  return (
+    artifacts?.sync?.version === 1 &&
+    Array.isArray(artifacts.modes) &&
+    artifacts.modes.includes("head") &&
+    Number.isSafeInteger(max) &&
+    (max as number) >= HEAD_LIMIT
+  );
+}
 const PUBKEY = /^[0-9a-f]{64}$/;
 
 /** The subject label of an agent's or team's config channel. */
@@ -250,6 +271,26 @@ export function createConfigChannels(
     );
   }
 
+  /** Whether a read made now shows `pubkey` with the ordinary role an add
+   * requests. A skipped read (another operation is running) or a failed one
+   * leaves an older roster, which proves nothing. */
+  async function member(channel: string, pubkey: string) {
+    const admin = session.memberAdministration;
+    const before = admin.snapshot(channel);
+    await admin.refresh(channel);
+    const read = admin.snapshot(channel);
+    return (
+      read !== before &&
+      read.status === "ready" &&
+      read.authority.system &&
+      memberChangeConfirmed(read.authority, owner, {
+        pubkey,
+        expectedRole: "none",
+        role: "member",
+      })
+    );
+  }
+
   async function owns(pubkey: string, signal?: AbortSignal) {
     const [profile, ...extra] = await relay.read(
       [{ kinds: [0], authors: [pubkey], limit: 1, consistency: "strong" }],
@@ -350,9 +391,34 @@ export function createConfigChannels(
     ): Promise<MemberResult> {
       if (!(await owns(pubkey, signal)))
         return { status: "failed", error: "Not an agent you own" };
-      return administer(channel, pubkey, (role) =>
+      const result = await administer(channel, pubkey, (role) =>
         role ? undefined : { expectedRole: "none", role: "member" },
       );
+      // Another device may have added the agent first: its add can land just
+      // after this one's readback, or before this one's send. Only fresh
+      // reads settle that; a second add is never sent.
+      const delays =
+        result.status === "uncertain"
+          ? MEMBER_RECHECK_DELAYS
+          : result.status === "failed"
+            ? [0]
+            : [];
+      if (!delays.length || signal?.aborted) return result;
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), MEMBER_RECHECK_LIMIT);
+      const stop = signal
+        ? AbortSignal.any([signal, deadline.signal])
+        : deadline.signal;
+      try {
+        for (const delay of delays) {
+          if (!(await until(wait(delay), stop))) break;
+          if (await until(member(channel, pubkey), stop))
+            return { status: "confirmed" };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      return result;
     },
     /** Removes `pubkey` with whatever role a fresh roster read verifies. */
     removeMember: (channel: string, pubkey: string) =>
@@ -361,6 +427,25 @@ export function createConfigChannels(
       ),
   };
 }
+/** Rechecks after an uncertain add, and their bound with the reads included. */
+const MEMBER_RECHECK_DELAYS = [500, 1000, 2000, 4000];
+const MEMBER_RECHECK_LIMIT = 10_000;
+
+const wait = (ms: number) =>
+  new Promise<true>((resolve) => setTimeout(resolve, ms, true));
+
+/** `work`'s answer, or false once `stop` aborts first. */
+function until(work: Promise<boolean>, stop: AbortSignal) {
+  if (stop.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve, reject) => {
+    const abort = () => resolve(false);
+    stop.addEventListener("abort", abort, { once: true });
+    work
+      .then(resolve, reject)
+      .finally(() => stop.removeEventListener("abort", abort));
+  });
+}
+
 export type ConfigChannels = ReturnType<typeof createConfigChannels>;
 
 const view = (channel: ChannelSummary): ConfigChannel => ({

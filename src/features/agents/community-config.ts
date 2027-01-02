@@ -335,6 +335,9 @@ export function agentConfigs(
   const selected = new Map<string, ConfigChannel>();
   /** Each agent's attach in flight; attaches chain, so two never race. */
   const running = new Map<string, Promise<void>>();
+  /** Agents whose last attach failed, and why, for the next attach to
+   * retry. */
+  const failed = new Map<string, unknown>();
   /** Agents whose queued attach hasn't begun. */
   const queued = new Set<string>();
   /** History changes without a new head, by `channel d`, so History reloads
@@ -763,13 +766,17 @@ export function agentConfigs(
         queued.delete(pubkey);
         const agent = agents.get(pubkey);
         if (!agent) return;
-        if (schemaOnly) {
+        // An attach that failed since this was queued left its old binding
+        // short of the failed step: only a full attach redoes it.
+        if (schemaOnly && !failed.has(pubkey)) {
           const current = boundChannel(pubkey);
           if (current) return installSides(agent, current).then(() => {});
         }
         return attach(agent, bind, lookup, owns);
       })
+      .then(() => void failed.delete(pubkey))
       .catch((error: unknown) => {
+        failed.set(pubkey, error);
         // Stays as it was: retried on the next connection or discovery.
         console.warn("Agent config channel was not attached", error);
       })
@@ -779,6 +786,17 @@ export function agentConfigs(
       });
     running.set(pubkey, work);
     return work;
+  }
+
+  /** `work`, then any attach already queued after it while it failed: a
+   * reconnect cancels a shared read and queues its replacement, whose
+   * result is the agent's. Starts no read of its own. */
+  async function settledAfter(pubkey: string, work: Promise<void> | undefined) {
+    for (let last = work; last; ) {
+      await last;
+      const next = running.get(pubkey);
+      last = failed.has(pubkey) && next !== last ? next : undefined;
+    }
   }
 
   /** Whether every side the agent's type syncs is bound and synced. */
@@ -814,24 +832,42 @@ export function agentConfigs(
           !queued.has(agent.pubkey),
       );
       for (const agent of list) agents.set(agent.pubkey, agent);
+      // A known failure means a full attach, with its reads.
       const unboundGained = gained.filter(
-        (agent) => !boundChannel(agent.pubkey),
+        (agent) => !boundChannel(agent.pubkey) || failed.has(agent.pubkey),
+      );
+      // Its last attach failed: try it again, sharing the wave's reads.
+      const retried = list.filter(
+        (agent) =>
+          failed.has(agent.pubkey) &&
+          !running.has(agent.pubkey) &&
+          !added.includes(agent) &&
+          !gained.includes(agent),
       );
       const group = together(added.length);
-      const wavePubkeys = [...added, ...unboundGained].map((a) => a.pubkey);
+      const wavePubkeys = [...added, ...unboundGained, ...retried].map(
+        (a) => a.pubkey,
+      );
       const lookup = batchLookup(wavePubkeys);
       const owns = batchOwns(wavePubkeys);
       return Promise.all(
         list.map((agent) =>
-          added.includes(agent)
-            ? start(agent.pubkey, { group, lookup, owns })
-            : gained.includes(agent)
-              ? start(agent.pubkey, { lookup, owns, schemaOnly: true })
-              : running.get(agent.pubkey),
+          settledAfter(
+            agent.pubkey,
+            added.includes(agent)
+              ? start(agent.pubkey, { group, lookup, owns })
+              : gained.includes(agent)
+                ? start(agent.pubkey, { lookup, owns, schemaOnly: true })
+                : retried.includes(agent)
+                  ? start(agent.pubkey, { lookup, owns })
+                  : running.get(agent.pubkey),
+          ),
         ),
       );
     },
     binding: (pubkey: string) => bindings.get(pubkey),
+    /** Why the agent's last attach failed, while it stays unbound. */
+    failure: (pubkey: string) => failed.get(pubkey),
     /** Runs `work` once the agent's attach in flight settles; an attach
      * started meanwhile begins after it. */
     exclusive<T>(pubkey: string, work: () => Promise<T>): Promise<T> {
@@ -1064,6 +1100,7 @@ export function agentConfigs(
       if (channel) sync.unbind(channel.id);
       agents.delete(pubkey);
       bindings.delete(pubkey);
+      failed.delete(pubkey);
       sidesOf.delete(pubkey);
       selected.delete(pubkey);
       input.changed();

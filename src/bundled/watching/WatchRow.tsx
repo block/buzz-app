@@ -108,7 +108,13 @@ export function createWatchComponents({
     const timer = agent.timers[slug];
     const uncertain = watch.type === "timer" && timer?.delivery === "uncertain";
     const paused = interestPaused(agent.attention, watch.interest_id);
-    const description = describe(watch, Date.now() / 1000, timer, paused);
+    const description = describe(
+      watch,
+      Date.now() / 1000,
+      timer,
+      paused,
+      agent.selfHosted,
+    );
     // Timers have no name; a nameless watch is labelled by its Interest.
     const ownName = "name" in watch && watch.name;
     const label = heading(ownName || title(watch.interest_id ?? slug.slice(6)));
@@ -121,8 +127,10 @@ export function createWatchComponents({
     const completed = sourceCompleted(agent.sourceRuns, agent.attention[slug]);
     // Nothing runs while relay attention is still being read or can't be,
     // as the tab's status line says.
+    // A self-hosted agent's server runs it, whatever this device does.
     const state =
-      agent.attentionEnabled &&
+      (agent.attentionEnabled ||
+        (agent.selfHosted && !agent.attentionProblem)) &&
       watch.enabled &&
       !paused &&
       !completed &&
@@ -619,8 +627,9 @@ export function createWatchComponents({
                   )}
               </div>
             </details>
-            {/* A hosted agent's provider keeps no activity history to show. */}
-            {!readOnly && (
+            {/* A hosted agent's provider, or a self-hosted agent's server,
+                keeps its activity history; none is here to show. */}
+            {!readOnly && !agent.selfHosted && (
               <WatchActivity
                 history={history}
                 label={rowName}

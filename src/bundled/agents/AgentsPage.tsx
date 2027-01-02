@@ -1,4 +1,5 @@
 import { AISettingsIcon } from "../../features/agents/AISettings";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   splitChecked,
   useCheckedAtOpen,
@@ -74,6 +75,8 @@ import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
 import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
+import { pairingAvailable } from "../../features/pairing/client";
+import { AddRemoteAgentsDialog } from "./AddRemoteAgentsDialog";
 import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
 import { NewAgentTile } from "./NewAgentTile";
 import type { ChannelChoice } from "../../features/agents/attention";
@@ -186,6 +189,7 @@ const importReminderKey = "agent-community-import:dismissed";
 
 /** The type's one-line summary of an agent; its title when it has none. */
 function summaryOf(agent: Agent, type: RegisteredAgentType | undefined) {
+  if (agent.selfHosted) return "On your server";
   if (agent.place === "elsewhere")
     return type && !type.remote ? "On another device" : "Harness unavailable";
   if (agent.unfinished) return "Setup unfinished";
@@ -261,6 +265,7 @@ export function AgentsPage({
   };
   const [selectedKey, setSelectedKey] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [addingRemote, setAddingRemote] = useState(false);
   // Which import the dialog shows follows the menu it was opened from.
   const [flow, setFlow] = useState<"import" | "import-team">();
   // A team being edited by its id, or "new" for one being made.
@@ -306,6 +311,9 @@ export function AgentsPage({
   const joinable = agents.joinable();
   const agentImports = [...joinable, ...(legacy?.agents ?? [])];
   const firstAgent = snapshot.status === "ready" && !snapshot.agents.length;
+  // Pairing a server needs the desktop's own account keys.
+  const canAddRemote =
+    snapshot.status === "ready" && !!connection.viewer && pairingAvailable();
   const [localProviderKey, setLocalProviderKey] = useState<string>();
   const routed = !!navigation && !!navigator;
   const providerKey = routed
@@ -370,7 +378,31 @@ export function AgentsPage({
     types.find((type) => type.key === agent.type);
   const find = (pubkey: string | undefined) =>
     snapshot.agents.find((agent) => agent.pubkey === pubkey);
-  const selected = find(selectedKey);
+  // Remove unlists a self-hosted agent before it finishes, so its panel and
+  // that Remove's error stay while this page's Remove runs.
+  const [removingSelfHosted, setRemovingSelfHosted] = useState<Agent>();
+  const notify = useToastNotification();
+  const removeSelfHosted = async (agent: Agent) => {
+    setRemovingSelfHosted(agent);
+    try {
+      return await agents.remove(agent.key);
+    } catch (error) {
+      // A step after deletion, such as clearing it as Bestie, failed: its
+      // panel closes, so the warning goes on the page, with nothing to retry.
+      if (
+        agents.snapshot().agents.some(({ pubkey }) => pubkey === agent.pubkey)
+      )
+        throw error;
+      notify(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setRemovingSelfHosted(undefined);
+    }
+  };
+  const selected =
+    find(selectedKey) ??
+    (removingSelfHosted?.pubkey === selectedKey
+      ? removingSelfHosted
+      : undefined);
   // The open panel's unsaved edits, asked about before it is replaced or closed.
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<{
@@ -634,6 +666,12 @@ export function AgentsPage({
         <MenuItem onClick={openImport}>
           <DownloadIcon size={16} aria-hidden="true" /> Import an agent
         </MenuItem>
+        <MenuItem
+          disabled={!canAddRemote}
+          onClick={() => setAddingRemote(true)}
+        >
+          <PlusIcon size={16} aria-hidden="true" /> Add remote agents
+        </MenuItem>
       </MenuPopup>
     </MenuRoot>
   );
@@ -682,6 +720,15 @@ export function AgentsPage({
           onClick={openImport}
         />
       )}
+      <NewAgentTile
+        label="Add remote agents"
+        secondary
+        // Spans the row when it would be left alone on one, beside no
+        // "Import from a file".
+        fullWidth={!firstAgent || canImport}
+        disabled={!canAddRemote}
+        onClick={() => setAddingRemote(true)}
+      />
     </div>
   );
   // The Marketplace has its own tab, so New team only makes and imports.
@@ -824,7 +871,8 @@ export function AgentsPage({
     [navigator, connection.viewer, connection.origin],
   );
   const panel = selected ? (
-    selected.unfinished || selected.place === "elsewhere" ? (
+    selected.unfinished ||
+    (selected.place === "elsewhere" && !selected.selfHosted) ? (
       <AgentPeek
         key={selected.pubkey}
         agents={agents}
@@ -893,6 +941,9 @@ export function AgentsPage({
             : undefined
         }
         onRemoved={() => removed(selected.pubkey)}
+        {...(selected.selfHosted && {
+          removeSelfHosted: () => removeSelfHosted(selected),
+        })}
         openLink={openOwned}
         canOpenLink={canOpenOwned}
         notice={
@@ -968,7 +1019,9 @@ export function AgentsPage({
                 connection.status === "ready" ? connection.session : undefined
               }
               saved={snapshot.agents.filter(
-                (agent) => agent.place !== "elsewhere" && !agent.unfinished,
+                (agent) =>
+                  (agent.place !== "elsewhere" || agent.selfHosted) &&
+                  !agent.unfinished,
               )}
               teams={teams}
               editing={editing}
@@ -1179,6 +1232,16 @@ export function AgentsPage({
             setLeavingTeam(undefined);
             leavingTeam.then();
           }}
+        />
+      )}
+      {addingRemote && (
+        <AddRemoteAgentsDialog
+          agents={agents}
+          viewer={connection.viewer}
+          community={
+            connection.status === "ready" ? connection.origin : undefined
+          }
+          onClose={() => setAddingRemote(false)}
         />
       )}
       {creating && (

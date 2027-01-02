@@ -108,6 +108,7 @@ fn main() {
             "input_mute_device",
             "pairing_account",
             "pairing_start",
+            "pairing_start_agents",
             "pairing_status",
             "pairing_confirm",
             "pairing_deny",

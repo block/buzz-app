@@ -11,7 +11,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   SpeechConnectReply,
   SpeechConnectRequest,
-  SpeechProvider,
+  HostedSpeechProvider,
   SpeechProviderStatus,
 } from "../../features/speech/service";
 import { SPEECH_FAILURES, isCallSeconds } from "../../features/speech/listen";
@@ -74,7 +74,7 @@ export function builderlabSpeechProvider(
   loginAvailable: boolean,
   native: BuilderlabSpeechConnect | undefined = nativeBuilderlabSpeech(),
   openIdentity?: () => void,
-): SpeechProvider {
+): HostedSpeechProvider {
   const signedIn = () =>
     session.snapshot().status === "signed-in"
       ? session.credential()
@@ -85,7 +85,8 @@ export function builderlabSpeechProvider(
   return {
     id: "builderlab",
     label: "Builderlab",
-    description: "Use your Builderlab account. Billed to the community.",
+    description:
+      "Sends audio to Builderlab with your account. Billed to the community.",
     status: (): SpeechProviderStatus => {
       const state = session.snapshot();
       const credential = signedIn();

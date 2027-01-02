@@ -5,7 +5,8 @@ import { type Connect, listenHosted } from "./listen";
 import {
   SPEECH_PROVIDER_KEY,
   SpeechService,
-  type SpeechProvider,
+  type HostedSpeechProvider,
+  type LocalSpeechProvider,
   type SpeechProviderStatus,
 } from "./service";
 
@@ -36,7 +37,10 @@ async function setup(storage: Storage = memory()) {
     subscribe: () => () => {},
   });
   const service = new SpeechService(root, storage);
-  const plugin = async (id: string, provider: Partial<SpeechProvider>) => {
+  const plugin = async (
+    id: string,
+    provider: Partial<HostedSpeechProvider>,
+  ) => {
     const fiber = root
       .extend({ pluginOwner: { id, revision: "one" } })
       .plugin((ctx) => ctx.speech.registerProvider(fake(provider)));
@@ -47,7 +51,7 @@ async function setup(storage: Storage = memory()) {
   await flush();
   return { root, service, plugin };
 }
-function fake(provider: Partial<SpeechProvider>): SpeechProvider {
+function fake(provider: Partial<HostedSpeechProvider>): HostedSpeechProvider {
   return {
     id: "main",
     label: "Fake",
@@ -89,6 +93,22 @@ it("listens with Builderlab by default, and reports none without it", async () =
   ]);
   service.listen({ onText() {}, onEnd() {} });
   expect(listenHosted).toHaveBeenCalledOnce();
+});
+
+it("listens on the device by default where Apple's speech is offered", async () => {
+  const { service, plugin } = await setup();
+  await plugin("block.builderlab", { id: "builderlab" });
+  expect(service.backend()).toBe(BUILDERLAB);
+  const apple = await plugin("buzz.apple-speech", { id: "on-device" });
+  expect(service.backend()).toBe("buzz.apple-speech/on-device");
+
+  // A choice holds even when the default is offered.
+  service.setBackend(BUILDERLAB);
+  expect(service.backend()).toBe(BUILDERLAB);
+  service.setBackend("buzz.apple-speech/on-device");
+  apple.dispose();
+  await flush();
+  expect(service.backend()).toBeUndefined();
 });
 
 it("follows the default provider's status", async () => {
@@ -158,7 +178,7 @@ it("falls back to the default after a plugin retires its saved provider", async 
 });
 
 it("asks for a call length and delay only when the caller sets valid ones, and returns the granted cap", async () => {
-  const connect = vi.fn<SpeechProvider["connect"]>(async () => ({
+  const connect = vi.fn<HostedSpeechProvider["connect"]>(async () => ({
     outcome: "answered",
     sdp: "v=0 answer",
     maxSeconds: 900,
@@ -212,7 +232,7 @@ it("asks for a call length and delay only when the caller sets valid ones, and r
 });
 
 it("passes the offer and community to the provider and checks its reply", async () => {
-  const connect = vi.fn<SpeechProvider["connect"]>(async () => ({
+  const connect = vi.fn<HostedSpeechProvider["connect"]>(async () => ({
     outcome: "answered",
     sdp: "v=0 answer",
   }));
@@ -256,9 +276,47 @@ it("passes the offer and community to the provider and checks its reply", async 
   ]);
 });
 
+it("calls a provider's methods on the provider", async () => {
+  const { root, service, plugin } = await setup();
+  await plugin("block.builderlab", {
+    id: "builderlab",
+    async connect() {
+      return this.id === "builderlab"
+        ? { outcome: "answered", sdp: "answer" }
+        : { outcome: "failed", reason: "service_error" };
+    },
+  });
+  service.listen({ onText() {}, onEnd() {} });
+  await expect(
+    lastConnect()("offer", new AbortController().signal),
+  ).resolves.toEqual({ outcome: "answered", sdp: "answer" });
+
+  const fiber = root
+    .extend({ pluginOwner: { id: "example.local", revision: "one" } })
+    .plugin((ctx) =>
+      ctx.speech.registerProvider({
+        id: "main",
+        label: "Local",
+        description: "On this device.",
+        status: () => "ready",
+        subscribe: () => () => {},
+        transcribe(events) {
+          events.onText(this.label, true);
+          return { finish() {}, cancel() {} };
+        },
+      }),
+    );
+  await fiber.await();
+  await flush();
+  service.setBackend("example.local/main");
+  const onText = vi.fn();
+  service.listen({ onText, onEnd() {} });
+  expect(onText).toHaveBeenCalledWith("Local");
+});
+
 it("stops waiting at the deadline and when the listen ends", async () => {
   let seen: AbortSignal | undefined;
-  const connect = vi.fn<SpeechProvider["connect"]>((_, { signal }) => {
+  const connect = vi.fn<HostedSpeechProvider["connect"]>((_, { signal }) => {
     seen = signal;
     return new Promise(() => {});
   });
@@ -283,4 +341,36 @@ it("stops waiting at the deadline and when the listen ends", async () => {
     reason: "timeout",
   });
   expect(seen?.aborted).toBe(true);
+});
+
+it("listens on the device with a chosen local provider", async () => {
+  const { root, service } = await setup();
+  expect(service.localProviders).toBe(true);
+  const finish = vi.fn();
+  const transcribe = vi.fn<LocalSpeechProvider["transcribe"]>((events) => {
+    events.onListening();
+    events.onText("On this Mac.", true);
+    return { finish, cancel() {} };
+  });
+  const fiber = root
+    .extend({ pluginOwner: { id: "example.local", revision: "one" } })
+    .plugin((ctx) =>
+      ctx.speech.registerProvider({
+        id: "main",
+        label: "Local",
+        description: "On this device.",
+        status: () => "ready",
+        subscribe: () => () => {},
+        transcribe,
+      }),
+    );
+  await fiber.await();
+  await flush();
+  service.setBackend("example.local/main");
+  const onText = vi.fn();
+  const listening = service.listen({ onText, onEnd() {} });
+  expect(transcribe).toHaveBeenCalledOnce();
+  expect(onText).toHaveBeenCalledWith("On this Mac.");
+  listening.stop();
+  expect(finish).toHaveBeenCalledOnce();
 });

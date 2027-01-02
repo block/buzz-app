@@ -1,10 +1,10 @@
 // Speech to text for app code and plugins. A caller listens with
 // `ctx.speech.listen`; the provider this device chose in Settings
 // transcribes. Providers are plugins: each registers with
-// `ctx.speech.registerProvider` and answers a WebRTC offer, and Builderlab
-// is the bundled one. The host owns the choice, the microphone, the call,
-// the transcript and its pauses, so every provider reports the same events
-// and fails for the same reasons.
+// `ctx.speech.registerProvider` and either answers a WebRTC offer or, on the
+// device, transcribes itself. Builderlab is the bundled hosted one. The host
+// owns the choice, the call, the transcript and its pauses, so every provider
+// reports the same events and fails for the same reasons.
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type { ComponentType } from "react";
 import {
@@ -16,6 +16,7 @@ import {
   isCallSeconds,
   isSpeechDelay,
   listenHosted,
+  speechMessage,
   type ListenOptions,
   type Listening,
 } from "./listen";
@@ -28,6 +29,12 @@ export type {
   SpeechFailure,
 } from "./listen";
 import type { SpeechDelay, SpeechFailure } from "./listen";
+import { listenLocal, type Transcribe } from "./local";
+export type {
+  LocalSpeechEvents,
+  LocalSpeechSession,
+  Transcribe,
+} from "./local";
 
 /**
  * - `checking`: not known yet. A listen waits for it.
@@ -65,10 +72,7 @@ export type SpeechConnectReply =
   | Readonly<{ outcome: "answered"; sdp: string; maxSeconds?: number }>
   | Readonly<{ outcome: "failed"; reason: SpeechFailure }>;
 
-/** A speech provider, as a plugin registers it. It answers the host's
- * offer with a transcription session's SDP answer; audio then streams peer to
- * peer and transcripts arrive on the data channel as Realtime events. */
-export type SpeechProvider = Readonly<{
+type SpeechProviderInfo = Readonly<{
   /** Unique within the plugin. */
   id: string;
   /** The name Settings shows, such as "Builderlab". */
@@ -77,16 +81,34 @@ export type SpeechProvider = Readonly<{
   description: string;
   status(): SpeechProviderStatus;
   subscribe(listener: () => void): () => void;
-  /** The host stops waiting at the deadline and aborts `signal`. */
-  connect(
-    request: SpeechConnectRequest,
-    options: { signal: AbortSignal },
-  ): Promise<SpeechConnectReply>;
   /** Its settings, shown under Settings > Speech to text while selected. */
   Settings?: ComponentType<{ active(): boolean }>;
   /** Lower comes first in Settings. Default 0. */
   order?: number;
 }>;
+
+/** A speech provider, as a plugin registers it. A hosted provider answers
+ * the host's offer with a transcription session's SDP answer; audio then
+ * streams peer to peer and transcripts arrive on the data channel as
+ * Realtime events. A local provider transcribes on this device instead: it
+ * opens the microphone itself and reports text to `transcribe`'s events. */
+export type HostedSpeechProvider = SpeechProviderInfo &
+  Readonly<{
+    /** The host stops waiting at the deadline and aborts `signal`. */
+    connect(
+      request: SpeechConnectRequest,
+      options: { signal: AbortSignal },
+    ): Promise<SpeechConnectReply>;
+  }>;
+export type LocalSpeechProvider = SpeechProviderInfo &
+  Readonly<{ transcribe: Transcribe }>;
+export type SpeechProvider = HostedSpeechProvider | LocalSpeechProvider;
+
+/** Whether a provider transcribes on this device: it needs no community. */
+export const isLocalSpeechProvider = (
+  provider: SpeechProvider,
+): provider is LocalSpeechProvider =>
+  "transcribe" in provider && typeof provider.transcribe === "function";
 
 export type RegisteredSpeechProvider = Contribution<SpeechProvider>;
 
@@ -103,6 +125,9 @@ export interface Speech {
   /** Offers a provider while the calling plugin runs, or until the
    * returned function removes it. The user chooses it in Settings. */
   registerProvider(provider: SpeechProvider): () => void;
+  /** Set when `registerProvider` takes a local provider. Older hosts omit
+   * it and take only hosted ones. */
+  readonly localProviders?: true;
   /** Clears a saved choice for a retired provider owned by this plugin. */
   retireProvider(id: string): void;
 }
@@ -113,8 +138,13 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const SPEECH_PROVIDER_KEY = "buzz-speech-provider.v1";
-/** The provider that listens while the user has not chosen one. */
-export const DEFAULT_SPEECH_PROVIDER = "block.builderlab/builderlab";
+/** The providers that listen while the user has not chosen one: the first
+ * that is offered. Each is bundled, so audio only goes where Buzz itself
+ * sends it. Apple's on-device speech is offered only where it can listen. */
+export const DEFAULT_SPEECH_PROVIDERS: readonly string[] = [
+  "buzz.apple-speech/on-device",
+  "block.builderlab/builderlab",
+];
 const CONNECT_TIMEOUT_MS = 20_000;
 
 const orderOf = (provider: SpeechProvider) =>
@@ -178,6 +208,7 @@ export class SpeechService extends Service implements Speech {
       };
     });
   }
+  readonly localProviders = true as const;
   registerProvider(provider: SpeechProvider): () => void {
     return this.registry.register(this.ctx, provider);
   }
@@ -203,9 +234,12 @@ export class SpeechService extends Service implements Speech {
   private route():
     | Readonly<{ key: string; status: SpeechProviderStatus }>
     | undefined {
-    const key = this.chosen ?? DEFAULT_SPEECH_PROVIDER;
-    const status = this.statusOf(key);
-    return status === undefined ? undefined : { key, status };
+    const keys = this.chosen ? [this.chosen] : DEFAULT_SPEECH_PROVIDERS;
+    for (const key of keys) {
+      const status = this.statusOf(key);
+      if (status !== undefined) return { key, status };
+    }
+    return undefined;
   }
   backend = (): string | undefined => this.route()?.key;
   status = (): SpeechProviderStatus | "unavailable" =>
@@ -242,6 +276,18 @@ export class SpeechService extends Service implements Speech {
       });
       return { stop() {}, cancel() {} };
     }
+    if (isLocalSpeechProvider(provider)) {
+      const local = provider;
+      return listenLocal(options, (events) => local.transcribe(events));
+    }
+    if (!("connect" in provider) || typeof provider.connect !== "function") {
+      queueMicrotask(() => {
+        options.onError?.("unavailable", speechMessage("unavailable"));
+        options.onState?.("idle");
+      });
+      return { stop() {}, cancel() {} };
+    }
+    const hosted = provider;
     return listenHosted(options, async (offer, signal) => {
       const abort = new AbortController();
       const stop = () => abort.abort();
@@ -249,7 +295,7 @@ export class SpeechService extends Service implements Speech {
       const timer = setTimeout(stop, CONNECT_TIMEOUT_MS);
       try {
         const reply = await Promise.race([
-          provider.connect(
+          hosted.connect(
             Object.freeze({
               offer,
               ...(options.community === undefined

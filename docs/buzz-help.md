@@ -223,7 +223,7 @@ if that desktop app is up and running.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
   - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
-    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    and **Communities**, plus **Staff**, **Backfills** and **Backups** for operators. They
     show only when the relay says you're staff and its admin host answers. If
     they're missing, check that you can reach the admin host (it may need a
     VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
@@ -860,8 +860,19 @@ if that desktop app is up and running.
   the agent during its turns. Protected Goose agents always keep subagents off.
   Changing the setting closes idle Goose sessions immediately and starts fresh
   sessions once current work finishes, including messages that arrive meanwhile.
-  On gateway-forwarded turns, new delegates in a follow-up turn work normally,
-  while resuming a prior turn's subagent cannot reach the new turn's Buzz tools.
+  On gateway-forwarded turns and reopened goose sessions, new delegates in a
+  follow-up turn work normally, while resuming a prior turn's subagent cannot
+  reach the new turn's Buzz tools.
+- A goose conversation whose session closed while quiet, to make room for
+  another agent, or because Buzz restarted picks it up again on its next
+  message, with its earlier tool calls and results, and is shown only the
+  messages that came after. It starts a new session instead when its last
+  request didn't finish cleanly (Stop, an error, a limit or a crash), after
+  **New session**, when goose gave its saved session to another conversation,
+  or when its folder, goose's default provider, its MCP servers or its
+  protection policy changed, or its thinking level went back to the default.
+  Opening voice on it also starts a new session. A new model applies to the
+  reopened session.
 - When Buzz closes or reloads while agents are working, the next start asks
   whether to resume them. **Settings → Agent setup → Agent behavior → Resume
   interrupted agents automatically** (off by default, this device) resumes them
@@ -1294,6 +1305,8 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 Open **Integrations** in the channel header to see what each integration posts.
 Channel managers can choose **Add integration** and search by name or owner.
+The list shows your own integrations and ones listed for reuse. **Show all
+integrations** adds the rest; check with the owner before using one of those.
 Check the owner and sender key. Buzz opens the matching filters when it knows
 the service. If it guessed from the name, use **Change service** to correct it.
 
@@ -1328,6 +1341,11 @@ or you delete the integration. Reenter any unsaved token after a reload.
 
 Reopen an integration to edit expressions, choose
 **Reset secret** or delete it.
+
+**List for reuse** shows the integration to everyone who adds one to a channel.
+It’s off by default, but other people can still add it from **Show all
+integrations**. Turning it off again means only you can add it to more channels
+or message it directly; channels that already use it keep it.
 
 ### Verify delivery
 

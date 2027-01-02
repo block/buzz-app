@@ -23,6 +23,7 @@ import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Combobox } from "../../shared/design-system/ui/Combobox";
@@ -40,6 +41,7 @@ import {
   useIdentities,
   useIntegrations,
   useAddPolicy,
+  useReusable,
   providerHint,
   managedProvider,
 } from "./integrations";
@@ -113,6 +115,7 @@ type Channel = {
 type Directory = ReturnType<typeof useIntegrations> & {
   identity: ReturnType<typeof useIdentities>;
   subscriptions: Subscription[];
+  reusable: ReturnType<typeof useReusable>;
   archiveState:
     | ReturnType<NonNullable<Session["archives"]>["snapshot"]>
     | undefined;
@@ -166,6 +169,7 @@ function IntegrationPicker({
   error,
   retry,
   subscriptions,
+  reusable,
   identity,
   selected,
   archiveState,
@@ -181,6 +185,7 @@ function IntegrationPicker({
   useEffect(() => {
     void archives?.refresh();
   }, [archives]);
+  const [showAll, setShowAll] = useState(false);
 
   const archiveError =
     archiveState?.status === "error" && archiveState.readAt === undefined;
@@ -215,7 +220,7 @@ function IntegrationPicker({
     ...(archiveState?.archived ?? []),
   ]);
   const nameCounts = new Map<string, number>();
-  const options = integrations
+  const available = integrations
     .filter(({ agent }) => agent === selected || !unavailable.has(agent))
     .map((entry) => {
       const source = identity(entry.agent, entry.name, true);
@@ -233,6 +238,20 @@ function IntegrationPicker({
           Number(!!a.entry.owner && a.entry.owner === session.viewer) ||
         a.source.name.localeCompare(b.source.name),
     );
+  // If the relay can't say what is reusable, list everything rather than
+  // hide integrations that are.
+  const suggested = reusable
+    ? available.filter(
+        ({ key, entry }) =>
+          key === selected ||
+          reusable.has(key) ||
+          (!!entry.owner && entry.owner === session.viewer) ||
+          managedProvider(session, key) !== undefined,
+      )
+    : available;
+  // Keep the picker in place while reading, so focus can start on it.
+  const loading = reusable === undefined;
+  const options = loading ? [] : showAll ? available : suggested;
   const picked = options.find((item) => item.key === selected);
   function optionRow(item: (typeof options)[number], compact = false) {
     return (
@@ -251,7 +270,7 @@ function IntegrationPicker({
       />
     );
   }
-  if (!options.length)
+  if (!available.length)
     return (
       <p className={styles.help}>
         {subscriptions.length
@@ -259,7 +278,7 @@ function IntegrationPicker({
           : "No integrations yet. Connect a service on the Integrations page first."}
       </p>
     );
-  return (
+  const picker = (
     <Combobox.Root
       items={options}
       value={picked ?? null}
@@ -280,7 +299,11 @@ function IntegrationPicker({
       <Combobox.Trigger label="Integration" disabled={disabled}>
         {picked ? optionRow(picked, true) : "Choose an integration"}
       </Combobox.Trigger>
-      <Combobox.Popup search empty="No matching integrations." size="compact">
+      <Combobox.Popup
+        search
+        empty={loading ? "Loading integrations…" : "No matching integrations."}
+        size="compact"
+      >
         <Combobox.List>
           {(item: (typeof options)[number]) => (
             <Combobox.Item key={item.key} aria-label={item.label} value={item}>
@@ -290,6 +313,26 @@ function IntegrationPicker({
         </Combobox.List>
       </Combobox.Popup>
     </Combobox.Root>
+  );
+  return (
+    <>
+      {loading || options.length ? (
+        picker
+      ) : (
+        <p className={styles.help}>
+          No other integrations here are listed for reuse.
+        </p>
+      )}
+      {!loading && (showAll || suggested.length < available.length) && (
+        <Checkbox
+          label="Show all integrations"
+          description="Includes ones not listed for reuse. Check with the owner before adding one."
+          checked={showAll}
+          disabled={disabled}
+          onCheckedChange={setShowAll}
+        />
+      )}
+    </>
   );
 }
 
@@ -508,7 +551,7 @@ function SubscriptionDialog({
                   ? "This sender has disabled new invitations."
                   : policy === "owner_only" &&
                       session.viewer !== integration?.owner
-                    ? "Invitations are restricted. Check with the owner or a Buzz admin first."
+                    ? "Only its owner, or someone they made an admin, can add this integration to more channels. Check with the owner first."
                     : "Adding this integration makes the sender a channel member."}
             </p>
           </div>
@@ -586,6 +629,21 @@ function ChannelSubscriptions(channel: Channel) {
   // A refresh retains the last authority. Keep the actions mounted but disabled
   // until the new role is confirmed.
   const manager = members.available && roles.authority.canManage;
+  const reusable = useReusable(
+    session,
+    manager && action?.kind === "add"
+      ? directory.integrations
+          ?.filter(
+            // The picker lists the viewer's own either way, and never these.
+            ({ agent, owner }) =>
+              owner !== session.viewer &&
+              managedProvider(session, agent) === undefined &&
+              !archiveState?.archived.includes(agent) &&
+              !subscriptions.some((entry) => entry.agent === agent),
+          )
+          .map(({ agent }) => agent)
+      : undefined,
+  );
   const canManage = manager && roles.status === "ready" && inventory;
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
@@ -715,7 +773,13 @@ function ChannelSubscriptions(channel: Channel) {
       {action && (
         <SubscriptionDialog
           {...channel}
-          directory={{ ...directory, subscriptions, identity, archiveState }}
+          directory={{
+            ...directory,
+            subscriptions,
+            reusable,
+            identity,
+            archiveState,
+          }}
           action={action}
           canManage={canManage}
           readOnly={readOnly}

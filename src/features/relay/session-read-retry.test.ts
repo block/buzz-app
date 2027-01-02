@@ -58,6 +58,15 @@ it("retries a finite public read without changing transport edge classification"
   expect(h.query).toHaveBeenCalledTimes(2);
 });
 
+it("tries a finite read once when its caller owns the retries", async () => {
+  const h = setup();
+  h.query.mockRejectedValue(unavailable());
+  await expect(
+    h.owner.session.read(h.filter, { once: true }),
+  ).rejects.toMatchObject({ status: 503 });
+  expect(h.query).toHaveBeenCalledOnce();
+});
+
 it("retains observed data and coalesces refreshes during finite recovery", async () => {
   const h = setup();
   const row = profile(h.viewer, { name: "Kept" });

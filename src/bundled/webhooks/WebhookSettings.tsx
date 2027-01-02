@@ -38,6 +38,7 @@ import {
 import { ErrorText, message } from "./fields";
 import { MessageDataPreview } from "./MessageDataPreview";
 import { ExpressionFields } from "./ExpressionFields";
+import { ReuseSwitch } from "./ReuseSwitch";
 import {
   configureBody,
   type DeliveryMode,
@@ -59,6 +60,7 @@ import {
 import {
   type Integration,
   latestIntegrationSources,
+  saveAddPolicy,
   rememberProviders,
   useChannelNames,
   useIdentities,
@@ -97,6 +99,7 @@ type Progress = {
   registration?: { name: string; key: string };
   agent?: string;
   attested?: boolean;
+  shareError?: string;
   sent?: Record<string, unknown> | undefined;
 };
 
@@ -750,6 +753,8 @@ function Form({
   const agentName = name.trim();
   const [providerId, setProviderId] = useState(first?.id ?? "");
   const [mode, setMode] = useState<DeliveryMode>("channel_subscriptions");
+  const [reusable, setReusable] = useState(false);
+  const [shareError, setShareError] = useState("");
   const [behaviour, setBehaviour] = useState<UpdateBehaviour>(
     preset?.behaviour ?? "new_message",
   );
@@ -832,6 +837,21 @@ function Form({
         await keys.attest(agent, authorization, community);
         live();
         pending.attested = true;
+        // Channel filters don't apply when the caller picks the channel, so
+        // there's nothing for other channels to reuse. The integration works
+        // without this, so a failure is reported instead of stopping setup.
+        if (reusable && mode === "channel_subscriptions") {
+          const { reason } = await saveAddPolicy(
+            session,
+            keys,
+            agent,
+            authorization,
+            community,
+            "anyone",
+          );
+          live();
+          pending.shareError = reason;
+        }
       }
       pending.sent ??= configureBody({
         agent,
@@ -854,6 +874,7 @@ function Form({
         typeof reply.delivery_url !== "string"
       )
         throw new Error("The gateway returned no webhook URL.");
+      setShareError(pending.shareError ?? "");
       progress.current = {};
       setSecret("");
       saveSetup(relay, session.viewer, integrationId, "connect");
@@ -880,20 +901,26 @@ function Form({
 
   if (registered && provider)
     return active ? (
-      <Setup
-        registered={registered}
-        provider={provider}
-        session={session}
-        gateway={gateway}
-        relay={relay}
-        copyText={host.writeClipboardText}
-        mode={mode}
-        expressions={expressions}
-        initialStep="connect"
-        onSaved={(saved) => onSecretSaved(registered.integrationId, saved)}
-        onDone={() => openDetail(registered.integrationId)}
-        requestDelete={requestDelete}
-      />
+      <>
+        <ErrorText>
+          {shareError &&
+            `The integration works, but listing it for reuse couldn’t be confirmed. ${shareError} Check the setting on the integration’s page.`}
+        </ErrorText>
+        <Setup
+          registered={registered}
+          provider={provider}
+          session={session}
+          gateway={gateway}
+          relay={relay}
+          copyText={host.writeClipboardText}
+          mode={mode}
+          expressions={expressions}
+          initialStep="connect"
+          onSaved={(saved) => onSecretSaved(registered.integrationId, saved)}
+          onDone={() => openDetail(registered.integrationId)}
+          requestDelete={requestDelete}
+        />
+      </>
     ) : null;
   return (
     <>
@@ -946,11 +973,7 @@ function Form({
           <Radio
             value="you"
             label="You"
-            description={
-              mode === "channel_subscriptions"
-                ? "You manage settings, secrets, and deletion. Anyone can still add it to their channel."
-                : "You manage settings, secrets, and deletion."
-            }
+            description="You manage settings, secrets, and deletion."
           />
           <Radio
             value="group"
@@ -960,6 +983,15 @@ function Form({
           />
         </RadioGroup>
       </Field>
+      {mode === "channel_subscriptions" && (
+        <Checkbox
+          label="List for reuse"
+          description="Shows it to everyone who adds an integration to a channel. Unlisted ones are still available under Show all integrations."
+          checked={reusable}
+          disabled={bound}
+          onCheckedChange={setReusable}
+        />
+      )}
       <details
         className={styles.section}
         open={advanced}
@@ -1115,6 +1147,8 @@ function IntegrationDetail({
   relay,
   integration,
   copyText,
+  authorize,
+  keys,
   requestDelete,
   onSaved,
   reload,
@@ -1135,6 +1169,8 @@ function IntegrationDetail({
     settings?: unknown;
   }>;
   copyText: Services["host"]["writeClipboardText"];
+  authorize: Services["host"]["prepareRemoteAgentAuthorization"];
+  keys: AgentKeys;
   requestDelete: ((target: DeleteTarget) => void) | undefined;
   onSaved: (settings: unknown) => void;
   reload: () => Promise<IntegrationSettings>;
@@ -1255,6 +1291,18 @@ function IntegrationDetail({
           )}
         </section>
       )}
+      {owned &&
+        authorize &&
+        settings?.mode === "channel_subscriptions" &&
+        integration.owner === session.viewer && (
+          <ReuseSwitch
+            session={session}
+            relay={relay}
+            agent={integration.agent}
+            authorize={authorize}
+            keys={keys}
+          />
+        )}
       {channelTest && (
         <TestChannel
           session={session}
@@ -1711,6 +1759,8 @@ function Webhooks({
           onSaved={(saved) => updateSettings(current.id, saved)}
           reload={() => reloadSettings(current.id)}
           copyText={host.writeClipboardText}
+          authorize={host.prepareRemoteAgentAuthorization}
+          keys={keys}
           requestDelete={listed.has(current.agent) ? requestDelete : undefined}
         />
       )}

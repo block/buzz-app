@@ -573,6 +573,14 @@ test("message actions reveal, copy, restore focus and reply across responsive la
   expect(await page.evaluate(() => window.copiedMessages)).toEqual([
     event.content,
   ]);
+  // The pointer's path is only kept while another message's toolbar is in
+  // use, as in any timeline the pointer has crossed. Hover one first, so the
+  // presses below meet a path.
+  const earlier = page
+    .locator("[data-channel-timeline] [data-message-id]")
+    .first();
+  await expect(earlier).not.toHaveAttribute("data-message-id", event.id);
+  await hoverMessage(earlier);
   await hoverMessage(row);
   await expect(actions).toHaveCSS("opacity", "1");
   // The toolbar's Copy link stays in view, so its own icon shows the copy: a
@@ -585,7 +593,11 @@ test("message actions reveal, copy, restore focus and reply across responsive la
     .getByRole("region", { name: "App notifications" })
     .getByRole("dialog");
   await pauseClock(page);
-  await copyLink.click();
+  // Press low on Copy link: the pointer leaves it rising onto Reply.
+  const pressed = await copyLink.boundingBox();
+  await copyLink.click({
+    position: { x: pressed.width / 2, y: pressed.height / 2 + 6 },
+  });
   await expect(copyLink.locator(".tabler-icon-check")).toBeVisible();
   await expect(copyLink).toHaveAccessibleName("Copy link");
   await expect(
@@ -595,20 +607,52 @@ test("message actions reveal, copy, restore focus and reply across responsive la
   expect(copiedLink).toBe(
     `https://primary.example/open/message?channel=alpha&id=${event.id}`,
   );
+  // The pointer goes on to Reply and rests there while the check clears. The
+  // row registers its toolbar again then; a pointer at rest has not entered
+  // it, so Reply stays under the pointer for the next press.
+  const reply = await row
+    .getByRole("button", { name: "Reply", exact: true })
+    .boundingBox();
+  await page.mouse.move(reply.x + reply.width / 2, reply.y + reply.height / 2, {
+    steps: 2,
+  });
   await page.clock.runFor(1500);
   await expect(copyLink.locator(".tabler-icon-link")).toBeVisible();
   // The clock a toast mounts on has run. The click dismissed the menu's
   // "Message copied", and the toolbar raised no toast of its own.
   await expect(notices).toHaveCount(0);
   await page.clock.resume();
-  await hoverMessage(row);
-  await row.getByRole("button", { name: "Reply", exact: true }).click();
+  await page.mouse.down();
+  await page.mouse.up();
   const panel = page.getByRole("complementary", {
     name: "Thread",
     exact: true,
   });
   const root = panel.locator(`[data-message-id="${event.id}"]`);
   await expect(root).toBeVisible();
+  // The pointer goes back onto the message and is moving up within it when
+  // the check clears. It entered the message long before, so its hover
+  // carries on and the toolbar stays.
+  await hoverMessage(row);
+  await pauseClock(page);
+  await copyLink.click();
+  await expect(copyLink.locator(".tabler-icon-check")).toBeVisible();
+  const text = await row
+    .getByText(event.content, { exact: true })
+    .boundingBox();
+  const low = text.y + text.height - 2;
+  await page.mouse.move(text.x + text.width / 2, low, { steps: 2 });
+  await page.clock.runFor(1480);
+  // The held clock stamps pointer events too: this move is 20 ms old when
+  // the check clears.
+  await page.mouse.move(text.x + text.width / 2, low - 10);
+  await page.clock.runFor(20);
+  await expect(copyLink.locator(".tabler-icon-link")).toBeVisible();
+  // A frame places the toolbar again. The rest that an entry waits for has
+  // not passed, so a toolbar that hid for one would still be hidden.
+  await page.clock.runFor(32);
+  await expect(row.locator("[data-actions-revealed]")).toHaveCount(1);
+  await page.clock.resume();
   // A pointer click leaves focus on the control. Once the copy's check has
   // had its 1.5 seconds, the bar follows hover again.
   await hoverMessage(row);

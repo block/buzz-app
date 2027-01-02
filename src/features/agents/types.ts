@@ -73,6 +73,7 @@ import type { RelayEvent } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import type { ModelRouter, TurnPick } from "./model-routes";
 import type { channelTabs } from "../../bundled/channels/useChannelTabState";
+import type { sidebarSections } from "../relay/sidebar-agent-sections";
 import type { RelayData } from "../relay/service";
 import type {
   AttentionObject,
@@ -730,6 +731,9 @@ export type AgentHandle = Readonly<{
   /** The owner's thread tabs on this device in the agent's community;
    * undefined while it is not connected. */
   tabs(): ReturnType<typeof channelTabs> | undefined;
+  /** On a run's handle only: the owner's sidebar sections in the agent's
+   * community; undefined while it is not connected. */
+  sections?(): ReturnType<typeof sidebarSections> | undefined;
   /** Opens the owner's sidebar workspaces from a private conversation. */
   workspaces?(channel: string | undefined): AgentWorkspaceTools;
   /** On a run's handle only: Buzz settings on this device. */

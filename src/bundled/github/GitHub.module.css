@@ -497,27 +497,47 @@
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: flex-end;
+  column-gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   background: var(--surface-inset);
 }
 .fileChangeName {
-  flex: 1;
+  display: flex;
+  /* Let the review controls wrap before the filename becomes a narrow column. */
+  flex: 1 1 12ch;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-mono);
   line-height: var(--text-mono--line-height);
   letter-spacing: var(--text-mono--letter-spacing);
   font-weight: var(--text-mono--font-weight);
 }
-.fileChangeCounts,
-.fileChangeType,
-.fileChangeViewed {
-  flex-shrink: 0;
+.directory {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  /* Clip the leading directories while the isolated path keeps its order. */
+  direction: rtl;
+  color: var(--text-subtle);
+}
+.basename {
+  flex: none;
+  max-width: 100%;
+  white-space: pre-wrap;
+  text-wrap: balance;
+  word-break: break-all;
+  font-weight: var(--type-weight-medium);
+}
+.fileReview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.fileReview:empty {
+  display: none;
 }
 .fileChangeType {
   color: var(--text-subtle);

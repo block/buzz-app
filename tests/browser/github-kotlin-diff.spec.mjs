@@ -45,7 +45,16 @@ test.describe("GitHub file review in an inline sheet", () => {
       (await header.boundingBox()).y + (await header.boundingBox()).height - 1,
     );
 
-    await collapse.focus();
+    await sheet
+      .locator("figcaption")
+      .getByText("channel-commands.mjs", { exact: true })
+      .hover();
+    await expect(page.getByRole("tooltip")).toHaveText(path);
+    await page.mouse.move(0, 0);
+    await viewed.focus();
+    await viewed.press("Shift+Tab");
+    await expect(collapse).toBeFocused();
+    await expect(collapse).toHaveAccessibleDescription(`Collapse ${path}`);
     await collapse.press("Enter");
     const expand = sheet.getByRole("button", { name: `Expand ${path}` });
     await expect(expand).toBeFocused();

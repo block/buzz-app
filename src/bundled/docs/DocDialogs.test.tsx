@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { render, workspaceFixture, gate } from "./ui-testing";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -183,6 +189,75 @@ it("uses the channel member picker while guarding a pending explicit invitation"
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Done" })).toBeEnabled(),
   );
+});
+
+it("does not offer View only for a private doc that has another person", async () => {
+  const fixture = await workspaceFixture();
+  const doc = fixture.seed("Plan", "Original");
+  const channel = fixture.channels.get(doc.channel);
+  if (!channel) throw new Error("missing doc channel");
+  channel.roles[fixture.sam.pubkey] = "member";
+  render(
+    <DocSharing
+      doc={doc}
+      workspace={fixture.workspace}
+      onClose={vi.fn()}
+      trigger={{ current: null }}
+    />,
+  );
+  const control = await screen.findByRole("combobox", {
+    name: "General access",
+  });
+  await waitFor(() => expect(control).toBeEnabled());
+  await userEvent.click(control);
+  const option = await screen.findByRole("option", { name: "View only" });
+  await waitFor(() => expect(option).toHaveAttribute("aria-disabled", "true"));
+  expect(option).toHaveAccessibleDescription(
+    "Has other members. Create a new doc instead.",
+  );
+});
+
+it("keeps View only blocked for someone added since opening when a reread fails", async () => {
+  const fixture = await workspaceFixture();
+  const doc = fixture.seed("Plan", "Original");
+  render(
+    <DocSharing
+      doc={doc}
+      workspace={fixture.workspace}
+      onClose={vi.fn()}
+      trigger={{ current: null }}
+    />,
+  );
+  const control = await screen.findByRole("combobox", {
+    name: "General access",
+  });
+  await waitFor(() => expect(control).toBeEnabled());
+  await userEvent.click(control);
+  expect(
+    await screen.findByRole("option", { name: "View only" }),
+  ).not.toHaveAttribute("aria-disabled", "true");
+
+  const { memberAdministration } = fixture.session;
+  await fixture.client(fixture.viewer).publish({
+    kind: 9000,
+    content: "",
+    tags: [
+      ["h", doc.channel],
+      ["p", fixture.sam.pubkey],
+      ["role", "member"],
+    ],
+  });
+  await act(() => memberAdministration.refresh(doc.channel));
+  const blocked = () =>
+    expect(screen.getByRole("option", { name: "View only" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  await waitFor(blocked);
+  fixture.channels.delete(doc.channel);
+  await act(() => memberAdministration.refresh(doc.channel));
+  expect(memberAdministration.snapshot(doc.channel).status).toBe("error");
+  blocked();
 });
 
 it("confirms community reading of all retained revisions and offers only private or view-only access", async () => {

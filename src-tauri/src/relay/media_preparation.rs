@@ -199,6 +199,44 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// The JPEG without the APP and COM segments the relay refuses (block/buzz
+/// validate_jpeg_metadata_free), or None when malformed. ffmpeg copies a HEIC's
+/// ICC profile into APP2 despite -map_metadata -1, and common builds lack the
+/// colour management to apply it first, so wide-gamut colours render as sRGB.
+/// ffmpeg writes every header segment before its single scan.
+fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.get(..2)? != [0xff, 0xd8] {
+        return None;
+    }
+    let mut output = bytes[..2].to_vec();
+    let mut i = 2;
+    loop {
+        if *bytes.get(i)? != 0xff {
+            return None;
+        }
+        let marker = *bytes.get(i + 1)?;
+        if marker == 0xff {
+            i += 1; // Fill byte.
+            continue;
+        }
+        if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9) {
+            return None;
+        }
+        let length = usize::from(u16::from_be_bytes([*bytes.get(i + 2)?, *bytes.get(i + 3)?]));
+        if length < 2 || i + 2 + length > bytes.len() {
+            return None;
+        }
+        if marker == 0xda {
+            output.extend_from_slice(&bytes[i..]);
+            return Some(output);
+        }
+        if !matches!(marker, 0xe1..=0xed | 0xef | 0xfe) {
+            output.extend_from_slice(&bytes[i..i + 2 + length]);
+        }
+        i += 2 + length;
+    }
+}
+
 /// Scale a converted HEIC down to the relay's pixel limit. ffmpeg's automatic
 /// grid assembly can't take a -vf filter, so this is a second pass.
 async fn fit_jpeg(
@@ -488,7 +526,11 @@ async fn prepare_file_with_program(
     )
     .await?;
     let output = if image {
-        fit_jpeg(program, output, directory, cancelled, limit).await?
+        let output = fit_jpeg(program, output, directory, cancelled, limit).await?;
+        let bytes = tokio::fs::read(&output).await.map_err(io_error)?;
+        let clean = strip_jpeg_metadata(&bytes).ok_or(PreparationError::Image)?;
+        tokio::fs::write(&output, clean).await.map_err(io_error)?;
+        output
     } else {
         output
     };
@@ -850,6 +892,26 @@ mod tests {
         zero[6] = 0;
         assert_eq!(jpeg_dimensions(&jpeg(&[&zero])), None);
         assert_eq!(jpeg_dimensions(&jpeg(&[&[0xff, 0xd9, 0, 2], &sof])), None);
+    }
+
+    #[test]
+    fn strips_metadata_the_relay_refuses_before_the_scan() {
+        let jpeg = |segments: &[&[u8]]| [&[0xff, 0xd8][..], &segments.concat()].concat();
+        let jfif = [
+            0xff, 0xe0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+        ];
+        let icc = [&[0xff, 0xe2, 0, 14][..], b"ICC_PROFILE\0"].concat();
+        let comment = [0xff, 0xfe, 0, 3, b'x'];
+        let sof = [0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0];
+        // Entropy-coded bytes after the scan header are kept verbatim.
+        let scan = [
+            0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0, 0xe2, 0xff, 0, 0xff, 0xd9,
+        ];
+        assert_eq!(
+            strip_jpeg_metadata(&jpeg(&[&jfif, &icc, &comment, &sof, &scan])),
+            Some(jpeg(&[&jfif, &sof, &scan]))
+        );
+        assert_eq!(strip_jpeg_metadata(&jpeg(&[&icc])), None);
     }
 
     #[test]

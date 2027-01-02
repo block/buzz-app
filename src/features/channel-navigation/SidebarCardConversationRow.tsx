@@ -681,16 +681,23 @@ export function SidebarCardConversationRow({
 
   if (renaming) {
     return (
-      <div ref={root} className={styles.contributionNavigationItem}>
-        <SoloChatName
-          session={session}
-          id={channel.id}
-          title={channel.name}
-          close={(restore) => {
-            restoreRename.current = restore;
-            setRenaming(false);
-          }}
-        />
+      <div
+        ref={root}
+        className={styles.contributionNavigationItem}
+        data-card-row=""
+      >
+        {/* The form has no current row for a resizable card to keep in view. */}
+        <div data-card-held="">
+          <SoloChatName
+            session={session}
+            id={channel.id}
+            title={channel.name}
+            close={(restore) => {
+              restoreRename.current = restore;
+              setRenaming(false);
+            }}
+          />
+        </div>
       </div>
     );
   }
@@ -879,7 +886,11 @@ export function SidebarCardConversationRow({
   const trimmedSubtitle = subtitle?.trim();
 
   return (
-    <div ref={root} className={styles.contributionNavigationItem}>
+    <div
+      ref={root}
+      className={styles.contributionNavigationItem}
+      data-card-row=""
+    >
       <ChannelSidebarRow
         channel={channel}
         rowIdentity={rowIdentity}

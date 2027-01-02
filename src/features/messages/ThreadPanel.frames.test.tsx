@@ -186,6 +186,7 @@ function harness() {
     },
     refresh: vi.fn(async () => {}),
     loadMore: vi.fn(async () => {}),
+    moveToRoot: () => false,
     retarget: vi.fn(async () => "selected" as const),
     dispose: vi.fn(),
   };

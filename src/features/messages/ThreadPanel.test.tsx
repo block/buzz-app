@@ -218,6 +218,7 @@ function messagesHarness(
       },
       refresh: vi.fn(async () => {}),
       loadMore: vi.fn(async () => {}),
+      moveToRoot: () => false,
       retarget: vi.fn<ThreadView["retarget"]>(async () => "selected"),
       dispose: vi.fn(),
       listeners,
@@ -5189,6 +5190,21 @@ it("does not show a selection alert on transient retarget failure and clears sta
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("region", { name: "Thread messages" })).toHaveFocus();
   h.unmount();
+});
+
+it("moving another sheet leaves the first tab's failed selection for manual retry", async () => {
+  const h = messagesHarness(undefined);
+  const move = movable(h);
+  h.props.messageId = "c".repeat(64);
+  h.render();
+  h.view.retarget.mockResolvedValue("transient");
+  h.props.messageId = row.id;
+  await act(async () => move());
+  const retry = screen.getByRole("button", { name: "Retry message" });
+  // Moving B removes A's handover from the workspace.
+  Object.assign(h.props, { continues: undefined });
+  await act(async () => h.rerenderProps());
+  expect(screen.getByRole("button", { name: "Retry message" })).toBe(retry);
 });
 
 it.each(["transient", "error"] as const)(

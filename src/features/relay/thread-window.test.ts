@@ -580,8 +580,57 @@ it("validates binding changes and non-advancing cursors on continuation before a
   expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([first.id]);
 });
 
-it("refreshes retained strict pages after establishment while preserving live deletions", async () => {
+it.each(["edited", "deleted"])(
+  "repairs a linked reply %s after moving during a disconnect",
+  async (change) => {
+    const linked = reply(0);
+    const events = [linked];
+    const h = await setup((filter) =>
+      filter.ids
+        ? [root, ...events].filter((event) => filter.ids?.includes(event.id))
+        : serving(events)(filter),
+    );
+    h.view.dispose();
+    const view = h.session.thread(channel, linked.id, {
+      exact: true,
+      openedRoot: root.id,
+    });
+    await view.refresh();
+    expect(view.snapshot().replies.map((row) => row.id)).toEqual([linked.id]);
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.state({ status: "retrying", routes: [] });
+    const before = h.requests.length;
+    expect(view.moveToRoot(root.id)).toBe(true);
+    expect(h.requests).toHaveLength(before);
+
+    // Fill the first window. A deleted reply and its tombstone are both absent.
+    const newer = Array.from({ length: 12 }, (_, n) => reply(30 + n));
+    events.push(...newer);
+    if (change === "deleted") events.shift();
+    else
+      events.push(
+        signed(author, {
+          kind: 40003,
+          content: "corrected",
+          created_at: 100,
+          tags: [["e", linked.id]],
+        }),
+      );
+    h.traffic.state({ status: "connected", routes: [] });
+    h.traffic.established(channel);
+    await vi.waitFor(() => {
+      const rows = view.snapshot().replies;
+      expect(rows).toHaveLength(newer.length + (change === "deleted" ? 0 : 1));
+      expect(rows.find((row) => row.id === linked.id)?.content).toBe(
+        change === "deleted" ? undefined : "corrected",
+      );
+    });
+  },
+);
+
+it("recovers missed replies and edits on older pages after a move while preserving live deletions", async () => {
   const one = reply(0),
+    missed = reply(30),
     two = reply(60);
   let edited = false;
   const h = await setup((filter) => {
@@ -592,6 +641,7 @@ it("refreshes retained strict pages after establishment while preserving live de
       one,
       ...(edited
         ? [
+            missed,
             signed(author, {
               kind: 40003,
               content: "repaired",
@@ -605,6 +655,7 @@ it("refreshes retained strict pages after establishment while preserving live de
   });
   await h.view.refresh();
   await h.view.loadMore();
+  expect(h.view.moveToRoot(root.id)).toBe(true);
   h.traffic.receive([
     signed(author, {
       kind: 5,
@@ -625,7 +676,10 @@ it("refreshes retained strict pages after establishment while preserving live de
     [{ thread_window: true }],
     [{ thread_window: true, until: two.created_at, before_id: two.id }],
   ]);
-  expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([one.id]);
+  expect(h.view.snapshot().replies.map((row) => row.id)).toEqual([
+    one.id,
+    missed.id,
+  ]);
 });
 
 const at = (n: number) =>

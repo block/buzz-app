@@ -129,6 +129,8 @@ export type ThreadView = {
   /** Reads older replies; with `through`, keeps paging in this one read until
    * a reply at or before the time it returns is loaded. */
   loadMore(through?: () => number): Promise<void>;
+  /** Continue a loaded sheet as an ordinary reader of its own root. */
+  moveToRoot(id: string): boolean;
   /** Change exact selection only when verified ancestry belongs to this thread. */
   retarget(messageId: string, signal: AbortSignal): Promise<ThreadRetarget>;
   dispose(): void;
@@ -330,6 +332,9 @@ export function createThreadView({
    * replays its last minutes before that refresh; those replies are newer
    * than any gap, not overlap with it. */
   let held: Set<string> | undefined;
+  // A move while disconnected retires the exact lookup that would have
+  // verified this reply on reconnect. Keep it until that repair succeeds.
+  let movedReply: string | undefined;
   /** The stream is down: a completed refresh keeps `held`, taking one from
    * its replies if the view has none. Only its establishment refresh clears it. */
   let dropped = openedDropped;
@@ -809,6 +814,7 @@ export function createThreadView({
       selectionStaged = [];
       remote = [];
       remoteIds.clear();
+      movedReply = undefined;
       staged = [];
       rootId = undefined;
       cursor = undefined;
@@ -957,6 +963,7 @@ export function createThreadView({
       cursor = undefined;
       pages = 0;
       held = undefined;
+      movedReply = undefined;
       own = undefined;
       ownResumed = undefined;
     } else {
@@ -1627,6 +1634,19 @@ export function createThreadView({
         if (!more) break;
       }
       if (!active()) return;
+      // A window can omit both a deleted reply and its tombstone. Only
+      // an ID lookup can distinguish that from a reply outside the window.
+      if (replace && !dropped && movedReply) {
+        const id = movedReply;
+        if (!fetched.some((event) => event.id === id)) {
+          const result = await readTarget(id, owned, threadRoot);
+          if (!active()) return;
+          if (result === "unavailable") {
+            if (!retain(remote.filter((event) => event.id !== id))) return;
+          }
+        }
+        if (!dropped) movedReply = undefined;
+      }
       // A bounded response cannot retract observed evidence. Retain known edits,
       // tombstones and live rows even when a later finite read omits them. Replies
       // the re-read never reached sit past a gap it cannot show; those go. The
@@ -1860,6 +1880,7 @@ export function createThreadView({
       if (!live) return run(true, true);
       dropped = false;
       held = undefined;
+      movedReply = undefined;
       verifiedRootId ??= retainedProof;
       if (snapshot.root && snapshot.root.id === verifiedRootId)
         publishStatus({ rootVerified: true });
@@ -1914,6 +1935,31 @@ export function createThreadView({
         return () => {
           listeners.delete(listener);
         };
+      },
+      moveToRoot(id: string) {
+        if (
+          disposed ||
+          localHistory ||
+          subthreadId ||
+          !canAccess() ||
+          id !== rootId ||
+          snapshot.root?.id !== id ||
+          shown ||
+          readAt === -Infinity
+        )
+          return false;
+        if (exact) {
+          if (held && messageId !== rootId && remoteIds.has(messageId)) {
+            movedReply = messageId;
+            held.add(messageId);
+          }
+          selectionRevision++;
+          messageId = id;
+          exact = false;
+          targetStatus = undefined;
+          publishStatus({ target: undefined, targetStatus: undefined });
+        }
+        return true;
       },
       retarget,
       refresh(selection?: Parameters<ThreadView["refresh"]>[0]) {

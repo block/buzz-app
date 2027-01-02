@@ -26222,6 +26222,7 @@ it("updates the broadcast choice for thread participants and clears a hidden che
           subscribe,
           refresh: async () => {},
           loadMore: async () => {},
+          moveToRoot: () => false,
           retarget: async () => "selected",
           dispose() {},
         }),

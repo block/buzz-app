@@ -52,6 +52,9 @@ test("a team stays one chip in the composer, previews on hover and sends each me
   const input = page.getByRole("textbox", { name: "Message #General" });
   await input.pressSequentially("@the honey");
   await page.getByRole("option", { name: /The Honey Team/ }).click();
+  // A word typed right at the chip's edge starts after a space.
+  await expect(input).toHaveJSProperty("value", "@The Honey Team ");
+  await page.keyboard.press("Backspace");
   await input.pressSequentially("hello");
   const chip = input.getByRole("img", { name: /^Team The Honey Team/ });
   await expect(chip).toHaveCount(1);

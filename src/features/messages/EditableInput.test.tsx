@@ -593,6 +593,22 @@ it("clearing all code and reentering a code edge leaves subsequent prose unmarke
   expect(h.markdown()).toBe("outside");
 });
 
+it("formats pasted chat Markdown in one undo step", () => {
+  const h = mount();
+  const source =
+    "**Published**\n\n- [Change](https://example.org/change)\n- `Email`";
+  paste(h.input, source);
+  fireEvent.keyDown(h.input, { key: "F", ctrlKey: true, shiftKey: true });
+  expect(h.input.querySelector("strong")).toHaveTextContent("Published");
+  expect(h.input.querySelectorAll("ul li")).toHaveLength(2);
+  expect(
+    h.input.querySelector('a[href="https://example.org/change"]'),
+  ).toHaveTextContent("Change");
+  expect(h.input.querySelector("li code")).toHaveTextContent("Email");
+  act(() => h.input.undo(false));
+  expect(h.input).toHaveValue(source);
+});
+
 it("converts typed **Hello** on the closing delimiter, keeps later typing plain and undoes in one step", async () => {
   const h = mount();
   await h.user.keyboard("**Hello**");

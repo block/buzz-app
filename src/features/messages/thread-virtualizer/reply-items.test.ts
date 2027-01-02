@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "../../relay/contracts";
+import { gutterRuns } from "../message-grouping";
 import { replyTree } from "../reply-tree";
 import {
   projectThreadReplyItems,
@@ -75,6 +76,38 @@ function project(
 }
 
 describe("projectThreadReplyItems", () => {
+  it("keeps a gutter run beside the same messages when a response breaks their author group", () => {
+    const before = message("before");
+    const relay = message("relay", {
+      authorId: "bridge",
+      relayedFrom: { agent: "agent-a", verified: true },
+    });
+    const after = message("after");
+    const replies = [before, relay, after];
+    const gutterIds = new Set([relay.id]);
+    const options = {
+      topLevelGutterRuns: gutterRuns(replies, (row) => gutterIds.has(row.id)),
+      topLevelGutterIds: gutterIds,
+    };
+
+    const grouped = project(replies, options).items;
+    expect(grouped[0]?.stackNext).toBe(true);
+    expect(grouped[2]?.continuation).toBe(true);
+
+    const withResponse = project(replies, {
+      ...options,
+      responseBoundaries: new Map([[before.id, 1]]),
+    }).items;
+    expect(withResponse[0]?.stackNext).toBe(false);
+    expect(withResponse[1]).toMatchObject({
+      id: relay.id,
+      estimateKind: "collapsedRun",
+      previousId: before.id,
+      nextId: after.id,
+    });
+    expect(withResponse[2]?.continuation).toBe(false);
+  });
+
   it("tracks day dividers only at depth 0 so later branch replies do not shift top-level days", () => {
     const root = message("root", { createdAt: DAY1 });
     const top1 = message("top1", {

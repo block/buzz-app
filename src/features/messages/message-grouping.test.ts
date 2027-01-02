@@ -114,6 +114,11 @@ it.each([-1, 1] as const)(
     expect(publicMessageNeighbor(rows, index, direction)?.id).toBe(
       direction === 1 ? "followup" : "first",
     );
+    // Opening the same author's coordination line can reveal someone else's work.
+    const responses = new Map([["work", 1]]);
+    expect(
+      publicMessageNeighbor(rows, index, direction, undefined, responses),
+    ).toBeUndefined();
   },
 );
 

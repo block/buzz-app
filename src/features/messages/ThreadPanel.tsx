@@ -90,6 +90,7 @@ import { useMessageDensity } from "../../shared/theme/message-density";
 import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
+import { useResponseBoundaries } from "./response-boundaries";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   gutterRuns,
@@ -1091,6 +1092,8 @@ function ThreadMessages({
     channelId,
   );
   const stableActivity = useStableRowActivity();
+  const { boundaries: responseBoundaries, register: registerResponseBoundary } =
+    useResponseBoundaries();
   const stableGroup = useStableActivityGroups();
   const stableGroupRef = useRef(stableGroup);
   stableGroupRef.current = stableGroup;
@@ -1847,6 +1850,7 @@ function ThreadMessages({
       expandedActivity,
       topLevelGutterRuns,
       topLevelGutterIds,
+      responseBoundaries,
       minimized,
       separate,
       relayExclusions,
@@ -1872,6 +1876,7 @@ function ThreadMessages({
     expandedActivity,
     topLevelGutterRuns,
     topLevelGutterIds,
+    responseBoundaries,
     minimized,
     separate,
     relayExclusions,
@@ -3024,6 +3029,7 @@ function ThreadMessages({
       getThreadRoot,
       anchoredAgents,
       workAnchorRows: workPlaces.rows,
+      registerResponseBoundary,
       onExpandDetails: localOnly ? undefined : expandDetails,
       onAutoOpenDetails: localOnly ? undefined : openedDetails,
       canOpenLink,
@@ -3049,6 +3055,7 @@ function ThreadMessages({
       getThreadRoot,
       anchoredAgents,
       workPlaces.rows,
+      registerResponseBoundary,
       expandDetails,
       openedDetails,
       canOpenLink,

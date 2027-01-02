@@ -28,6 +28,7 @@ import type { MinimizedMessages } from "./minimized-messages";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { ReplyBranch, type ReplyBranchProps } from "./ReplyBranch";
 import { ReplySummary } from "./ReplySummary";
+import type { RegisterResponseBoundary } from "./response-boundaries";
 import type {
   ThreadCommitOptions,
   ThreadScrollController,
@@ -61,6 +62,7 @@ export type ThreadPanelListConfig = Readonly<{
   getThreadRoot?: (() => ChannelMessage | undefined) | undefined;
   anchoredAgents?: readonly string[] | undefined;
   workAnchorRows?: ReadonlySet<string> | undefined;
+  registerResponseBoundary: RegisterResponseBoundary;
   onExpandDetails?: (() => void) | undefined;
   onAutoOpenDetails?: ((id: string) => void) | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
@@ -201,6 +203,7 @@ export const ThreadReplyList = memo(function ThreadReplyList({
                 : undefined
             }
             anchorsWork={panel?.workAnchorRows?.has(entry.id)}
+            registerResponseBoundary={panel?.registerResponseBoundary}
             recordedActivity={stableActivity.activity(
               entry.id,
               recordedActivity,

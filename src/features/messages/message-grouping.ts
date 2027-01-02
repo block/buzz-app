@@ -43,6 +43,7 @@ export function publicMessageNeighbor(
   index: number,
   direction: -1 | 1,
   gutterIds?: ReadonlySet<string>,
+  responseBoundaries?: ReadonlyMap<string, number>,
 ) {
   for (
     let next = index + direction;
@@ -50,6 +51,10 @@ export function publicMessageNeighbor(
     next += direction
   ) {
     const row = rows[next];
+    // A named response is drawn after its owning row, including one revealed
+    // inside a coordination message that the normal grouping scan skips.
+    const before = direction === 1 ? rows[next - 1] : row;
+    if (before && responseBoundaries?.has(before.id)) return undefined;
     if (!row || gutterIds?.has(row.id)) continue;
     if (row.audience !== "agents") return row;
     if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;

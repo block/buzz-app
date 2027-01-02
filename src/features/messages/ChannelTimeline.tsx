@@ -68,6 +68,7 @@ import {
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageLoading, timelineLoadingAt } from "./MessageLoading";
 import { MessageContextMenus } from "./MessageActionBar";
+import { useResponseBoundaries } from "./response-boundaries";
 import {
   gutterRuns,
   continuesMessageGroup,
@@ -1160,6 +1161,8 @@ function Timeline({
     [titleRuns, presentation.groups, relayed],
   );
   const stableActivity = useStableRowActivity(chronologicalRows);
+  const { boundaries: responseBoundaries, register: registerResponseBoundary } =
+    useResponseBoundaries();
   const rowById = useMemo(() => {
     let byId: Map<string, ChannelMessage> | undefined;
     return (id: string) => {
@@ -3587,11 +3590,23 @@ function Timeline({
             const previousRow =
               row.audience === "agents"
                 ? rows[index - 1]
-                : publicMessageNeighbor(rows, index, -1, gutterIds);
+                : publicMessageNeighbor(
+                    rows,
+                    index,
+                    -1,
+                    gutterIds,
+                    responseBoundaries,
+                  );
             const nextRow =
               row.audience === "agents"
                 ? rows[index + 1]
-                : publicMessageNeighbor(rows, index, 1, gutterIds);
+                : publicMessageNeighbor(
+                    rows,
+                    index,
+                    1,
+                    gutterIds,
+                    responseBoundaries,
+                  );
             const day =
               index === 0
                 ? true
@@ -3677,6 +3692,7 @@ function Timeline({
                     followingAgents.get(row.id),
                   )}
                   stoppedRequest={stoppedRequest(row.id)}
+                  registerResponseBoundary={registerResponseBoundary}
                   recordedActivity={stableActivity.activity(
                     row.id,
                     presentation.byRow.get(row.id),

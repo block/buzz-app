@@ -1,6 +1,7 @@
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import type { MentionRecipient } from "../../features/messages/mention-draft";
+import type { MentionRoster } from "../../features/messages/draft-mention-roster";
 import {
   otherVerifiedName,
   verifiedLabel,
@@ -49,8 +50,14 @@ export function outsideMentionDetail(
   channel: Pick<ChannelSummary, "channelType"> | undefined,
   elsewhere?: string,
   joins = false,
+  rosterChannel?: MentionRoster["channel"],
 ) {
   if (elsewhere) return `In ${elsewhere}`;
+  // A New message to a channel only references people outside it.
+  if (rosterChannel)
+    return rosterChannel.membersKnown
+      ? "Not in channel · Will not be notified"
+      : undefined;
   return channel?.channelType === "dm"
     ? joins
       ? "Not in DM"

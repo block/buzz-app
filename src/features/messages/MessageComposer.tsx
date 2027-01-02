@@ -2081,20 +2081,24 @@ function Composer({
    * recipients are its roster), and a Solo chat's references. An edit adds no
    * recipients at all. */
   const place = mentionChannel(session, channelId);
-  const namedOnly = editing.target
-    ? []
-    : place?.channelType === "dm"
-      ? value.recipients.filter(
-          (person) =>
-            person.pubkey !== session.viewer &&
-            !outside.covered.includes(person.pubkey) &&
-            !(
-              mentionRoster?.map((member) => member.pubkey) ?? place.members
-            )?.includes(person.pubkey),
-        )
-      : value.recipients.filter((person) => referenced(person.pubkey));
+  const rosterChannel = draftRoster?.channel;
+  const namedOnly =
+    editing.target || rosterChannel?.membersKnown === false
+      ? []
+      : place?.channelType === "dm"
+        ? value.recipients.filter(
+            (person) =>
+              person.pubkey !== session.viewer &&
+              !outside.covered.includes(person.pubkey) &&
+              !(
+                mentionRoster?.map((member) => member.pubkey) ?? place.members
+              )?.includes(person.pubkey),
+          )
+        : value.recipients.filter((person) => referenced(person.pubkey));
   const outsidePlace =
     place?.channelType === "dm" ? "DM" : solo ? "chat" : "channel";
+  /** What the outside notices call it: a New message can go to a channel. */
+  const outsideName = rosterChannel ? "channel" : outsidePlace;
   /** Recipients the draft sends as references, so it names them without
    * notifying them. */
   const mutedRecipients =
@@ -6270,7 +6274,7 @@ function Composer({
           </RequestedReceipt>
         ) : null}
         {active && outsidePlace !== "channel" ? (
-          <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
+          <OutsideReferenceNotice people={namedOnly} place={outsideName} />
         ) : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
         {active && !threadRootId && host && (
@@ -6581,7 +6585,7 @@ function Composer({
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
                 muted={mutedRecipients}
-                mutedPlace={outsidePlace}
+                mutedPlace={outsideName}
                 notified={notified}
                 onRemoveMention={leadingCommands.removeMention}
                 onRemoveQuiet={leadingCommands.removeQuiet}

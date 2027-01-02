@@ -290,9 +290,10 @@ export function MentionCompletion({
           const detail = quiet
             ? [
                 otherName,
-                memberKeys.has(recipient.pubkey)
+                memberKeys.has(recipient.pubkey) ||
+                roster?.channel?.membersKnown === false
                   ? undefined
-                  : channel?.channelType === "dm"
+                  : channel?.channelType === "dm" && !roster?.channel
                     ? "not in this DM"
                     : "not in this channel",
                 "won't be notified",
@@ -320,6 +321,7 @@ export function MentionCompletion({
                         channel,
                         elsewhere,
                         agent && addsAgents,
+                        roster?.channel,
                       ),
               ]
                 .filter(Boolean)

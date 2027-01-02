@@ -1084,6 +1084,33 @@ describe("channel store", () => {
       queries.ensure("c");
       expect(take(true).filters[0]).toMatchObject({ until: 20 });
     });
+    it("reads an aux page again after a response that fails parseWindow", async () => {
+      const { queries, take, page } = await opened();
+      const first = row(10);
+      const second = row(8);
+      const firstEdit = on(40003, first, "first edited");
+      const secondEdit = on(40003, second, "second edited");
+      await page(newer, first);
+      const invalid = take(true);
+      await page(first, second);
+      // Missing bounds event causes parseWindow to throw.
+      invalid.respond([first]);
+      await flush();
+      // The same fill continues to the page behind it.
+      const behind = take(true);
+      expect(behind.filters[0]).toMatchObject({ until: first.created_at });
+      behind.respond([second, secondEdit, below(first)]);
+      await flush();
+      expect(queries.window("c").rows[0]?.content).toBe("second edited");
+      expect(queries.window("c").rows[1]?.content).toBe("row 10");
+      // Revisiting the channel retries the failed page and delivers its edit.
+      queries.ensure("c");
+      const retry = take(true);
+      expect(retry.filters[0]).toMatchObject({ until: newer.created_at });
+      retry.respond([first, firstEdit, below(newer)]);
+      await flush();
+      expect(queries.window("c").rows[1]?.content).toBe("first edited");
+    });
     it("cancels an aux read when another channel opens and reads it again on return", async () => {
       const { queries, take, page, scripted } = await opened();
       await page(newer, row(10));

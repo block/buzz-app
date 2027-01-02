@@ -269,7 +269,11 @@ export function detailsTemplate(
             ],
           ]
         : []),
-      ...(draft.joinRole !== undefined && draft.joinRole !== base.joinRole
+      // Opening a channel always states its admission: another admin may have
+      // changed it since `base` was read.
+      ...(draft.joinRole !== undefined &&
+      (draft.joinRole !== base.joinRole ||
+        (draft.visibility === "public" && base.visibility !== "public"))
         ? [["join_role", draft.joinRole]]
         : []),
       // Group mention settings, sent only when they change.

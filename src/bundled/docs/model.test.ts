@@ -5,7 +5,7 @@ import {
   admittedApiRequest,
   createApiAdmission,
 } from "../../features/relay/http-admission";
-import { signed } from "../../features/relay/testing";
+import { keypair, signed } from "../../features/relay/testing";
 import {
   DocConflict,
   DOC_KIND,
@@ -14,6 +14,7 @@ import {
   docTemplate,
   docUrl,
   parseDoc,
+  canEditDoc,
   parseDocUrl,
   readDoc,
   readDocHistory,
@@ -380,6 +381,53 @@ describe("channel orchestration", () => {
     ).rejects.toThrow(/other docs/);
     const channel = f.channels.get(doc.channel);
     if (!channel) throw new Error("Missing channel");
+    expect(channel.roles[f.sam.pubkey]).toBeUndefined();
+  });
+  it("still narrows access and removes people once someone adds another doc to a community doc's storage", async () => {
+    const f = await fixture(),
+      doc = f.seed("Plan", "Shared", false);
+    const access = f.workspace.generalAccess(doc);
+    const set = async (
+      visibility: "public" | "private",
+      joinRole?: "guest" | "member",
+    ) => {
+      const base = await access.load(doc.channel);
+      return access.save(base, {
+        ...base,
+        visibility,
+        ...(joinRole ? { joinRole } : {}),
+      });
+    };
+    await set("public", "member");
+    const channel = f.channels.get(doc.channel);
+    if (!channel) throw new Error("Missing channel");
+    channel.roles[f.sam.pubkey] = "member";
+    channel.updated++;
+    const other = f.seed("Other", "Added by Sam", false);
+    f.heads.set(
+      other.id,
+      signed(f.sam, {
+        ...other.event,
+        tags: other.event.tags.map((tag) =>
+          tag[0] === "h" ? ["h", doc.channel] : [...tag],
+        ),
+      }),
+    );
+
+    await set("public", "guest");
+    expect(channel.joinRole).toBe("guest");
+    await expect(set("public", "member")).rejects.toThrow(/other docs/);
+    await set("private");
+    expect(channel.visibility).toBe("private");
+    await expect(set("public", "guest")).rejects.toThrow(/other docs/);
+    expect(channel.visibility).toBe("private");
+
+    await f.workspace.setMember(doc, f.sam.pubkey, "read");
+    expect(channel.roles[f.sam.pubkey]).toBe("guest");
+    await expect(
+      f.workspace.setMember(doc, f.sam.pubkey, "edit"),
+    ).rejects.toThrow(/other docs/);
+    await f.workspace.setMember(doc, f.sam.pubkey, "remove");
     expect(channel.roles[f.sam.pubkey]).toBeUndefined();
   });
   it("refuses creation recovery in storage already containing another doc", async () => {
@@ -1080,7 +1128,7 @@ it("emits and reads view-mode links through doc_set and doc_get", async () => {
   ).rejects.toThrow(/mode must be "edit" or "view"/);
 });
 
-it("lists community view-only docs for nonmembers, retains editor access, and rejects reader-agent writes", async () => {
+it("lists community docs for nonmembers, who can write only once the community can edit", async () => {
   const f = await fixture();
   const doc = f.seed("Community plan", "Public history", false);
   const access = f.workspace.generalAccess(doc);
@@ -1108,14 +1156,28 @@ it("lists community view-only docs for nonmembers, retains editor access, and re
   });
   expect((await f.workspace.open(doc)).markdown).toBe("Owner still edits");
   const latest = await access.load(doc.channel);
-  await expect(
-    access.save(latest, {
-      ...latest,
-      visibility: "public",
-      joinRole: "member",
-    }),
-  ).rejects.toThrow(/view-only/);
-  await access.save(latest, { ...latest, visibility: "private" });
+  await access.save(latest, { ...latest, joinRole: "member" });
+  const listed = await readDocsPage(
+    (filters) => reader.query(filters),
+    reader.pubkey,
+    f.relay.pubkey,
+  );
+  const [open] = listed.docs;
+  if (!open) throw new Error("Community-editable doc is not listed");
+  await set.call(
+    reader,
+    {},
+    {
+      id: open.id,
+      channel: open.channel,
+      revision: open.revision,
+      title: open.title,
+      text: "Edited by a nonmember",
+    },
+  );
+  expect((await f.workspace.open(doc)).markdown).toBe("Edited by a nonmember");
+  const editable = await access.load(doc.channel);
+  await access.save(editable, { ...editable, visibility: "private" });
   expect(
     (
       await readDocsPage(
@@ -1125,6 +1187,15 @@ it("lists community view-only docs for nonmembers, retains editor access, and re
       )
     ).docs,
   ).toEqual([]);
+});
+
+it("keeps a nonmember read-only on a community doc only admins can add people to", () => {
+  const tags = [["public"], ["join_role", "member"]];
+  const metadata = (...extra: string[][]) =>
+    signed(keypair(), { kind: 39000, content: "", tags: [...tags, ...extra] });
+  expect(canEditDoc(undefined, metadata())).toBe(true);
+  expect(canEditDoc(undefined, metadata(["restricted"]))).toBe(false);
+  expect(canEditDoc("member", metadata(["restricted"]))).toBe(true);
 });
 
 it("imports a document from a UTF-8 path and returns a safe message reference", async () => {

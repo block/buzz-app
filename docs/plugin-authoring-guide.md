@@ -1567,6 +1567,26 @@ control is there, but every frame ends as `unavailable`.
   a nonblank name on older hosts.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
 
+### Sharing controls
+
+`ctx.conversation.ui.MembersDialog` and `ctx.conversation.ui.GeneralAccess` let
+a plugin reuse the host's member picker and General access editor for a resource
+kept in its own channel. The words you pass change no access; the relay decides.
+
+Check `ui.generalAccessParticipation === true` before relying on
+`policy.participation`, which replaces the host's "Public" wording when
+participating means something specific, such as editing a record. `label` and
+`description` name the choice, `summary` says what new people can do, and
+`consequence` is the confirmation. Older hosts omit the marker and show "Public"
+and your `visibilityDescription`. If that would mislead, pass
+`allowPublic: false` there.
+
+Check `ui.memberChangeNotes === true` before relying on
+`memberActions.changeNote(change)`. Return a sentence to add to the confirmation
+of adding or removing someone or changing their role, such as what they can still
+do afterwards, or `undefined` for none. Older hosts omit the marker and confirm
+the change without the note.
+
 ### Menu items
 
 Check `ui.menuItemKinds === true` before passing an item with a `kind` or a

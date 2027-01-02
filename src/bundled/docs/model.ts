@@ -121,10 +121,22 @@ export function independentDocStorage(
       (visibility[0]?.[0] === "public" &&
         admissions.length === 1 &&
         admissions[0]?.length === 2 &&
-        admissions[0]?.[1] === "guest")) &&
+        ["guest", "member"].includes(admissions[0]?.[1] ?? ""))) &&
     labels.includes(DOC_LABEL) &&
     labels.includes(`${DOC_LABEL}.${address.id}`) &&
     labels.filter((label) => label?.startsWith(`${DOC_LABEL}.`)).length === 1
+  );
+}
+/** The relay's write rule: a member's own role decides, so a reader stays a
+ * reader; anyone else can edit only an open doc that admits members and that
+ * the relay does not mark `restricted`. */
+export function canEditDoc(role: string | undefined, metadata: DocEvent) {
+  if (role !== undefined)
+    return ["owner", "admin", "member", "bot"].includes(role);
+  return (
+    metadata.tags.some((tag) => tag.length === 1 && tag[0] === "public") &&
+    docTag(metadata, "join_role") === "member" &&
+    !metadata.tags.some(([key]) => key === "restricted")
   );
 }
 export function parseDoc(event: DocEvent): Doc | undefined {

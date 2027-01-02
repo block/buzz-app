@@ -1108,11 +1108,11 @@ it("does not let an older head replace a newer one after a slow authority read",
   });
   const entered = gate();
   const delayed = gate();
-  const authority = f.workspace.authority;
-  vi.spyOn(f.workspace, "authority").mockImplementationOnce(async (id) => {
+  const sharing = f.workspace.sharing;
+  vi.spyOn(f.workspace, "sharing").mockImplementationOnce(async (id) => {
     entered.release();
     await delayed.promise;
-    return authority(id);
+    return sharing(id);
   });
   try {
     act(() => f.echo(older));
@@ -1157,6 +1157,62 @@ it("hides a draft immediately when access is revoked mid-save and remains hidden
   expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(
     "Unpublished title",
   );
+});
+
+it("follows community access live for a viewer who isn't a member, and keeps an explicit reader read-only", async () => {
+  const f = await workspaceFixture({ live: true });
+  const doc = f.seed("Community plan", "Shared body", false);
+  const channel = f.channels.get(doc.channel);
+  if (!channel) throw new Error("Missing doc channel");
+  channel.roles = { [f.sam.pubkey]: "owner" };
+  channel.visibility = "public";
+  channel.joinRole = "guest";
+  const announce = async (change: () => void) => {
+    change();
+    channel.updated++;
+    const events = await f.client().query(
+      [39000, 39002].map((kind) => ({
+        kinds: [kind],
+        "#d": [doc.channel],
+        limit: 1,
+      })),
+    );
+    await act(async () =>
+      f.deliverBatch(events as Parameters<typeof f.deliverBatch>[0]),
+    );
+  };
+  render(
+    <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
+  );
+  const mode = () => screen.getByRole("combobox", { name: "Doc mode" });
+  await waitFor(() => expect(mode()).toHaveTextContent("Viewing"));
+  expect(mode()).toBeDisabled();
+  await announce(() => {
+    channel.joinRole = "member";
+  });
+  await waitFor(() => expect(mode()).toBeEnabled());
+  expect(
+    await screen.findByRole("textbox", { name: /^Doc body$/ }),
+  ).toHaveTextContent("Shared body");
+  await announce(() => {
+    channel.roles[f.viewer.pubkey] = "guest";
+  });
+  await waitFor(() => expect(mode()).toBeDisabled());
+  await announce(() => {
+    delete channel.roles[f.viewer.pubkey];
+  });
+  await waitFor(() => expect(mode()).toBeEnabled());
+  // Losing edit access mid-edit keeps the draft and says it isn't saved.
+  const title = () => screen.getByRole("textbox", { name: "Title" });
+  fireEvent.change(title(), { target: { value: "Unsaved title" } });
+  await announce(() => {
+    channel.joinRole = "guest";
+  });
+  await screen.findByText("You have read-only access.");
+  expect(title()).toHaveValue("Unsaved title");
+  expect(title()).toHaveAttribute("readonly");
+  expect(screen.getByText("Unsaved changes")).toBeVisible();
+  expect((await f.workspace.open(doc)).title).toBe("Community plan");
 });
 
 it("reports access loss to the tab before its refresh finishes", async () => {

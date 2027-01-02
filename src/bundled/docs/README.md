@@ -21,8 +21,13 @@ Edits save automatically after a pause. Use Retry save after a failed save.
 Browsing within Docs retains unsaved drafts for the connected session. Unsaved work is not a synced or permanent backup.
 
 New docs are private. After the first save, use Share doc to manage membership and
-general access. View only lets community members read, while editors can change
-content. Links grant no access. Sharing includes retained revisions, and the
+general access. **View only** lets everyone in the community read. **Can edit**
+also lets them change the doc, move it to Trash and restore revisions; people
+added as viewers still only read, but removing a viewer lets them edit like
+anyone else. People who join keep their access when you narrow general access,
+until you remove them. The relay won't open a private doc to the
+community once anyone other than you and your agents has been added to it. Links
+grant no access. Sharing includes retained revisions, and the
 relay operator can read the content. Docs is not end-to-end encrypted.
 
 Doc actions also provides Markdown source, retained revisions and **Move to

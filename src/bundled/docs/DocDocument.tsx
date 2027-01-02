@@ -10,6 +10,7 @@ import {
 import {
   DocConflict,
   MAX_DOC_BYTES,
+  canEditDoc,
   docKey,
   docTag,
   docTextBytes,
@@ -390,13 +391,17 @@ export function DocDocument({
         }
         signal.throwIfAborted();
         const current = await workspace.open(address, signal);
-        const roles = await workspace.authority(current.channel, signal);
+        const { authority, metadata } = await workspace.sharing(
+          current.channel,
+          signal,
+        );
         signal.throwIfAborted();
         setNeedsRefresh(false);
         setUnavailable(false);
         setCanEdit(
-          ["owner", "admin", "member", "bot"].includes(
-            roles.roles[workspace.session.viewer ?? ""] ?? "",
+          canEditDoc(
+            authority.roles[workspace.session.viewer ?? ""],
+            metadata,
           ) && current.editable,
         );
         const previous = latest.current;
@@ -677,13 +682,13 @@ export function DocDocument({
         <DocBylinePlaceholder />
       </div>
     </LoadingRegion>
-  ) : doc && canEdit && !unavailable && !doc.deleted ? (
+  ) : doc && (canEdit || dirty) && !unavailable && !doc.deleted ? (
     <DocTitle
       ref={titleInput}
       value={title}
       onValueChange={setTitle}
       disabled={blocking}
-      readOnly={!editing}
+      readOnly={!editing || !canEdit}
     />
   ) : (
     <h2 className="m-0 text-heading">
@@ -752,7 +757,9 @@ export function DocDocument({
                         : dirty
                           ? "Unsaved changes"
                           : "Saved"
-                    : undefined
+                    : dirty
+                      ? "Unsaved changes"
+                      : undefined
               }
               isAgent={!!profile?.isAgent}
               author={authorName}

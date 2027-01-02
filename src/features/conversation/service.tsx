@@ -203,6 +203,12 @@ export type Conversation = {
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
     GeneralAccess: ComponentType<ChannelGeneralAccessProps>;
+    /** `GeneralAccess` honours `policy.participation`. Absent on older hosts,
+     * which show the host's "Public" wording instead. */
+    readonly generalAccessParticipation?: true;
+    /** `MembersDialog` honours `memberActions.changeNote`. Absent on older
+     * hosts, which confirm the change without the note. */
+    readonly memberChangeNotes?: true;
     /** Controlled document editing with the host engine, formatting and link policy. */
     DocumentEditor: ComponentType<DocumentEditorProps>;
     /** Bounded document Markdown with host-owned link and image trust rules. */
@@ -553,6 +559,8 @@ export class ConversationService extends Service implements Conversation {
     this.ui = {
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
+      generalAccessParticipation: true,
+      memberChangeNotes: true,
       DocumentEditor,
       ImageViewer: (props: ImageViewerProps) => (
         <RelayImageViewer {...props} relay={this.ctx.reflect.get("relay")} />

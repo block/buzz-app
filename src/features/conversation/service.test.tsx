@@ -62,6 +62,8 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
       expect(conversation.sendTools).toBe(true);
       expect(conversation.ui.MembersDialog).toBe(ChannelMembersDialog);
       expect(conversation.ui.GeneralAccess).toBe(ChannelGeneralAccess);
+      expect(conversation.ui.generalAccessParticipation).toBe(true);
+      expect(conversation.ui.memberChangeNotes).toBe(true);
       expect(conversation.ui.DocumentEditor).toBe(DocumentEditor);
       expect(conversation.ui.Composer).toBe(conversation.ui.Composer);
       expect(conversation.ui.Message).toBe(conversation.ui.Message);

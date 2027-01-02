@@ -1430,6 +1430,37 @@ it("moves the active row on channel switches", async () => {
   );
 });
 
+it("offers a group DM its conversion to a channel only where the relay converts DMs", async () => {
+  const members = ["a".repeat(64), "c".repeat(64), "d".repeat(64)];
+  const h = fixture(undefined, "ready", [
+    { id: "group", name: "Group", channelType: "dm", members },
+  ]);
+  const view = render(h.view("group"));
+  const open = async () => {
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Group" }), {
+      key: "ContextMenu",
+    });
+    return screen.findByRole("menu", { name: "Actions for Group" });
+  };
+  expect(
+    within(await open()).queryByRole("menuitem", {
+      name: "Convert to channel",
+    }),
+  ).toBeNull();
+  view.unmount();
+  Object.assign(h.session, {
+    channelDetails: {
+      ...h.session.channelDetails,
+      available: true,
+      convertDirectMessage: async () => {},
+    },
+  });
+  render(h.view("group"));
+  expect(
+    within(await open()).getByRole("menuitem", { name: "Convert to channel" }),
+  ).toBeVisible();
+});
+
 it("closes a removed DM's menu and focuses its neighbor before the exit ends", async () => {
   const h = fixture(undefined, "ready", [
     { id: "alice", name: "Alice", channelType: "dm" },

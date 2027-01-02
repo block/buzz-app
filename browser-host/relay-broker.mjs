@@ -434,6 +434,11 @@ async function relayAuthority(fetch, relay, signal) {
     directMessageAgents:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-dm-agents"),
+    // A member's kind:9002 `["channel_type","stream"]` turns a group DM into
+    // a private channel in place. Older relays refuse the edit.
+    directMessageConversion:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-dm-convert"),
     // The relay keeps groups: open `group` channels of people.
     groups:
       Array.isArray(nip11.supported_extensions) &&
@@ -1905,6 +1910,7 @@ export function relayBrokerPlugin({
               channelIdentity: currentAuthority.channelIdentity,
               membershipAuthority: currentAuthority.membershipAuthority,
               directMessageAgents: currentAuthority.directMessageAgents,
+              directMessageConversion: currentAuthority.directMessageConversion,
               groups: currentAuthority.groups,
               mentionableGroups: currentAuthority.mentionableGroups,
               readState: true,
@@ -3418,7 +3424,7 @@ export function relayBrokerPlugin({
               }
             } else if (details) {
               try {
-                validateDetailsTemplate(filters);
+                validateDetailsTemplate(filters, viewer);
               } catch {
                 return json(res, 400, {
                   error: "Invalid channel details command",

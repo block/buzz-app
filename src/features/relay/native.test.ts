@@ -352,6 +352,20 @@ it.each([
 );
 it.each([
   [{}, undefined],
+  [{ supported_extensions: ["buzz-dm-agents"] }, undefined],
+  [{ supported_extensions: "buzz-dm-convert" }, undefined],
+  [{ supported_extensions: ["buzz-dm-convert"] }, true],
+])(
+  "converts a group DM to a channel only where its relay says so: %o",
+  async (extensions, expected) => {
+    discovery = extensions;
+    expect(
+      (await connectNativeTransport(community)).directMessageConversion,
+    ).toBe(expected);
+  },
+);
+it.each([
+  [{}, undefined],
   [{ supported_extensions: ["nip-cl"] }, undefined],
   [{ supported_extensions: "buzz-membership-authority" }, undefined],
   [{ supported_extensions: ["buzz-membership-authority"] }, true],

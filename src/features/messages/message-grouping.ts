@@ -4,6 +4,12 @@ import { safeMessageUrl } from "../relay/message-content";
 import type { MessageRenderer } from "../conversation/contracts";
 import { calendarDay } from "../../shared/datetime";
 
+/** A line about the conversation, not a message in it: a membership change,
+ * or the proven conversion line. It has no bubble, heads no group, and is
+ * never edited. */
+export const isNoteRow = (row: ChannelMessage) =>
+  !!row.membership || !!row.conversion?.name;
+
 export function continuesMessageGroup(
   previous: ChannelMessage | undefined,
   current: ChannelMessage,
@@ -11,8 +17,8 @@ export function continuesMessageGroup(
 ): boolean {
   return (
     !!previous &&
-    !previous.membership &&
-    !current.membership &&
+    !isNoteRow(previous) &&
+    !isNoteRow(current) &&
     // Legacy output has no workflow ID: one relay signer is not one workflow.
     !previous.workflowOwnerId &&
     !current.workflowOwnerId &&
@@ -62,7 +68,7 @@ export function publicMessageNeighbor(
  * joined or left sits beside the work it follows; it never pushes a live
  * bubble out of view of the conversation's end. */
 export function latestConversationMessage(rows: readonly ChannelMessage[]) {
-  return newestRow(rows, (row) => row.audience !== "agents" && !row.membership);
+  return newestRow(rows, (row) => row.audience !== "agents" && !isNoteRow(row));
 }
 
 /** A live typing preview stacks under the preceding message only when that

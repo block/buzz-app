@@ -535,6 +535,27 @@ it("a listed channel stays unquiet until its metadata rules out a DM", async () 
   expect(h.session.quietAgentMatch("board")).toEqual({ mentions: "quiet" });
 });
 
+it("a DM that becomes a channel is quiet from then on", async () => {
+  const h = setup();
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "dm" }]);
+  h.emit([
+    roster(h.relay, "dm", [h.viewer.pubkey, h.agent.pubkey]),
+    metadata(h.relay, "dm", "DM", 1_700_000_000, [["t", "dm"]]),
+  ]);
+  const status = message(h.agent, "dm", "status", 11);
+  h.emit([status]);
+  await flush();
+  expect(h.count("dm")).toBe(1);
+  expect(h.session.quietAgentMatch("dm")).toBeUndefined();
+  // Converted in place: the same conversation, now a channel.
+  h.emit([metadata(h.relay, "dm", "launch", 1_700_000_001, [["t", "stream"]])]);
+  await flush();
+  expect(h.session.quietAgentMatch("dm")).toEqual({ mentions: "quiet" });
+  expect(h.session.quietAgentEvent(status)).toBe(true);
+  expect(h.count("dm")).toBe(0);
+});
+
 it("a counted mention keeps counting when its list goes, and a quiet one stays quiet", async () => {
   const h = setup();
   await h.profiles();

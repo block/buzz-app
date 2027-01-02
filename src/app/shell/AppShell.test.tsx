@@ -5,6 +5,11 @@ import {
   MenuPopup,
   MenuItem,
 } from "../../shared/design-system/ui/Menu";
+import {
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTrigger,
+} from "../../shared/design-system/ui/Popover";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
@@ -17,7 +22,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   PageSidebarProps,
@@ -27,9 +32,11 @@ import { createServices, type AppServices } from "../services";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { AppShell } from "./AppShell";
+import { sidebarHoverRevealPreference } from "./sidebar-hover-preference";
 import { createAppearance } from "../../shared/theme/service";
 import { Context } from "@deepseek-ai/cordis";
 import { BackdropsService } from "../../features/backdrops/service";
+import { ShortcutsService } from "../../features/shortcuts/service";
 import { ShellBackdrops } from "../../features/backdrops/ShellBackdrops";
 import { ChannelsPage } from "../../bundled/channels/ChannelsPage";
 
@@ -61,6 +68,7 @@ afterEach(async () => {
   await services?.dispose();
   services = undefined;
   vi.unstubAllGlobals();
+  sidebarHoverRevealPreference.set(false);
   localStorage.clear();
 });
 
@@ -1029,3 +1037,360 @@ it.each(["sidebar", "topbar"] as const)(
     }
   },
 );
+
+it("reveals the hidden sidebar on left-edge hover when enabled, closes on leave or Escape before global shortcuts, pins on toggle, and respects popovers, menus, and modals", async () => {
+  const current = createServices();
+  services = current;
+  let setConversationUnread: ((unread: boolean) => void) | undefined;
+  const shortcutCtx = new Context();
+  shortcutCtx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  new ShortcutsService(shortcutCtx, window);
+  await shortcutCtx
+    .extend({ pluginOwner: { id: "example.channels", revision: "1" } })
+    .plugin((ctx) => {
+      ctx.shortcuts.register({
+        id: "mark-read",
+        title: "Mark conversation as read",
+        binding: { key: "Escape" },
+        allowInEditable: true,
+        run: () => setConversationUnread?.(false),
+      });
+    })
+    .await();
+  function ConversationStatus() {
+    const [unread, setUnread] = useState(true);
+    setConversationUnread = setUnread;
+    return <div role="status">{unread ? "Unread" : "Read"}</div>;
+  }
+  function Sidebar({ children }: { children: ReactNode }) {
+    return (
+      <aside aria-label="Sidebar" className="shell-sidebar">
+        <input aria-label="Rename channel" />
+        <PopoverRoot modal={false}>
+          <PopoverTrigger>Channel preview</PopoverTrigger>
+          <PopoverPopup aria-label="Activity preview">
+            <button type="button">Open preview thread</button>
+          </PopoverPopup>
+        </PopoverRoot>
+        {children}
+      </aside>
+    );
+  }
+  const sidebar = (pages: ReactNode) => <Sidebar>{pages}</Sidebar>;
+  const pages: RegisteredPage[] = [
+    {
+      id: "channels",
+      key: "buzz.channels/channels",
+      pluginId: "buzz.channels",
+      revision: "1",
+      title: "Channels",
+      component: () => null,
+      primary: true,
+    },
+  ];
+  const shell = () => (
+    <ToastProvider>
+      <AppShell
+        pages={pages}
+        selected="buzz.channels/channels"
+        navigationAttempt=""
+        onSelect={() => {}}
+        tone="default"
+        sidebar={sidebar}
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+      >
+        <ConversationStatus />
+      </AppShell>
+    </ToastProvider>
+  );
+
+  render(shell());
+  const navigation = document.getElementById("shell-navigation");
+  expect(navigation).not.toBeNull();
+  vi.spyOn(navigation as HTMLElement, "getBoundingClientRect").mockReturnValue({
+    x: 8,
+    y: 44,
+    top: 44,
+    left: 8,
+    right: 268,
+    bottom: 800,
+    width: 260,
+    height: 756,
+    toJSON: () => ({}),
+  });
+
+  // Hide the sidebar first. With the preference off by default, no left-edge trigger exists.
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(navigation).toHaveAttribute("aria-hidden", "true");
+  expect(
+    document.querySelector("[data-shell-sidebar-hover-trigger]"),
+  ).toBeNull();
+
+  // Enable the preference.
+  act(() => {
+    sidebarHoverRevealPreference.set(true);
+  });
+
+  vi.useFakeTimers();
+  try {
+    const trigger = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    expect(trigger).not.toBeNull();
+
+    // Hovering the left edge waits until the pointer rests: movement restarts the delay.
+    fireEvent.pointerEnter(trigger, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(30));
+    fireEvent.pointerMove(trigger, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 220,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(30));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+    await act(() => vi.advanceTimersByTimeAsync(30));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    // Moving pointer into the sidebar keeps it open.
+    fireEvent.pointerMove(window, {
+      pointerType: "mouse",
+      clientX: 120,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    // Moving pointer outside the sidebar closes it again.
+    fireEvent.pointerMove(window, {
+      pointerType: "mouse",
+      clientX: 400,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+
+    // Reopen on hover, then press Escape: dismisses the reveal without triggering global Escape shortcuts.
+    const trigger2 = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    fireEvent.pointerEnter(trigger2, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Unread");
+
+    // Once the hover reveal is dismissed, Escape reaches the global shortcut again.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("status")).toHaveTextContent("Read");
+    act(() => {
+      setConversationUnread?.(true);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Unread");
+
+    // Past the Escape cooldown, hovering reveals again; editable focus holds it open.
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    const trigger3 = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    fireEvent.pointerEnter(trigger3, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    const input = screen.getByRole("textbox", { name: "Rename channel" });
+    act(() => {
+      input.focus();
+    });
+    fireEvent.pointerMove(window, {
+      pointerType: "mouse",
+      clientX: 450,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    // Blurring editable focus allows the sidebar to close when pointer is outside.
+    act(() => {
+      input.blur();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+
+    // A sidebar-owned portalled preview popover holds the sidebar open while the
+    // pointer is outside the sidebar, and Escape dismisses the popover first.
+    const triggerPopover = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    fireEvent.pointerEnter(triggerPopover, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Channel preview" }));
+    expect(
+      screen.getByRole("dialog", { name: "Activity preview" }),
+    ).toBeInTheDocument();
+    fireEvent.pointerMove(window, {
+      pointerType: "mouse",
+      clientX: 450,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    // Pressing Escape dismisses the popover first (not the global shortcut),
+    // and once the popover closes with the pointer outside, the sidebar closes.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Activity preview" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Unread");
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+
+    // An open popup menu holds the sidebar open until the menu closes.
+    const triggerMenu = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    fireEvent.pointerEnter(triggerMenu, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    const portalMenu = document.createElement("div");
+    portalMenu.setAttribute("data-base-ui-portal", "");
+    portalMenu.innerHTML = '<div role="menu" data-open="">Menu item</div>';
+    document.body.appendChild(portalMenu);
+    try {
+      fireEvent.pointerMove(window, {
+        pointerType: "mouse",
+        clientX: 450,
+        clientY: 200,
+        buttons: 0,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(80));
+      expect(navigation).toHaveAttribute("aria-hidden", "false");
+    } finally {
+      portalMenu.remove();
+    }
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+
+    // Non-modal inline sheets do not trap the hover-revealed sidebar open.
+    const inlineSheet = document.createElement("div");
+    inlineSheet.setAttribute("data-base-ui-portal", "");
+    inlineSheet.setAttribute("data-details-sheet", "");
+    inlineSheet.innerHTML =
+      '<div role="dialog" data-details-sheet-surface="" data-open="">Inline sheet</div>';
+    document.body.appendChild(inlineSheet);
+    try {
+      const triggerSheet = document.querySelector(
+        "[data-shell-sidebar-hover-trigger]",
+      ) as HTMLElement;
+      fireEvent.pointerEnter(triggerSheet, {
+        pointerType: "mouse",
+        clientX: 4,
+        clientY: 200,
+        buttons: 0,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60));
+      expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+      fireEvent.pointerMove(window, {
+        pointerType: "mouse",
+        clientX: 450,
+        clientY: 200,
+        buttons: 0,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(80));
+      expect(navigation).toHaveAttribute("aria-hidden", "true");
+    } finally {
+      inlineSheet.remove();
+    }
+
+    // Clicking the Show sidebar toggle while hover-revealed pins it open.
+    const trigger4 = document.querySelector(
+      "[data-shell-sidebar-hover-trigger]",
+    ) as HTMLElement;
+    fireEvent.pointerEnter(trigger4, {
+      pointerType: "mouse",
+      clientX: 4,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    fireEvent.pointerMove(window, {
+      pointerType: "mouse",
+      clientX: 500,
+      clientY: 200,
+      buttons: 0,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(navigation).toHaveAttribute("aria-hidden", "false");
+    expect(
+      screen.getByRole("button", { name: "Hide sidebar" }),
+    ).toBeInTheDocument();
+
+    // Hide again and verify an open modal blocks hover reveal.
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(navigation).toHaveAttribute("aria-hidden", "true");
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    try {
+      const trigger5 = document.querySelector(
+        "[data-shell-sidebar-hover-trigger]",
+      ) as HTMLElement;
+      fireEvent.pointerEnter(trigger5, {
+        pointerType: "mouse",
+        clientX: 4,
+        clientY: 200,
+        buttons: 0,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(80));
+      expect(navigation).toHaveAttribute("aria-hidden", "true");
+    } finally {
+      modal.remove();
+    }
+  } finally {
+    vi.useRealTimers();
+    await shortcutCtx.fiber.dispose();
+  }
+});

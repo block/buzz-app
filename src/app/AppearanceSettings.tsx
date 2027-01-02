@@ -66,6 +66,7 @@ import {
 import { macWebKit } from "../features/messages/mac-webkit";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
 import { animateAvatarsPreference } from "../features/profiles/animate-avatars-preference";
+import { sidebarHoverRevealPreference } from "./shell/sidebar-hover-preference";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import {
   setOpenLinksInBrowser,
@@ -137,6 +138,8 @@ export function AppearanceSettings({
   const smoothWheelError = smoothWheelPreference.useSaveError();
   const animateAvatars = animateAvatarsPreference.usePreference();
   const animateAvatarsError = animateAvatarsPreference.useSaveError();
+  const sidebarHoverReveal = sidebarHoverRevealPreference.usePreference();
+  const sidebarHoverRevealError = sidebarHoverRevealPreference.useSaveError();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
@@ -380,6 +383,12 @@ export function AppearanceSettings({
             description="Agents’ animated pictures play once when they open or you point at them. Off keeps every avatar still, and so does Reduce motion."
             checked={animateAvatars}
             onCheckedChange={animateAvatarsPreference.set}
+          />
+          <SwitchPreferenceRow
+            label="Show hidden sidebar on hover"
+            description="When the sidebar is hidden on wide windows, move the pointer to the left edge to reveal it temporarily."
+            checked={sidebarHoverReveal}
+            onCheckedChange={sidebarHoverRevealPreference.set}
           />
           {smoothWheelAvailable && (
             <SwitchPreferenceRow
@@ -776,6 +785,22 @@ export function AppearanceSettings({
               onClick={() => animateAvatarsPreference.set(animateAvatars)}
             >
               Retry saving avatar animation
+            </Button>
+          </ToastNotice>
+        )}
+        {active && sidebarHoverRevealError && (
+          <ToastNotice
+            title="Sidebar preference wasn’t saved"
+            description={sidebarHoverRevealError}
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                sidebarHoverRevealPreference.set(sidebarHoverReveal)
+              }
+            >
+              Retry saving sidebar hover preference
             </Button>
           </ToastNotice>
         )}

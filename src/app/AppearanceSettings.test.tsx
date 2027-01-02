@@ -41,6 +41,7 @@ import {
   setClockPreference,
 } from "../shared/clock-preference";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
+import { sidebarHoverRevealPreference } from "./shell/sidebar-hover-preference";
 import {
   openLinksInBrowser,
   setOpenLinksInBrowser,
@@ -64,6 +65,7 @@ afterEach(() => {
   setUnreadFirstPreference(true);
   setOpenLinksInBrowser(false);
   smoothWheelPreference.set(true);
+  sidebarHoverRevealPreference.set(false);
   setMessageSortPreference("relevance");
   setClockPreference({
     hourCycle: "system",
@@ -808,4 +810,24 @@ it("offers a choice between usernames and full names only where the community ve
   await user.click(await screen.findByRole("option", { name: "Full name" }));
   expect(namePreference()).toBe("full-name");
   setNamePreference("username");
+});
+
+it("toggles revealing the hidden sidebar on left-edge hover and persists it", async () => {
+  const user = userEvent.setup();
+  render(preferencesPage(), { wrapper: ToastProvider });
+  const toggle = screen.getByRole("switch", {
+    name: "Show hidden sidebar on hover",
+  });
+  expect(toggle).not.toBeChecked();
+  expect(sidebarHoverRevealPreference.read()).toBe(false);
+
+  await user.click(toggle);
+  expect(toggle).toBeChecked();
+  expect(sidebarHoverRevealPreference.read()).toBe(true);
+  expect(localStorage.getItem("buzz-sidebar-hover-reveal.v1")).toBe("on");
+
+  await user.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(sidebarHoverRevealPreference.read()).toBe(false);
+  expect(localStorage.getItem("buzz-sidebar-hover-reveal.v1")).toBe("off");
 });

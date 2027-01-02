@@ -53,6 +53,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
       saved: true,
     },
     { key: "appearance.animate_avatars", value: true, saved: true },
+    { key: "appearance.reveal_sidebar_on_hover", value: false, saved: true },
     { key: "clock.hour_cycle", value: "system", saved: true },
     { key: "clock.seconds", value: false, saved: true },
     { key: "clock.message_timestamps", value: "show", saved: true },
@@ -211,6 +212,9 @@ it("changes the message and agent preferences through their own setters", () => 
     "queue",
   );
   expect(set(settings, "conversations.autocorrect", true).value).toBe(true);
+  expect(set(settings, "appearance.reveal_sidebar_on_hover", true).value).toBe(
+    true,
+  );
   expect(set(settings, "conversations.smooth_mouse_wheel", false).value).toBe(
     false,
   );
@@ -219,6 +223,8 @@ it("changes the message and agent preferences through their own setters", () => 
   expect(changed).toHaveBeenCalledTimes(5);
   expect(localStorage.getItem("buzz-follow-up-behavior.v1")).toBe("queue");
   expect(localStorage.getItem("buzz-message-autocorrect.v1")).toBe("on");
+  expect(localStorage.getItem("buzz-sidebar-hover-reveal.v1")).toBe("on");
+  set(settings, "appearance.reveal_sidebar_on_hover", false);
   expect(localStorage.getItem("buzz-smooth-mouse-wheel.v1")).toBe("off");
   expect(localStorage.getItem("buzz-remember-mentioned-agents.v1")).toBe("off");
   expect(localStorage.getItem("buzz-search-message-sort.v1")).toBe("newest");

@@ -53,13 +53,16 @@ type Addressed = Extract<Trigger, { type: "mention" }> | ConversationWake;
 /** The one rule for where a turn lives. The host applies it once and sends
  * the answer as `Delivery.place`; `turnOf` applies it for a host that sent
  * none. `flat`: the channel's own turns are at its top level (a Solo chat).
- * A mention goes where a plugin placed it, else its thread, or a thread on
- * it; a wake where it says. Undefined: a wake with nowhere to go. */
+ * `dm`: top-level mentions go at the channel's top level, while replies in a
+ * thread stay in that thread. A mention goes where a plugin placed it, else
+ * its thread, or a thread on it (or the top level in a DM); a wake where it
+ * says. Undefined: a wake with nowhere to go. */
 export function placeOf(
   trigger: Addressed,
   channel: string,
   flat: boolean,
   placement?: MentionPlacement,
+  dm = false,
 ): TurnPlace | undefined {
   if (flat) return { channel, topLevel: true };
   if (trigger.type === "mention") {
@@ -68,7 +71,9 @@ export function placeOf(
         ? { channel, topLevel: true }
         : { channel, root: placement.root };
     const { event } = trigger;
-    return { channel, root: threadReference(event)?.rootId ?? event.id };
+    const root = threadReference(event)?.rootId;
+    if (dm && !root) return { channel, topLevel: true };
+    return { channel, root: root ?? event.id };
   }
   if (trigger.topLevel === true) return { channel, topLevel: true };
   if (trigger.root) return { channel, root: trigger.root };
@@ -88,20 +93,21 @@ export const turnChannel = (
 
 /** What a harness takes from a delivery, so it implements no placement of
  * its own: the turn's place (`Delivery.place`, or `placeOf` for a host that
- * sent none, with the harness's own `flat` read), whether it is at the top
- * level, and the event it routes, reads and replies by, which is in that
- * place: the mention, in the placed thread when it was placed in another, or
- * a wake's anchor. Undefined when the turn has nowhere to go. */
+ * sent none, with the harness's own `flat` and `dm` reads), whether it is at
+ * the top level, and the event it routes, reads and replies by, which is in
+ * that place: the mention, in the placed thread when it was placed in another,
+ * or a wake's anchor. Undefined when the turn has nowhere to go. */
 export function turnOf(
   trigger: Addressed,
   delivery: Pick<Delivery, "place" | "placement">,
   channel: string,
   flat: boolean,
+  dm = false,
 ):
   | Readonly<{ place: TurnPlace; event: EventData; topLevel: boolean }>
   | undefined {
   const place =
-    delivery.place ?? placeOf(trigger, channel, flat, delivery.placement);
+    delivery.place ?? placeOf(trigger, channel, flat, delivery.placement, dm);
   if (!place) return undefined;
   const topLevel = "topLevel" in place;
   if (trigger.type !== "mention")

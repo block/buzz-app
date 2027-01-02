@@ -35,8 +35,13 @@
    row's width if less; a hidden sibling doesn't count. Not in the composer,
    where the draft's attachments share the row from outside the rail. The
    slot's width is never a percentage of the row, which would make a bubble
-   sized to its content collapse the row to the bubble. */
-[data-sent] > .slot:not([hidden], :not([hidden]) ~ *, :has(~ :not([hidden]))) {
+   sized to its content collapse the row to the bubble. Counted with
+   `:nth-child(of)`: a `:has(~ …)` inside `:not()` makes WebKitGTK 2.52
+   restyle the whole page whenever any element is added or removed. */
+[data-sent]
+> .slot:not([hidden]):where(
+  :nth-child(1 of :not([hidden])):nth-last-child(1 of :not([hidden]))
+) {
   flex-shrink: 1;
   max-width: 40rem;
   /* Only SmallCard grows to its text. A card that draws itself, such as a

@@ -3,6 +3,7 @@ import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relayOrigin } from "../communities/destination";
 import { nativeIdentityEnabled } from "../identity/service";
+import { clearProfileExit, profileExit } from "../identity/sign-in-requests";
 import type { HostResponse } from "../host/service";
 
 export type SessionSnapshot = Readonly<{
@@ -224,6 +225,16 @@ export class FederatedIdentityService
   }
   private accept(snapshot: SessionSnapshot) {
     if (this.shared.closed) return;
+    // A restored session can also be signed in. Only a browser login or
+    // a renewal that replaced the old session satisfies a profile exit.
+    const previous = this.shared.snapshot;
+    if (
+      snapshot.status === "signed-in" &&
+      (previous.status === "signing-in" ||
+        (previous.renewing && previous.revision !== snapshot.revision)) &&
+      profileExit()
+    )
+      clearProfileExit();
     this.shared.epoch++;
     this.shared.snapshot = Object.freeze(snapshot);
     for (const listener of this.shared.listeners) listener();
@@ -254,7 +265,7 @@ export class FederatedIdentityService
   signIn(options?: SignInOptions) {
     return this.operation("federated_identity_sign_in", {
       signup: options?.signup === true,
-      forceLogin: options?.forceLogin === true,
+      forceLogin: options?.forceLogin === true || !!profileExit(),
       ...(options?.nostrIdentityActionId
         ? { nostrIdentityActionId: options.nostrIdentityActionId }
         : {}),

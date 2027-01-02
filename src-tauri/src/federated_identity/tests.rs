@@ -746,6 +746,60 @@ async fn the_production_sign_in_sends_prompt_login_after_a_sign_out_and_a_restar
 }
 
 #[tokio::test]
+async fn profile_exit_requires_a_fresh_browser_sign_in_per_server() {
+    let root = tempfile::tempdir().unwrap();
+    let (base, adapter) = adapter(vec![
+        serde_json::json!({"session_token":"fixture-session-token","expires_at":"2099-01-01T00:00:00Z"}),
+        serde_json::json!({"expires_at":"2099-01-01T00:00:00Z","email":"a@example.org"}),
+    ])
+    .await;
+    let launch = || {
+        let community = marked(
+            Arc::new(Memory::default()),
+            base.clone(),
+            &root.path().join("community.signed-out"),
+        );
+        let mut primary = community.config().unwrap().clone();
+        primary.id = "primary".into();
+        primary.community_hosts = vec!["other.example.org".into()];
+        FederatedIdentity::build(
+            Some(primary),
+            "fingerprint".into(),
+            "primary".into(),
+            Arc::new(Memory::default()),
+            vec![community],
+            None,
+            Some(root.path().join("primary.signed-out")),
+        )
+    };
+    launch().close_for_profile_exit();
+    store::remove_all(root.path().into()).unwrap();
+    let restarted = launch();
+    let community = restarted
+        .server_for_command(Some("wss://relay.example"), None)
+        .unwrap();
+    // A failed browser launch must leave the requirement in place, even
+    // when the retry comes from Settings instead of the channel prompt.
+    assert!(sign_in_asks_for_credentials(&community).await);
+    let settings = restarted.server_for_command(None, Some("test")).unwrap();
+    assert!(sign_in_asks_for_credentials(&settings).await);
+    settings
+        .finish_login(
+            "code",
+            "secret",
+            &settings.snapshot().revision,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    adapter.await.unwrap();
+    let next = launch();
+    let community = next.server_for("wss://relay.example").unwrap();
+    assert!(!sign_in_asks_for_credentials(&community).await);
+    assert!(sign_in_asks_for_credentials(&next).await);
+}
+
+#[tokio::test]
 async fn a_restored_session_leaves_the_sign_out_mark_to_a_browser_sign_in() {
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("account.signed-out");

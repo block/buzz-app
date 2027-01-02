@@ -261,8 +261,12 @@ export function createIdentity() {
     /** Why this build can't wipe, if it can't; `sign_out` enforces it either way. */
     wipeRefusal: () => invoke<string | null>("sign_out_wipe_refusal"),
     /** Stops agents and restarts; the key (and data, with wipe) goes on next launch. */
-    signOut: (choices: { wipe: boolean; removeAgents: boolean }) =>
-      invoke<void>("sign_out", choices),
+    signOut: (choices: {
+      wipe: boolean;
+      removeAgents: boolean;
+      /** Require fresh browser credentials on each sign-in server after restart. */
+      forceLogin?: boolean;
+    }) => invoke<void>("sign_out", choices),
     /** The native uploader's status; registers on first read, outside the snapshot. */
     backup,
     dispose() {

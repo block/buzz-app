@@ -161,21 +161,31 @@ describe("serializeNode", () => {
     );
   });
 
-  it("copies a quiet name's plain text with every at-sign dotted", () => {
-    const paragraph = query(
-      "p",
-      mount(
-        row(
-          `<p>${mention("Sam @Bob").replace("<button", "<button data-mention-reference")}</p>`,
-        ),
-      ),
-    );
-    // A paste strips only a label's leading dot, so links keep just that one.
+  it("copies a quiet name's plain text with every at-sign dotted, whole or in part", () => {
+    const quiet = (name: string) =>
+      mention(name).replace("<button", "<button data-mention-reference");
+    const sent = row(`<p>${quiet("Sam @Bob")} ${quiet(".Ann")}</p>`);
+    const paragraph = query("p", mount(sent));
+    // A paste strips only a label's leading dot, so links keep just that one,
+    // and a name's own leading dot stays after it.
     expect(each(paragraph)).toEqual({
-      text: "@.Sam @.Bob",
-      markdown: `[@.Sam @Bob](${target})`,
-      html: `<p><a data-buzz-quiet href="${target}">@.Sam @Bob</a></p>`,
+      text: "@.Sam @.Bob @..Ann",
+      markdown: `[@.Sam @Bob](${target}) [@..Ann](${target})`,
+      html: `<p><a data-buzz-quiet href="${target}">@.Sam @Bob</a> <a data-buzz-quiet href="${target}">@..Ann</a></p>`,
     });
+    // The composer's own copy reads back as the same names.
+    mount(`${sent}<div id="copied">${serializeNode(paragraph, "html")}</div>`);
+    const copied = query("#copied");
+    expect(serializeNode(copied, "text")).toBe("@.Sam @.Bob @..Ann");
+    // Part of a quiet name, selected or quoted, still notifies nobody.
+    for (const name of [query("button"), query("a", copied)]) {
+      const label = lastText(name);
+      const start = label.data.indexOf("@Bob");
+      const { range, selection } = select(label, start, label, start + 4);
+      expect(serializeNode(name, "text", range)).toBe("@.Bob");
+      expect(serializeNode(name, "html", range)).toBe("@.Bob");
+      expect(serializeSelection(selection, "text")).toBe("@.Bob");
+    }
   });
 
   it("restores the channel sigil with its locator", () => {

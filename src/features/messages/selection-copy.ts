@@ -220,22 +220,8 @@ function serialize(
       ? `<span data-buzz-team="${escapeHtml(copied)}">${escapeHtml(names)}</span>`
       : text(names, format);
   }
-  const target = node.getAttribute("data-profile-target");
-  if (target !== null)
-    return whole(node, range) && profileKey(target)
-      ? link(
-          format,
-          target,
-          `@${node.getAttribute("data-mention-name") ?? node.textContent}`,
-          undefined,
-          // A name the message didn't notify pastes back as a quiet name,
-          // whether it draws as a reference or as a muted chip.
-          node.hasAttribute("data-mention-reference") ||
-            node.hasAttribute("data-muted"),
-        )
-      : inner;
-  if (tag === "A")
-    return whole(node, range) ? anchor(node, inner, format) : inner;
+  const name = nameOrLink(node, inner, format, range);
+  if (name !== undefined) return name;
   switch (tag) {
     case "STRONG":
     case "B":
@@ -309,6 +295,40 @@ export function unselectable(element: Element): boolean {
   return style.userSelect === "none" || style.webkitUserSelect === "none";
 }
 
+/** A profile chip or a link, or undefined for any other element. Identity
+ * travels only with a chip's whole text, and no part of a quiet name pastes as
+ * one that notifies. */
+function nameOrLink(
+  node: Element,
+  inner: string,
+  format: CopyFormat,
+  range: Range | undefined,
+): string | undefined {
+  const target = node.getAttribute("data-profile-target");
+  if (target === null && node.tagName.toUpperCase() !== "A") return undefined;
+  const quiet = quietName(node, target);
+  if (!whole(node, range)) return quiet ? dotAtSigns(inner) : inner;
+  if (target === null) return anchor(node, inner, format);
+  if (!profileKey(target)) return inner;
+  const name = node.getAttribute("data-mention-name") ?? node.textContent;
+  return link(format, target, `@${name}`, undefined, quiet);
+}
+
+/** A chip the message didn't notify, whether it draws as a reference or as a
+ * muted chip, or this module's own quiet link. */
+function quietName(node: Element, target: string | null): boolean {
+  if (target === null)
+    return (
+      node.hasAttribute("data-buzz-quiet") &&
+      !!profileKey(node.getAttribute("href") ?? "")
+    );
+  return (
+    !!profileKey(target) &&
+    (node.hasAttribute("data-mention-reference") ||
+      node.hasAttribute("data-muted"))
+  );
+}
+
 function anchor(
   node: Element,
   inner: string,
@@ -323,10 +343,11 @@ function anchor(
   // Message links state their label (empty for a raw destination). Other HTML,
   // including this module's own output, is raw when its text is the URL.
   const shown = node.getAttribute("data-link-label") ?? visibleText(node);
-  const label =
-    !quietNames && node.hasAttribute("data-buzz-quiet")
-      ? shown.replace(/^@\./, "@")
-      : shown;
+  const dotted =
+    node.hasAttribute("data-buzz-quiet") && (!quietNames || !!profileKey(href));
+  // A quiet name's label carries one leading dot of its own; the name, which
+  // may start with a dot too, is what follows it.
+  const label = dotted ? shown.replace(/^@\./, "@") : shown;
   // Unknown schemes stay source text in HTML; the editor's existing token
   // parser preserves them without adding an active clipboard destination.
   if (panel && format === "html")
@@ -348,20 +369,23 @@ function anchor(
     profileKey(href) || (buzz?.format === "legacy" && !buzz.messageId)
       ? label
       : `${label} (${href})`;
-  const quiet =
-    quietNames && !!profileKey(href) && node.hasAttribute("data-buzz-quiet");
-  return link(format, href, label, plain, quiet);
+  return link(format, href, label, plain, quietNames && dotted);
 }
 
 /** A link label for a quiet name, `@.Name`. HTML and Markdown labels dot only
- * the leading `@`, the one dot a paste strips, so the name reads back whole. */
-const quietLabel = (label: string) => label.replace(/^@(?!\.)/, "@.");
+ * the leading `@`, the one dot a paste strips, so the name reads back whole,
+ * even one such as `.Sam` that starts with a dot. */
+const quietLabel = (label: string) => label.replace(/^@/, "@.");
+
+/** Every `@` of a quiet name's text dotted, so no part of a name such as
+ * `Sam @Bob`, whole or a selected slice, pastes into a plain-text reader as a
+ * typed `@Bob` that notifies him. An `@` already dotted, such as a quiet
+ * label's own, stays as it is. */
+const dotAtSigns = (text: string) => text.replace(/@(?!\.)/g, "@.");
 
 /** A quiet name's plain text, `@.Name`, with every `@` inside the name dotted
- * too, so a name such as `Sam @Bob` can't paste into a plain-text reader as a
- * typed `@Bob` that notifies him. */
-export const quietPlainText = (name: string) =>
-  `@.${name.replaceAll("@", "@.")}`;
+ * too. */
+export const quietPlainText = (name: string) => `@.${dotAtSigns(name)}`;
 
 function sourceTokenHtml(source: string): string {
   return `<span data-source="${escapeHtml(source)}">${escapeHtml(source)}</span>`;
@@ -392,8 +416,7 @@ function link(
   // its label or link still names them without notifying them.
   if (quiet) {
     label = quietLabel(label);
-    if (plain.startsWith("@"))
-      plain = quietPlainText(plain.replace(/^@\.?/, ""));
+    if (plain.startsWith("@")) plain = quietPlainText(plain.slice(1));
   }
   if (format === "html")
     return `<a${quiet ? " data-buzz-quiet" : ""} href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;

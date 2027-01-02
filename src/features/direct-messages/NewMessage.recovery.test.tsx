@@ -33,6 +33,7 @@ import {
   signed,
   message,
   bounds,
+  threadWindowQuery,
 } from "../relay/testing";
 import {
   OLD_EVENT_NOT_FOUND,
@@ -40,7 +41,7 @@ import {
   type OutboxStorage,
   type OutgoingEvent,
 } from "../relay/outbox";
-import type { ReadFilter, RelayEvent } from "../relay/events";
+import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerTool,
@@ -53,6 +54,8 @@ import { mentionQuery } from "../../bundled/mentions/mention-query";
 import { attachmentDraft } from "../messages/attachment-draft";
 import { UPLOAD_FAILURES, UploadError } from "../relay/attachments";
 import { NewMessage } from "./NewMessage";
+import { FORWARD_TAG } from "../relay/forwarded-message";
+import { forwardClipboard } from "../messages/forward-clipboard";
 import type { PageNavigation } from "../navigation/service";
 import { OutboxStatus } from "../../bundled/channels/OutboxStatus";
 import { useHiddenDms } from "../../bundled/channels/useHiddenDms";
@@ -1069,6 +1072,726 @@ it("retries an unchanged failed DM saved with legacy chat attachments", async ()
   expect(t.openDirectMessage).not.toHaveBeenCalled();
   expect(t.publish).toHaveBeenCalledOnce();
   expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+});
+
+const media = [
+  "imeta",
+  "url https://relay.example/media/a.png",
+  `x ${"a".repeat(64)}`,
+];
+/** A message with media in another channel, which the relay serves unless
+ * `served` is false. */
+function forwardable(t: ReturnType<typeof setup>, served = true) {
+  groupHistory(t);
+  // Only an event the session verified can be forwarded.
+  const source = eventDto(
+    message(another, group, "Look at this", 1_700_000_000, [media]),
+  );
+  if (served) t.events.unshift(source);
+  // The composer reads the source's thread as well as the message.
+  const history = t.query.getMockImplementation();
+  t.query.mockImplementation(
+    async (filters) =>
+      (await threadWindowQuery(
+        { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+        filters,
+        t.events,
+      )) ??
+      (await history?.(filters)) ??
+      [],
+  );
+  return source;
+}
+/** Leaves a failed forward to Avery of a message in another channel, saved
+ * as `delivery`. Its copy of the source is older than the one served now,
+ * unless `served` is false: then the relay no longer has the source. */
+async function failedForward(
+  t: ReturnType<typeof setup>,
+  delivery: "failed" | "unknown" = "failed",
+  served = true,
+  added: string[][] = [],
+  note: Record<string, unknown> = {},
+) {
+  const source = forwardable(t, served);
+  const event = message(viewer, channel, "Look at an older copy", Date.now(), [
+    media,
+    ...added,
+    [FORWARD_TAG, "1", JSON.stringify({ content: "An older copy" })],
+  ]);
+  await t.storage.save([
+    {
+      event,
+      signed: event,
+      delivery,
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new-forward",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: {
+            text: "",
+            recipients: [],
+            ...note,
+            firstForward: {
+              version: 1,
+              origin: "https://relay.example",
+              channelId: group,
+              id: source.id,
+            },
+          },
+          files: added.length,
+        }),
+      },
+    },
+  ]);
+  return event;
+}
+const forwardOf = (event: { tags: string[][] } | undefined) =>
+  event?.tags.find(([name]) => name === FORWARD_TAG)?.[2];
+
+function pasteForward(id: string) {
+  const payload = forwardClipboard(
+    { version: 1, origin: "https://relay.example", channelId: group, id },
+    "Look at this",
+  );
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+}
+it("starts a DM with a pasted forward and a note as its first message", async () => {
+  const t = setup();
+  const source = forwardable(t);
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "See this");
+  pasteForward(source.id);
+  // The DM doesn't exist yet, so the notice names its people, not a channel.
+  expect(
+    (await screen.findAllByText(/^The recipients will be able to read/))[0],
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  const [sent] = t.publish.mock.calls[0] ?? [];
+  expect(sent?.tags).toContainEqual(["h", channel]);
+  expect(sent?.content).toMatch(/^See this\n\n/);
+  expect(JSON.parse(forwardOf(sent) ?? "{}")).toMatchObject({
+    id: source.id,
+    channelId: group,
+    content: "Look at this",
+  });
+  // Releases that can't send a forward first read `forward` and the plain
+  // recovery key: neither may hold this failed send.
+  const recovery = t.records().find((item) => item.recovery)?.recovery;
+  expect(recovery?.key).toBe("direct-message:new-forward");
+  const kept = JSON.parse(recovery?.value ?? "{}");
+  expect(kept.draft).toMatchObject({ firstForward: { id: source.id } });
+  expect(kept.draft).not.toHaveProperty("forward");
+  expect(kept.files).toBe(0);
+});
+
+it("sends the copy shown, not the failed one, when a forward's source changed since", async () => {
+  const t = setup();
+  const failed = await failedForward(t);
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  const [replacement] = t.publish.mock.calls[0] ?? [];
+  expect(replacement?.id).not.toBe(failed.id);
+  expect(forwardOf(replacement)).toContain("Look at this");
+  expect(t.records().some((item) => item.event.id === failed.id)).toBe(false);
+  // The source's media is the forward's own, not a file this message added.
+  expect(
+    replacement?.tags.filter(([name]: string[]) => name === "imeta"),
+  ).toHaveLength(1);
+  // Unchanged since, the same event is sent again.
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, replacement?.id),
+  );
+  expect(t.publish).toHaveBeenCalledTimes(2);
+  expect(t.publish.mock.calls[1]?.[0]).toEqual(replacement);
+});
+
+/** A failed forward and, beside it, a failed first send left by a release
+ * that can't send a forward and so never reads the failed one. */
+async function besideForward(t: ReturnType<typeof setup>) {
+  const failed = await failedForward(t);
+  const plain = message(viewer, channel, "From the other release", Date.now());
+  await t.storage.save([
+    ...t.records(),
+    {
+      event: plain,
+      signed: plain,
+      delivery: "failed",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: { text: "From the other release", recipients: [] },
+        }),
+      },
+    },
+  ]);
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  return { failed, plain };
+}
+it("keeps a failed forward while a first send another release left beside it goes out", async () => {
+  const t = setup();
+  const { failed, plain } = await besideForward(t);
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "From the other release",
+  );
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, plain.id),
+  );
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.publish.mock.calls[0]?.[0]).toEqual(plain);
+  // Only the forward still waits to be recovered.
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id),
+  ).toEqual([failed.id]);
+});
+
+it("restores a waiting forward after the send beside it, with a file, is confirmed across a reopen", async () => {
+  const t = setup();
+  const failed = await failedForward(t);
+  const plain = message(viewer, channel, "From the other release", Date.now(), [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  await t.storage.save([
+    ...t.records(),
+    {
+      event: plain,
+      signed: plain,
+      delivery: "unknown",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: { text: "From the other release", recipients: [] },
+          files: 1,
+        }),
+      },
+    },
+  ]);
+  const key = `direct-message:draft:${other.pubkey}`;
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (
+      !held &&
+      !records.some((item) => item.event.id === plain.id && item.recovery)
+    ) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const f = attachable(t);
+  await screen.findByRole("button", { name: "Retry send" });
+  // The file the plain send added, still held for its people.
+  attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  ).addUploaded(photo);
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  f.view.unmount();
+  const again = t.mount(f.owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(
+      t
+        .records()
+        .filter((item) => item.recovery)
+        .map((item) => item.event.id),
+    ).toEqual([failed.id]),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  again.unmount();
+  // The next open shows the forward that waited, not an empty draft.
+  t.mount(f.owner);
+  await waitFor(() =>
+    expect(readView(scope, key, null)).toMatchObject({
+      firstForward: { version: 1 },
+    }),
+  );
+});
+
+it("keeps both failed sends when a forward added to one can't be queued", async () => {
+  const t = setup();
+  const { failed, plain } = await besideForward(t);
+  const saved = t.records().find((item) => item.event.id === failed.id);
+  pasteForward(
+    JSON.parse(saved?.recovery?.value ?? "{}").draft.firstForward.id,
+  );
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "An earlier forwarded message is still waiting to be sent",
+  );
+  expect(t.publish).not.toHaveBeenCalled();
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id)
+      .sort(),
+  ).toEqual([failed.id, plain.id].sort());
+});
+
+it("gives a failed forward its added file back when no draft is left for its people", async () => {
+  const t = setup();
+  // As once another first send to them went out, taking their draft's files.
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  // Their people are still chosen, so files alone would be kept as a draft.
+  const avery = [{ pubkey: other.pubkey, name: "Avery" }];
+  writeView(scope, "direct-message:recipients", avery);
+  writeView(scope, "direct-message:draft-for", avery);
+  // A page that can show files.
+  attachable(t);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [sent] = t.publish.mock.lastCall ?? [];
+  expect(sent?.tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
+  // The file came back with the forward, not in place of it.
+  expect(forwardOf(sent)).toContain("Look at this");
+});
+
+it("leaves a failed forward's draft empty once it was emptied", async () => {
+  const t = setup();
+  await failedForward(t);
+  const avery = [{ pubkey: other.pubkey, name: "Avery" }];
+  writeView(scope, "direct-message:recipients", avery);
+  writeView(scope, "direct-message:draft-for", avery);
+  writeView(scope, `direct-message:draft:${other.pubkey}`, {
+    text: "",
+    recipients: [],
+  });
+  t.mount(t.create());
+  await screen.findByRole("button", { name: "Remove Avery" });
+  await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+  expect(
+    screen.queryByRole("button", { name: "Remove forwarded message" }),
+  ).not.toBeInTheDocument();
+});
+
+it.each([
+  ["text", { text: "Written since" }],
+  ["only a GIF", { text: "", gifs: ["![Wave](https://gif.example/wave.gif)"] }],
+])(
+  "keeps a draft of %s written since for the people of a forward that only needs confirming",
+  async (_, written) => {
+    const t = setup();
+    const sent = await failedForward(t, "unknown");
+    // A release that doesn't read this forward let a new draft be written.
+    const key = `direct-message:draft:${other.pubkey}`;
+    writeView(scope, key, { ...written, recipients: [] });
+    t.mount(t.create());
+    await t.user.click(
+      await screen.findByRole("button", { name: "Retry send" }),
+    );
+    await waitFor(() =>
+      expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+    );
+    expect(readView(scope, key, null)).toMatchObject(written);
+  },
+);
+
+it("keeps a file added to a forward's kept draft when the forward only needs confirming", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown");
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  // A release that doesn't read this forward kept its draft and took a file.
+  const draft = JSON.parse(saved?.recovery?.value ?? "{}").draft;
+  writeView(scope, key, draft);
+  writeView(scope, `${key}:files`, [photo]);
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
+  expect(readView(scope, key, null)).toMatchObject(draft);
+});
+
+it("keeps a note whose link changed when its forward only needs confirming", async () => {
+  const t = setup();
+  const linked = (href: string) => ({
+    text: "See the notes",
+    document: {
+      version: 1,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "See the notes",
+                marks: [{ type: "link", attrs: { href } }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const sent = await failedForward(
+    t,
+    "unknown",
+    true,
+    [],
+    linked("https://example.org/old"),
+  );
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  const draft = {
+    ...JSON.parse(saved?.recovery?.value ?? "{}").draft,
+    ...linked("https://example.org/new"),
+  };
+  writeView(scope, key, draft);
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(readView(scope, key, null)).toEqual(draft);
+});
+
+it("keeps a file that didn't upload when its forward only needs confirming", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown");
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  writeView(scope, key, JSON.parse(saved?.recovery?.value ?? "{}").draft);
+  const f = attachable(t);
+  f.uploadForNewChat.mockRejectedValue(new Error("No connection"));
+  await screen.findByRole("button", { name: "Retry send" });
+  // Added to the forward's kept draft before it was delivered elsewhere.
+  const files = attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  );
+  files.add([new File(["photo"], "photo.png", { type: "image/png" })]);
+  await waitFor(() => expect(files.snapshot()[0]?.status).toBe("error"));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(files.snapshot()).toHaveLength(1);
+});
+
+it("holds a failed forward whose added file can't be given back", async () => {
+  const t = setup();
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key.includes("direct-message:draft:"))
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  attachable(t);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(send()).toBeDisabled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+});
+
+it("keeps a waiting forward out of the next message written on the same page", async () => {
+  const t = setup();
+  const { failed } = await besideForward(t);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  // The page stays mounted, as under Settings, and starts a new message.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "Another message");
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledTimes(2));
+  expect(t.publish.mock.lastCall?.[0].content).toBe("Another message");
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id),
+  ).toEqual([failed.id]);
+});
+
+it("leaves a failed forward to be restored again when its files can't be saved", async () => {
+  const t = setup();
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (/direct-message:draft:[0-9a-f]+:files/.test(key))
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  attachable(t);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(send()).toBeDisabled();
+  // No draft is left to stand in for the forward when the page next opens.
+  expect(
+    readView(scope, `direct-message:draft:${other.pubkey}`, null),
+  ).toBeNull();
+});
+
+it("gives back once a file a failed forward added twice", async () => {
+  const t = setup();
+  const twice = [
+    "imeta",
+    `url ${photo.url}`,
+    `m ${photo.type}`,
+    `x ${photo.sha256}`,
+    `size ${photo.size}`,
+    `filename ${photo.name}`,
+  ];
+  await failedForward(t, "failed", true, [twice, twice]);
+  attachable(t);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps the files of a draft written since when another page confirms the forward", async () => {
+  const t = setup();
+  await failedForward(t, "unknown");
+  const key = `direct-message:draft:${other.pubkey}`;
+  writeView(scope, key, { text: "Written since", recipients: [] });
+  writeView(scope, `${key}:files`, [photo]);
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (!held && !records.some((item) => item.recovery)) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const owner = t.create();
+  const page = t.mount(owner);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  page.unmount();
+  // This page sees the forward confirmed, then released by the first.
+  t.mount(owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(readView(scope, key, null)).toMatchObject({ text: "Written since" });
+  expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
+});
+
+it("clears a confirmed forward's own files when another page releases it", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  // The forward's own draft, as kept while it was sent.
+  writeView(scope, key, JSON.parse(saved?.recovery?.value ?? "{}").draft);
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (!held && !records.some((item) => item.recovery)) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const f = attachable(t);
+  await screen.findByRole("button", { name: "Retry send" });
+  // The file it added, still held for its people.
+  attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  ).addUploaded(photo);
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  f.view.unmount();
+  // Its draft is already cleared; its files are still held in this session.
+  expect(readView(scope, key, null)).toBeNull();
+  t.mount(f.owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  // Chosen again, they get no file back.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await screen.findByRole("button", { name: "Remove Avery" });
+  expect(
+    screen.queryByRole("button", { name: "Remove photo.png" }),
+  ).not.toBeInTheDocument();
+});
+
+it("never sends a failed forward without the message it forwards", async () => {
+  const t = setup();
+  await failedForward(t, "failed", false);
+  t.mount(t.create());
+  await screen.findByText(/^Couldn't load this message\./);
+  expect(send()).toBeDisabled();
+  expect(t.publish).not.toHaveBeenCalled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+});
+
+it("keeps the draft of a forward too old to retry where every version reads it", async () => {
+  const t = setup();
+  await failedForward(t, "unknown");
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  const owner = t.create();
+  const page = t.mount(owner);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  page.unmount();
+  owner.dispose();
+  // A new message to someone else moves the refused send to its own draft.
+  t.mount(t.create(), undefined, undefined, { to: [], at: Date.now() });
+  await waitFor(() =>
+    expect(readView(scope, "direct-message:stale-kept", "")).not.toBe(""),
+  );
+  const saved = Object.values({ ...localStorage }).filter((value) =>
+    value.includes("orward"),
+  );
+  expect(saved.some((value) => value.includes('"firstForward":'))).toBe(true);
+  expect(saved.some((value) => value.includes('"forward":'))).toBe(false);
+});
+
+it("replaces a forward too old to retry with a forward", async () => {
+  const t = setup();
+  const failed = await failedForward(t, "unknown");
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  // Until the replacement is queued, the draft kept for it holds the forward
+  // where every version reads it.
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [replacement] = t.publish.mock.calls.at(-1) ?? [];
+  expect(replacement?.id).not.toBe(failed.id);
+  expect(forwardOf(replacement)).toContain("Look at this");
+  // The refused send is released with its own recovery record.
+  expect(t.records().some((item) => item.recovery)).toBe(false);
 });
 
 it("loads matching DM history inline and keeps the draft while recipients change", async () => {

@@ -222,6 +222,7 @@ import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
+  newConversationDraft,
   hasDraftContent,
   withoutSpans,
   legacyFollowupDraft,
@@ -231,7 +232,6 @@ import {
   editorMention,
   draftAgentsKey,
   authoredDraft,
-  draftRevision,
   savedDraft,
   hasHumanMentionSelection,
   hostComposerProvenance,
@@ -631,6 +631,8 @@ export type MessageComposerProps = {
     maxLength?: number;
     /** Hears while a send prepares, before it submits. */
     onPending?: (pending: boolean) => void;
+    /** The host sends a pasted forward as the conversation's first message. */
+    forward?: true;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -640,6 +642,8 @@ export type MessageComposerProps = {
       draftPicks?: DraftPicks,
       draftPicksRevision?: string | null,
       explicitRecipientIds?: readonly string[],
+      /** The draft's pasted forward, loaded; only with `forward` set. */
+      forward?: { row: ChannelMessage; name: string },
     ) => void;
   };
 };
@@ -1026,6 +1030,19 @@ function Composer({
   // seed, as it does for the channel window's.
   const threadSeed = pluginSeeds && defaultMention ? undefined : historySeed;
   const recoveryKey = `${scope}:${draftKey}`;
+  // What storage holds once a draft is saved, and its revision. A
+  // conversation that does not exist yet keeps its forward where releases
+  // that would drop it don't read it.
+  const unstarted = !!submission;
+  const storedDraft = useCallback(
+    (draft: MentionDraft) =>
+      unstarted ? newConversationDraft(savedDraft(draft)) : savedDraft(draft),
+    [unstarted],
+  );
+  const storedRevision = useCallback(
+    (draft: MentionDraft) => JSON.stringify(storedDraft(draft)),
+    [storedDraft],
+  );
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
     if (submission) return;
@@ -1113,7 +1130,7 @@ function Composer({
         pending.draft === draftAtRevision.current
           ? revision.current
           : undefined;
-      const raw = saved ?? draftRevision(pending.draft);
+      const raw = saved ?? storedRevision(pending.draft);
       const cursor =
         saved == null
           ? draftRetirementCursor(scope, draftKey)
@@ -1126,7 +1143,7 @@ function Composer({
     } catch {
       // Keep the edit available in the mounted editor if storage fails.
     }
-  }, [conflictKey, draftKey, purgeToken, scope]);
+  }, [conflictKey, draftKey, purgeToken, scope, storedRevision]);
   function forgetConflict() {
     if (!conflictDraft.current) return;
     conflictDraft.current = undefined;
@@ -1141,7 +1158,7 @@ function Composer({
     operation: Parameters<typeof traceDraft>[2],
     expected: string | null | undefined,
     current: string | null | undefined,
-    next = draftRevision(valueRef.current),
+    next = storedRevision(valueRef.current),
   ) {
     traceDraft(scope, draftKey, operation, diagnosticEditor, {
       expected,
@@ -1177,7 +1194,7 @@ function Composer({
     if (
       !conflictDraft.current &&
       (viewRevision(scope, draftKey) !== null ||
-        draftRevision(draft) !== revision.current)
+        storedRevision(draft) !== revision.current)
     ) {
       conflictDraft.current = { draft };
       flushConflict();
@@ -1914,7 +1931,7 @@ function Composer({
     if (submission) {
       // Submission recovery checks the durable prompt before restoring a
       // rejected send. It must see newer edits made in another window.
-      unsavedDraft.current = !writeView(scope, draftKey, savedDraft(stored));
+      unsavedDraft.current = !writeView(scope, draftKey, storedDraft(stored));
       setSubmissionUnsaved(unsavedDraft.current);
       submission.unsaved?.(
         unsavedDraft.current || unsavedPicks.current.size > 0,
@@ -1944,7 +1961,7 @@ function Composer({
     const currentPurgeToken = viewScopePurgeToken(scope);
     if (currentPurgeToken !== undefined && currentPurgeToken !== purgeToken)
       return "changed";
-    const serialized = draftRevision(next);
+    const serialized = storedRevision(next);
     const current = viewRevision(scope, draftKey);
     diagnose("persist", expected, current, serialized);
     if (acceptedDraft?.retiredByOwner && current === undefined) {
@@ -2670,7 +2687,7 @@ function Composer({
         if (current !== undefined) {
           setAccepted(undefined);
           loadSaved(current);
-          if (!stickyPicks && restored && current === draftRevision(restored))
+          if (!stickyPicks && restored && current === storedRevision(restored))
             setPicks(recoveredPicks ?? {});
         }
         return;
@@ -2682,7 +2699,7 @@ function Composer({
         return;
       }
       diagnose("reconcile", revision.current, current);
-      const recovering = !!restored && current === draftRevision(restored);
+      const recovering = !!restored && current === storedRevision(restored);
       if (current === revision.current) {
         // The storage listener usually loads the recovered revision before
         // its notification arrives.
@@ -2716,7 +2733,7 @@ function Composer({
       ) {
         const pending = cancelDraftSave();
         // Two windows can independently arrive at the same draft before saving.
-        if (pending && current === draftRevision(pending.draft)) {
+        if (pending && current === storedRevision(pending.draft)) {
           revision.current = current;
           draftAtRevision.current = pending.draft;
           savedCursor.current = draftRetirementCursor(scope, draftKey);
@@ -2786,12 +2803,12 @@ function Composer({
     // to a replacement written while the composer was away.
     const missed = missedRecovery.get(session)?.get(recoveryKey);
     if (missed) {
-      if (viewRevision(scope, draftKey) === draftRevision(missed.draft))
+      if (viewRevision(scope, draftKey) === storedRevision(missed.draft))
         receiveRecovery(missed);
       else takeMissedRecovery(session, recoveryKey);
     }
     return stop;
-  }, [session, recoveryKey, scope, draftKey]);
+  }, [session, recoveryKey, scope, draftKey, storedRevision]);
   function resolveDraft(keep: boolean) {
     cancelDraftSave();
     const current = viewRevision(scope, draftKey);
@@ -4995,6 +5012,14 @@ function Composer({
           !sameAttachmentSelection(sendingFiles(), capturedAttachments)
         )
           return;
+        const forward =
+          captured.forward && forwarded.row
+            ? { row: forwarded.row, name: forwarded.name }
+            : undefined;
+        if (captured.forward && !forward)
+          throw new Error(
+            "Couldn't load this message. Remove it or try pasting again.",
+          );
         // SoloDraft filters the captured choices against its final recipient set.
         submission.submit(
           captured,
@@ -5003,7 +5028,8 @@ function Composer({
           ownSoloConversation ? capturedRunPicks : undefined,
           ownSoloConversation ? capturedPicks : undefined,
           ownSoloConversation ? capturedPicksRevision : undefined,
-          ...(explicit ? [explicit] : []),
+          ...(explicit || forward ? [explicit] : []),
+          ...(forward ? [forward] : []),
         );
         return;
       }
@@ -5556,7 +5582,7 @@ function Composer({
             // restored. A later edit belongs to its author, not this job.
             if (!flushPendingDraft(scope, draftKey)) return "conflict";
             const current = viewRevision(scope, draftKey);
-            const capturedRevision = draftRevision(captured);
+            const capturedRevision = storedRevision(captured);
             const cleared = (raw: string | null | undefined) => {
               if (!raw) return false;
               try {
@@ -5583,7 +5609,7 @@ function Composer({
                   JSON.stringify(next.forward) ||
                 JSON.stringify(valueRef.current.gifs ?? []) !==
                   JSON.stringify(next.gifs ?? [])) &&
-              draftRevision(valueRef.current) !== capturedRevision
+              storedRevision(valueRef.current) !== capturedRevision
             )
               return "conflict";
             if (
@@ -5596,7 +5622,7 @@ function Composer({
               ) &&
               !(
                 live.current &&
-                current === draftRevision(valueRef.current) &&
+                current === storedRevision(valueRef.current) &&
                 valueRef.current.text === next.text &&
                 JSON.stringify(valueRef.current.recipients) ===
                   JSON.stringify(next.recipients) &&
@@ -5619,7 +5645,7 @@ function Composer({
             if (target.snapshot().length) return "conflict";
             if (
               current !== capturedRevision &&
-              replaceView(scope, draftKey, current, savedDraft(captured)) !==
+              replaceView(scope, draftKey, current, storedDraft(captured)) !==
                 "saved"
             )
               return false;
@@ -6591,10 +6617,14 @@ function Composer({
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
-                    if (editing.target || submission) {
+                    if (editing.target) {
                       setError(
                         "Finish this edit before pasting a forwarded message.",
                       );
+                      return true;
+                    }
+                    if (submission && !submission.forward) {
+                      setError("A forwarded message can't be pasted here.");
                       return true;
                     }
                     if (valueRef.current.forward) {

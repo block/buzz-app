@@ -5,7 +5,11 @@ import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
-import type { ChannelSummary, Profile } from "../relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+  Profile,
+} from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
   ConversationChannel,
@@ -38,6 +42,11 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
+import {
+  FORWARD_TAG,
+  forwardTag,
+  snapshotMessage,
+} from "../relay/forwarded-message";
 import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
 import { signMessageTokens } from "../messages/message-tokens";
 import {
@@ -45,6 +54,7 @@ import {
   hasDraftContent,
   joinDrafts,
   mentionDraft,
+  newConversationDraft,
   savedDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
@@ -70,6 +80,11 @@ import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
 const recoveryKey = "direct-message:new";
+/** A failed send that carries a forward. Releases that could not start a DM
+ * with a forward would restore it as an edited message and send only its
+ * note, so they must not find it: there it stays a failed message in the DM,
+ * which retries as it is. */
+const forwardRecoveryKey = "direct-message:new-forward";
 /** The send too old to retry whose message is already in its draft. */
 const STALE_KEPT = "direct-message:stale-kept";
 const DRAFT_NOT_KEPT =
@@ -177,7 +192,12 @@ function savedLegacy(scope: string, viewer?: string) {
 }
 
 function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
-  const item = operations.find((item) => item.recovery?.key === recoveryKey);
+  // A release that can't send a forward never reads a failed one, so it can
+  // leave a first send of its own beside it. One at a time: the forward waits
+  // in the outbox, untouched, until the other is sent or removed.
+  const item =
+    operations.find((item) => item.recovery?.key === recoveryKey) ??
+    operations.find((item) => item.recovery?.key === forwardRecoveryKey);
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
@@ -196,9 +216,58 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
         : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
-    attachments: item.event.tags.filter(([name]) => name === "imeta"),
+    forward: item.recovery.key === forwardRecoveryKey,
+    // A forward's event also carries its source's media, ahead of the
+    // files this message added.
+    attachments: item.event.tags
+      .filter(([name]) => name === "imeta")
+      .filter(
+        (_tag, index, all) =>
+          !Number.isInteger(value.files) || index >= all.length - value.files,
+      ),
     people,
   };
+}
+
+/** Whether the draft kept for a held forward's people is not the forward's
+ * own. A release that never reads the forward lets one be written since. */
+function othersDraft(
+  keeping: Keeping,
+  held: Pending & { people?: Recipient[]; forward?: boolean },
+) {
+  if (!held.forward || !held.people) return false;
+  const key = draftKeyFor(held.people);
+  const saved = readView<unknown>(keeping.scope, key, null);
+  // No draft is nobody's: the forward's own was cleared once it was sent.
+  if (saved === null) return false;
+  const kept = mentionDraft(saved);
+  // Nor is an empty one that holds just the files the forward added: those
+  // outlive its cleared draft until the forward is released.
+  const urls = (files: readonly { url: string }[]) =>
+    files.map((file) => file.url).sort();
+  const own = urls(imetaAttachments(held.attachments));
+  const attachedFiles = keptFiles(keeping, key).snapshot();
+  // A file still to upload was never the forward's: it sent only uploads.
+  if (attachedFiles.some((file) => !file.uploaded)) return true;
+  const files = urls(
+    attachedFiles.flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
+  );
+  if (!hasDraftContent(kept) && JSON.stringify(files) === JSON.stringify(own))
+    return false;
+  const attached = (draft: MentionDraft) =>
+    // The document too: a link's target or formatting changes no text.
+    JSON.stringify([
+      draft.chatCards ?? [],
+      draft.gifs ?? [],
+      draft.document ?? null,
+    ]);
+  return (
+    kept.text !== held.draft.text ||
+    kept.forward?.id !== held.draft.forward?.id ||
+    attached(kept) !== attached(held.draft) ||
+    // A file the forward didn't send was added to its draft since.
+    files.some((url) => !own.includes(url))
+  );
 }
 
 /** Whether every retry of `item` is refused because it is too old. */
@@ -312,6 +381,10 @@ export function NewMessage({
   );
   const initialLegacy = useRef(legacy);
   const [ready, setReady] = useState(false);
+  // A forward that waited behind another first send when the page opened.
+  // It is restored when the page next opens, never under a page that has
+  // moved on to a new message, which would replace it unseen.
+  const [behind, setBehind] = useState<string>();
   const [restoredDraft, setRestoredDraft] = useState<MentionDraft>();
   const [draftRevision, setDraftRevision] = useState(0);
   // A draft opened from a person starts in the message, so To keeps its list
@@ -323,7 +396,9 @@ export function NewMessage({
   const focusComposer = useCallback(() => {
     setComposerFocus((request) => request + 1);
   }, []);
-  const retiring = useRef<string | undefined>(undefined);
+  const retiring = useRef<{ id: string; files: boolean } | undefined>(
+    undefined,
+  );
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -353,7 +428,11 @@ export function NewMessage({
   );
   let pending: (Pending & { people: Recipient[] }) | undefined;
   try {
-    pending = recovered(operations, session.viewer) ?? legacy;
+    pending =
+      recovered(
+        operations.filter((item) => item.event.id !== behind),
+        session.viewer,
+      ) ?? legacy;
   } catch {
     /* Readiness presents invalid recovery. */
   }
@@ -387,10 +466,20 @@ export function NewMessage({
   // acknowledged, and a second pass would clear the draft that returned.
   const retired = useRef<string | undefined>(undefined);
   const retire = useCallback(
-    (id: string) => {
+    (id: string, files = true) => {
       if (retired.current === id) return;
       retired.current = id;
-      clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
+      if (files) {
+        const key = shownKey.current;
+        clearAttachmentDraft(session, `${scope}:${key}`);
+        // Its files, seen without its cleared draft, were kept as an empty
+        // one; left behind, that would stand in for a message still waiting.
+        if (
+          !written({ session, scope, channel: draftChannel }, key) &&
+          readView<unknown>(scope, key, null) !== null
+        )
+          clearView(scope, key);
+      }
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
@@ -399,22 +488,28 @@ export function NewMessage({
       setRestoredDraft(undefined);
       setDraftRevision((revision) => revision + 1);
     },
-    [session, scope, draftEdited],
+    [session, scope, draftChannel, draftEdited],
   );
   useLayoutEffect(() => {
     const confirmed = pending && session.directMessages.delivery(pending.id);
     if (pending) {
       retiring.current =
         confirmed === "accepted" || confirmed === "seen"
-          ? pending.id
+          ? {
+              id: pending.id,
+              files: !othersDraft(
+                { session, scope, channel: draftChannel },
+                pending,
+              ),
+            }
           : undefined;
     } else if (retiring.current) {
-      const id = retiring.current;
+      const { id, files } = retiring.current;
       // A different mount may have completed acknowledgement while this page
       // restored its recovery payload. Never leave that payload as a fresh draft.
-      retire(id);
+      retire(id, files);
     }
-  }, [pending, session.directMessages, retire]);
+  }, [pending, session, retire, scope, draftChannel]);
 
   useEffect(() => {
     let active = true;
@@ -438,6 +533,15 @@ export function NewMessage({
         const saved =
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
+        setBehind(
+          outbox
+            ?.snapshot()
+            .find(
+              (item) =>
+                item.recovery?.key === forwardRecoveryKey &&
+                item.event.id !== saved?.id,
+            )?.event.id,
+        );
         if (saved) {
           const stale = refused(
             outbox?.snapshot().find((item) => item.event.id === saved.id),
@@ -467,6 +571,45 @@ export function NewMessage({
               readView(scope, STALE_KEPT, "") === saved.id)
               ? ""
               : saved.draft;
+          // A forward that waited behind another first send to its people
+          // lost the files kept with their draft when that one went out. With
+          // no draft left for them, its own files return with its text.
+          const keeping = { session, scope, channel: draftChannel };
+          const own = draftKeyFor(owner);
+          if (
+            "forward" in saved &&
+            saved.forward &&
+            failed &&
+            !stale &&
+            keyFor(owner) === saved.recipients &&
+            // Only where no draft is kept: one emptied since is an edit.
+            readView<unknown>(scope, own, null) === null &&
+            !keptFiles(keeping, own).snapshot().length
+          ) {
+            const uploads = imetaAttachments(saved.attachments);
+            // Its draft first: files alone are kept as an empty draft, which
+            // would stand in for this one. Without its files it stays held:
+            // sent as shown, it would go out without them.
+            if (
+              !writeView(scope, own, newConversationDraft(saved.draft)) &&
+              uploads.length
+            )
+              throw new Error(DRAFT_NOT_KEPT);
+            for (const upload of uploads)
+              keptFiles(keeping, own).addUploaded(upload);
+            // Files that aren't saved are gone after a restart, and the
+            // draft alone would stand in for the forward then.
+            if (
+              uploads.length &&
+              // As many as the draft holds: the same file is held once.
+              readView<unknown[]>(scope, `${own}:files`, []).length !==
+                keptFiles(keeping, own).snapshot().length
+            ) {
+              clearAttachmentDraft(session, `${scope}:${own}`);
+              clearView(scope, own, `${own}:files`);
+              throw new Error(DRAFT_NOT_KEPT);
+            }
+          }
           setRestoredDraft(
             failed
               ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))
@@ -623,13 +766,14 @@ export function NewMessage({
     draft: MentionDraft,
     files?: AttachmentDraft,
     explicitRecipientIds?: readonly string[],
+    forward?: { row: ChannelMessage; name: string },
   ) {
     const content = composerMarkdown(draft);
     if (
       attempt.current ||
       !ready ||
       !recipients.length ||
-      (!content.trim() && !files?.snapshot().length && !pending) ||
+      (!content.trim() && !forward && !files?.snapshot().length && !pending) ||
       !session.directMessages.available
     )
       return;
@@ -644,6 +788,10 @@ export function NewMessage({
     setUploadFailed(false);
     const key = keyFor(recipients);
     let current: Pending | undefined = pending;
+    // A forward that only needs confirming was sent by a release that never
+    // read it, and that let another draft be written for its people since.
+    // That draft and its files are not this message's to clear.
+    const theirs = !!pending && !failed && othersDraft(keeping, pending);
     let preparingFiles = !!files;
     try {
       // Confirmation-only retries must retain the exact durable event.
@@ -662,16 +810,52 @@ export function NewMessage({
       ).tags;
       const record = sendRecord(current?.id);
       if (current && editable(current.id)) validateAgents();
-      if (
-        current &&
+      // The copy of its source a forward would carry now. The composer shows
+      // this one, so a source edited since the send failed is an edit too.
+      const copy = forward
+        ? forwardTag(
+            snapshotMessage(
+              forward.row,
+              forward.name,
+              session.profiles.snapshot(),
+            ),
+          )[2]
+        : undefined;
+      const replacing =
+        !!current &&
         (refused(record) ||
           current.recipients !== key ||
           JSON.stringify(mentionDraft(restoreChatLinks(current.draft))) !==
             JSON.stringify(mentionDraft(restoreChatLinks(draft))) ||
-          (files &&
+          (!!files &&
             JSON.stringify(current.attachments) !==
-              JSON.stringify(attachments)))
-      ) {
+              JSON.stringify(attachments)) ||
+          (!!copy &&
+            copy !==
+              record?.event.tags.find(([name]) => name === FORWARD_TAG)?.[2]));
+      // Before anything is replaced: a new message never drops its forward.
+      if ((!current || replacing) && draft.forward && !forward)
+        throw new Error(
+          "Couldn't load the forwarded message. Remove it or try pasting again.",
+        );
+      // Nor is a held send given up for a forward that can't be queued while
+      // an earlier forward still waits.
+      if (
+        current &&
+        replacing &&
+        forward &&
+        outbox
+          ?.snapshot()
+          .some(
+            (item) =>
+              item.event.id !== current?.id &&
+              item.recovery?.key === forwardRecoveryKey,
+          )
+      )
+        throw new Error(
+          "An earlier forwarded message is still waiting to be sent. Send this message without the forward first.",
+        );
+      if (current && replacing) {
         if (!editable(current.id))
           throw new Error(
             "Retry the earlier message to confirm its delivery before editing.",
@@ -688,7 +872,10 @@ export function NewMessage({
         }
         await outbox?.dismiss(
           current.id,
-          record?.recovery?.key === recoveryKey ? record.recovery : undefined,
+          record?.recovery?.key === recoveryKey ||
+            record?.recovery?.key === forwardRecoveryKey
+            ? record.recovery
+            : undefined,
         );
         controller.signal.throwIfAborted();
         current = undefined;
@@ -733,23 +920,35 @@ export function NewMessage({
           () =>
             signMessageTokens(
               [],
-              () =>
-                session.messages.send(
-                  id,
-                  content,
-                  mentions,
-                  uploaded,
-                  {
-                    key: recoveryKey,
-                    value: JSON.stringify({
-                      people: recipients.map(recipientView),
-                      draft,
-                      ...(workspace ? { workspace } : {}),
-                      ...(starred ? { starred } : {}),
-                    }),
-                  },
-                  references,
-                ),
+              () => {
+                const recovery = {
+                  key: forward ? forwardRecoveryKey : recoveryKey,
+                  value: JSON.stringify({
+                    people: recipients.map(recipientView),
+                    draft: newConversationDraft(draft),
+                    ...(workspace ? { workspace } : {}),
+                    ...(starred ? { starred } : {}),
+                    ...(forward ? { files: uploaded.length } : {}),
+                  }),
+                };
+                return forward
+                  ? session.messages.forward(
+                      id,
+                      forward.row,
+                      forward.name,
+                      content,
+                      recovery,
+                      { mentions, references, attachments: uploaded },
+                    )
+                  : session.messages.send(
+                      id,
+                      content,
+                      mentions,
+                      uploaded,
+                      recovery,
+                      references,
+                    );
+              },
               draftTeams(draft),
             ),
         );
@@ -783,8 +982,7 @@ export function NewMessage({
       // retains the operation for confirmation-only retry, even across unmount.
       clearView(
         scope,
-        draftKey,
-        `${draftKey}:files`,
+        ...(theirs ? [] : [draftKey, `${draftKey}:files`]),
         "direct-message:pending",
         "direct-message:recipients",
         NEW_MESSAGE_DRAFT_FOR,
@@ -794,7 +992,7 @@ export function NewMessage({
       setLegacy(undefined);
       // The page can stay mounted (Settings open), so never leave the sent
       // message as an editable draft that could be published again.
-      retire(current.id);
+      retire(current.id, !theirs);
       onStarted(current.channelId, current.id);
     } catch (reason) {
       if (!controller.signal.aborted && preparingFiles) setUploadFailed(true);
@@ -965,6 +1163,7 @@ export function NewMessage({
           channelId={draftChannel}
           focusRequest={composerFocus}
           channelName={recipientNames || "new message"}
+          forwardAudience="The recipients"
           label={recipientNames ? `Message ${recipientNames}` : "New message"}
           placeholder={recipientNames ? undefined : ""}
           disabled={!recipients.length}
@@ -972,6 +1171,7 @@ export function NewMessage({
             draftKey,
             attachments: true,
             allowAttachmentOnly: true,
+            forward: true,
             recoveredDraft: restoredDraft,
             onDraftChange: draftEdited,
             locked,
@@ -989,7 +1189,8 @@ export function NewMessage({
               _draftPicks,
               _revision,
               explicitRecipientIds,
-            ) => void send(draft, files, explicitRecipientIds),
+              forward,
+            ) => void send(draft, files, explicitRecipientIds, forward),
           }}
         />
       </DraftMentionRoster.Provider>
@@ -1019,7 +1220,7 @@ function saveDraft(keeping: Keeping, key: string, draft: MentionDraft) {
   if (
     // Too long to be read back.
     mentionDraft(draft).text !== draft.text ||
-    !writeView(scope, key, draft) ||
+    !writeView(scope, key, newConversationDraft(draft)) ||
     (files.length && !writeView(scope, `${key}:files`, files))
   )
     throw new Error(DRAFT_NOT_KEPT);

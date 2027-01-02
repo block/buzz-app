@@ -8,6 +8,7 @@ import type { DraftRecipient } from "../messages/mention-draft";
 import { ownSolo, SOLO_NAMED_LABEL } from "../solo/labels";
 import { isStartingChatTitle } from "../solo/chat-title";
 import { splitPartition } from "../relay/partition";
+import { readForward } from "../relay/forwarded-message";
 
 /**
  * Names the owner's Solo chat with an agent harness's own title, once. Only a
@@ -98,11 +99,13 @@ export async function nameSoloChat(
     return skip("first message unclear");
   if (original.tags.find(([tag]) => tag === "p")?.[1] !== agent)
     return skip("another agent was tagged first");
+  // A forward's starting title comes from its note, not the copy below it.
+  const text = readForward(original)?.note ?? original.content;
   const recipients: DraftRecipient[] = [];
   let offset = 0;
   for (const part of profileMentionParts(
     {
-      content: original.content,
+      content: text,
       mentions: original.tags
         .filter(([key]) => key === "p")
         .map((tag) => tag[1] ?? ""),
@@ -128,7 +131,7 @@ export async function nameSoloChat(
     base.name === name ||
     !isStartingChatTitle(
       base.name,
-      { text: original.content, recipients },
+      { text, recipients },
       splitPartition(session.scope ?? "")?.communityOrigin,
     )
   )

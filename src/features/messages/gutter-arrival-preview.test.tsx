@@ -1285,7 +1285,7 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
   });
   const b2 = makeMessage("b2", {
     createdAt: 1792152021,
-    authorId: PEER_TWO,
+    authorId: VIEWER,
     content: "Burst item two",
     threadTitle: true,
   });
@@ -1752,66 +1752,7 @@ it("clears active previews and re-baselines across React Activity hide/reveal wi
   ).toBeVisible();
 });
 
-it("scopes Tab handoff to each timeline's own callout and preserves focused cards across mixed batches", () => {
-  // 1. Mixed same-run batch while a peer arrival is already active and focused:
-  //    delivering [viewer1 (right), peer1 (left)] in one update coalesces peer1
-  //    into the existing left card, retains focus on peer0, and flashes no viewer card.
-  const mixed = createHarness();
-  const peer0 = makeMessage("mix-peer-0", {
-    createdAt: 1792152020,
-    authorId: PEER,
-    content: "Focused peer title before mixed batch",
-    threadTitle: true,
-  });
-  mixed.update([...mixed.initialRows, peer0]);
-  const initialActive = requireElement<HTMLElement>(
-    '[data-gutter-arrival="active"]',
-  );
-  const peer0Button = within(initialActive).getByRole("button", {
-    name: /^Open thread: Focused peer title before mixed batch by /,
-  });
-  peer0Button.focus();
-  expect(document.activeElement).toBe(peer0Button);
-
-  const viewer1 = makeMessage("mix-viewer-1", {
-    createdAt: 1792152021,
-    authorId: VIEWER,
-    content: "Viewer title in middle of batch",
-    threadTitle: true,
-  });
-  const peer1 = makeMessage("mix-peer-1", {
-    createdAt: 1792152022,
-    authorId: PEER_TWO,
-    content: "Newest peer title in batch",
-    threadTitle: true,
-  });
-  mixed.update([...mixed.initialRows, peer0, viewer1, peer1]);
-  const activeMixed = requireElement<HTMLElement>(
-    '[data-gutter-arrival="active"]',
-  );
-  expect(activeMixed).toHaveAttribute("data-side", "left");
-  expect(document.querySelector('[data-gutter-arrival="settling"]')).toBeNull();
-  expect(document.activeElement).toBe(peer0Button);
-  expect(
-    within(activeMixed).getByText("Focused peer title before mixed batch"),
-  ).toBeVisible();
-  expect(
-    within(activeMixed).getByText("Newest peer title in batch"),
-  ).toBeVisible();
-  expect(
-    within(activeMixed).queryByText("Viewer title in middle of batch"),
-  ).toBeNull();
-  // Focus pause stayed intact across the mixed update.
-  act(() => {
-    vi.advanceTimersByTime(5000);
-  });
-  expect(
-    document.querySelector('[data-gutter-arrival="active"]'),
-  ).not.toBeNull();
-
-  // 2. Two mounted timelines each showing an active left-side callout:
-  //    Tab from mark B focuses callout B's item, never callout A's.
-  cleanup();
+it("scopes Tab handoff to each timeline's own callout", () => {
   const ownerA = createRelaySession({
     viewer: VIEWER,
     relayAuthor: "relay-pubkey",
@@ -1892,7 +1833,7 @@ it("scopes Tab handoff to each timeline's own callout and preserves focused card
     document.querySelectorAll('[data-gutter-arrival="active"]'),
   ).toHaveLength(2);
   const markB = requireElement<HTMLButtonElement>(
-    '[data-pane="b"] [data-gutter-side="left"]',
+    '[data-pane="b"] [data-gutter-side]',
   );
   markB.focus();
   const tabEvent = new KeyboardEvent("keydown", {
@@ -1938,8 +1879,7 @@ it("coalesces a mixed viewer-title and verified-relay arrival onto the unified B
       name: /^Open thread: Release checklist by /,
     }),
   ).toBeVisible();
-  // 2. A verified agent relay signed by the viewer joins the same run, shifting
-  //    the run onto the unified left mark and coalescing both arrivals together.
+  // A verified relay joins the existing arrival.
   const relayRow = makeMessage("mixed-relay", {
     authorId: VIEWER,
     createdAt: 1792152012,
@@ -1998,7 +1938,7 @@ it("coalesces a mixed viewer-title and verified-relay arrival onto the unified B
   ).toBeVisible();
 });
 
-it("keeps keyboard focus across side changes when a verified relay joins an active viewer title, coalesces same-batch mixed arrivals, and keeps unverified relay notices intact", () => {
+it("preserves focus and notices when relays join title arrivals", () => {
   setThreadTitlePresentation(SCOPE, CHANNEL, "gutter");
   const owner = createRelaySession(null);
   owners.push(owner);
@@ -2064,9 +2004,7 @@ it("keeps keyboard focus across side changes when a verified relay joins an acti
     name: /^Open thread: Cut release branch by /,
   });
   expect(titleCalloutButton).toHaveFocus();
-  // 2. A verified relay joins the run, shifting the run to the unified left
-  //    mark: keyboard focus remains on the callout item and Escape returns
-  //    focus to the surviving unified mark button.
+  // Focus stays on the title when the verified relay joins.
   const relayRow = makeMessage("focus-relay", {
     authorId: VIEWER,
     createdAt: 1792152012,
@@ -2182,81 +2120,7 @@ it("keeps keyboard focus across side changes when a verified relay joins an acti
     }),
   ).toBeVisible();
 
-  // 5. Reverse split: an older peer title shares a unified left mark with a
-  //    live [viewerTitle, relay] arrival; when the relay receives a reply and
-  //    moves inline, the remaining run splits into left + right marks while
-  //    keeping the live callout open, focused on the viewer's title, and
-  //    returning Escape focus to the viewer's right mark.
-  const splitOwner = createRelaySession(null);
-  owners.push(splitOwner);
-  const splitSeed = [
-    makeMessage("split-peer-title", {
-      authorId: PEER,
-      createdAt: 1792152000,
-      content: "Earlier peer thread",
-      threadTitle: true,
-    }),
-  ];
-  view.unmount();
-  const splitView = render(
-    <HarnessView session={splitOwner.session} rows={splitSeed} />,
-  );
-  const splitViewerTitle = makeMessage("split-viewer-title", {
-    authorId: VIEWER,
-    createdAt: 1792152010,
-    content: "Hotfix checklist",
-    threadTitle: true,
-  });
-  const splitRelay = makeMessage("a".repeat(64), {
-    authorId: VIEWER,
-    createdAt: 1792152012,
-    content: "Relayed for Nova\n\nHotfix verified",
-    relayedFrom: {
-      agent: "agent-nova",
-      verified: true,
-      notice: "Relayed for Nova",
-    },
-  });
-  splitView.rerender(
-    <HarnessView
-      session={splitOwner.session}
-      rows={[...splitSeed, splitViewerTitle, splitRelay]}
-    />,
-  );
-  const splitUnifiedMark = screen.getByRole("button", { name: "3 updates" });
-  splitUnifiedMark.focus();
-  fireEvent.keyDown(splitUnifiedMark, { key: "Tab" });
-  const splitViewerItem = within(
-    screen.getByRole("group", { name: "2 new messages" }),
-  ).getByRole("button", {
-    name: /^Open thread: Hotfix checklist by /,
-  });
-  expect(splitViewerItem).toHaveFocus();
-  // Relay gets its first reply and moves inline, splitting the run into two marks.
-  splitView.rerender(
-    <HarnessView
-      session={splitOwner.session}
-      rows={[...splitSeed, splitViewerTitle, { ...splitRelay, replyCount: 1 }]}
-    />,
-  );
-  const splitCallout = screen.getByRole("group", {
-    name: /^New message from /,
-  });
-  expect(splitCallout).toBeVisible();
-  expect(
-    within(splitCallout).getByRole("button", {
-      name: /^Open thread: Hotfix checklist by /,
-    }),
-  ).toHaveFocus();
-  fireEvent.keyDown(document, { key: "Escape" });
-  expect(
-    screen.queryByRole("group", { name: /^New message from / }),
-  ).toBeNull();
-  expect(
-    screen.getByRole("button", { name: /thread: Hotfix checklist$/ }),
-  ).toHaveFocus();
-
-  // 6. Lone live relay leaving a settled mark restores focus to the surviving
+  // 5. A lone relay leaving a settled mark restores focus to the surviving
   //    mark when the relay gets its first reply and moves inline.
   const loneOwner = createRelaySession(null);
   owners.push(loneOwner);
@@ -2268,7 +2132,7 @@ it("keeps keyboard focus across side changes when a verified relay joins an acti
       threadTitle: true,
     }),
   ];
-  splitView.unmount();
+  view.unmount();
   const loneView = render(
     <HarnessView session={loneOwner.session} rows={loneSeed} />,
   );

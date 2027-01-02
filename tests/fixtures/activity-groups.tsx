@@ -717,7 +717,7 @@ function Fixture() {
                     appendLiveRow({
                       authorId: viewer.pubkey,
                       threadTitle: true,
-                      content: "Viewer thread title on right gutter",
+                      content: "Viewer thread title",
                     })
                   }
                 >

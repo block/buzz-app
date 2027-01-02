@@ -18,7 +18,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { isAttachmentOnly } from "./message-grouping";
 import type { GutterRun } from "./message-grouping";
-import { gutterRunRowSide, isVerifiedRelay } from "./activity-groups";
+import { isVerifiedRelay } from "./activity-groups";
 import { shortText } from "../markdown/plain-text";
 import {
   canMinimizeMessage,
@@ -207,16 +207,12 @@ export function useMinimizationFocus({
   focusedMessageId,
   runs,
   expandedActivity,
-  compact,
-  viewer,
 }: {
   scroller: RefObject<HTMLElement | null>;
   kept: ReadonlySet<string>;
   focusedMessageId: string | undefined;
   runs: readonly GutterRun[];
   expandedActivity: ReadonlySet<string>;
-  compact: boolean;
-  viewer: string | undefined;
 }) {
   // Responding can replace the focused control with a compact line or its
   // gutter mark. Restore focus only if the response didn't move it elsewhere.
@@ -244,22 +240,10 @@ export function useMinimizationFocus({
       runId &&
       !run.gutter.some((item) => expandedActivity.has(item.id))
     ) {
-      const side = gutterRunRowSide(run.gutter, row, {
-        compact,
-        viewer,
-      });
-      selector = `[data-gutter-run="${CSS.escape(runId)}"] [data-gutter-side="${side}"]`;
+      selector = `[data-gutter-run="${CSS.escape(runId)}"] [data-gutter-side]`;
     }
     element
       .querySelector<HTMLButtonElement>(selector)
       ?.focus({ preventScroll: true });
-  }, [
-    scroller,
-    kept,
-    focusedMessageId,
-    runs,
-    expandedActivity,
-    compact,
-    viewer,
-  ]);
+  }, [scroller, kept, focusedMessageId, runs, expandedActivity]);
 }

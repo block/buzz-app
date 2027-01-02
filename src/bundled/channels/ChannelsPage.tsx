@@ -35,6 +35,7 @@ import {
 } from "../../features/messages/use-pending-request";
 import { ChannelBody } from "./ChannelBody";
 import { InlineThreadSheet } from "./InlineThreadSheet";
+import { MessagesLeftTour } from "./MessagesLeftTour";
 import {
   canonicalInline,
   type ConversationTarget,
@@ -4173,6 +4174,18 @@ function ChannelWorkspace({
           moveToTab={() => moveInlineToTab(inlineThread)}
           handover={inlineHandover}
           onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
+        />
+      )}
+      {current && (
+        <MessagesLeftTour
+          // Each conversation has its own composer to open above.
+          key={`messages-left:${current.id}`}
+          conversation={conversation}
+          ready={
+            composing &&
+            !inlineThread &&
+            secondary.selectedMain === "conversation"
+          }
         />
       )}
       {current && <LayerReader channelId={current.id} />}

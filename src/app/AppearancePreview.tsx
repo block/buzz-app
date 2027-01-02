@@ -45,7 +45,7 @@ export function AppearancePreview({
             data-message-density={density}
           >
             <div className={styles.messages}>
-              <div className={styles.received}>
+              <div className={styles.message}>
                 <i className={styles.avatar} />
                 <div className={styles.bubble}>
                   <span />
@@ -53,9 +53,12 @@ export function AppearancePreview({
                   <span className={styles.link} />
                 </div>
               </div>
-              <div className={styles.bubble} data-own>
-                <span />
-                <span />
+              <div className={styles.message}>
+                <i className={styles.avatar} />
+                <div className={styles.bubble} data-own>
+                  <span />
+                  <span />
+                </div>
               </div>
             </div>
             <div className={styles.composer}>

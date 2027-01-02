@@ -117,7 +117,7 @@ export function AttachmentImage({
   const previewHeight = knownDimensions ? Math.max(1, height) : height;
   const style = compact
     ? // Percentage padding reserves square tracks in WebKit too, including when
-      // this grid is measured inside the virtualized, right-aligned message row.
+      // this grid is measured inside the virtualized message row.
       fill
       ? { width: "100%", height: "100%", aspectRatio: "auto" }
       : { width: "100%", height: 0, paddingBottom: "100%", aspectRatio: "auto" }

@@ -9,6 +9,7 @@ import { brokerSocket } from "../broker-socket.mjs";
 import { fixtureAliases, fixtureRelayUrl } from "../relay-config.ts";
 import {
   gripTipKey,
+  messagesLeftTourKey,
   sidebarTourKey,
 } from "../../src/bundled/channels/seen-keys.ts";
 import { buildApp } from "./build.mjs";
@@ -255,7 +256,10 @@ const test = base.extend({
           if (this.src.includes("plop.m4a")) window.removalSounds++;
         };
       },
-      { viewer, seenKeys: [sidebarTourKey, gripTipKey] },
+      {
+        viewer,
+        seenKeys: [sidebarTourKey, messagesLeftTourKey, gripTipKey],
+      },
     );
     try {
       await use({

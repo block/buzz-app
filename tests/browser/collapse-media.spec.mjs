@@ -324,77 +324,67 @@ for (const [width, scale] of [
     );
     const { row, append, history } = await openMediaFixture(page, app);
     const viewer = page.getByRole("dialog", { name: "Image viewer" });
-    const report = [];
-    for (const own of [false, true]) {
-      const target = row(
-        append(
-          own ? "A small sent still" : "A small received still",
-          [imageTag("small", 48, 32)],
-          own,
-        ),
-      );
-      const preview = target.locator(mediaPreview);
-      await expect(preview).toHaveAttribute("data-image-ready", "true");
-      await preview.scrollIntoViewIfNeeded();
-      await settle(page, history);
-      const before = {
-        row: await box(rowBody(target)),
-        media: await box(preview),
-      };
-      const hide = button(target, "Hide image");
-      await hoverMessage(target);
-      await expect.poll(() => opacity(hide)).toBe(1);
-      await clickPreviewCenter(page, preview, hide);
-      await expect(viewer).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(viewer).toHaveCount(0);
-      await hoverMessage(target);
-      const toolbar = target.locator("[data-message-actions]:popover-open");
-      await expect(toolbar).toBeVisible();
-      const control = await box(hide);
-      const icon = await box(hide.locator("svg"));
-      const media = await box(preview);
-      const actions = await box(toolbar);
-      report.push({ own, width, scale, media, control, icon, actions });
-      expect(media).toEqual(before.media);
-      expect(await box(rowBody(target))).toEqual(before.row);
-      expect(overlaps(control, actions)).toBe(false);
-      expect(icon.right).toBeLessThanOrEqual(control.right);
-      expect(icon.left).toBeGreaterThanOrEqual(control.left);
-      expect(own ? control.right : media.right).toBeLessThanOrEqual(
-        own ? media.left : control.left,
-      );
-      expect(control.top).toBeCloseTo(media.top, 0);
+    const target = row(append("A small still", [imageTag("small", 48, 32)]));
 
-      await clickPreviewCenter(page, preview, hide, "right");
-      await expect(
-        page.getByRole("menuitem", { name: "Open image" }),
-      ).toBeVisible();
-      await page.keyboard.press("Escape");
-      // A pointer traveling from the preview must also be able to reach the
-      // button on its side while the row is hovered.
-      await hoverMessage(target);
-      await page.mouse.move(
-        media.left + media.width / 2,
-        media.top + media.height / 2,
-      );
-      await page.mouse.move(
-        control.left + control.width / 2,
-        control.top + control.height / 2,
-        { steps: Math.ceil(media.width + control.width) },
-      );
-      await expect.poll(() => opacity(hide)).toBe(1);
-      await hide.click();
-      const show = button(target, "Image");
-      await expect(show).toHaveAttribute("aria-expanded", "false");
-      const hiddenIcon = await box(show.locator("svg"));
-      expect([hiddenIcon.width, hiddenIcon.height]).toEqual([
-        icon.width,
-        icon.height,
-      ]);
-      await show.click();
-      await expect(preview).toBeVisible();
-    }
+    const preview = target.locator(mediaPreview);
+    await expect(preview).toHaveAttribute("data-image-ready", "true");
+    await preview.scrollIntoViewIfNeeded();
+    await settle(page, history);
+    const before = {
+      row: await box(rowBody(target)),
+      media: await box(preview),
+    };
+    const hide = button(target, "Hide image");
+    await hoverMessage(target);
+    await expect.poll(() => opacity(hide)).toBe(1);
+    await clickPreviewCenter(page, preview, hide);
+    await expect(viewer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await hoverMessage(target);
+    const toolbar = target.locator("[data-message-actions]:popover-open");
+    await expect(toolbar).toBeVisible();
+    const control = await box(hide);
+    const icon = await box(hide.locator("svg"));
+    const media = await box(preview);
+    const actions = await box(toolbar);
+    const report = { width, scale, media, control, icon, actions };
+    expect(media).toEqual(before.media);
+    expect(await box(rowBody(target))).toEqual(before.row);
+    expect(overlaps(control, actions)).toBe(false);
+    expect(icon.right).toBeLessThanOrEqual(control.right);
+    expect(icon.left).toBeGreaterThanOrEqual(control.left);
+    expect(media.right).toBeLessThanOrEqual(control.left);
+    expect(control.top).toBeCloseTo(media.top, 0);
+
+    await clickPreviewCenter(page, preview, hide, "right");
+    await expect(
+      page.getByRole("menuitem", { name: "Open image" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    // A pointer traveling from the preview must also be able to reach the
+    // button on its side while the row is hovered.
+    await hoverMessage(target);
+    await page.mouse.move(
+      media.left + media.width / 2,
+      media.top + media.height / 2,
+    );
+    await page.mouse.move(
+      control.left + control.width / 2,
+      control.top + control.height / 2,
+      { steps: Math.ceil(media.width + control.width) },
+    );
+    await expect.poll(() => opacity(hide)).toBe(1);
+    await hide.click();
+    const show = button(target, "Image");
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    const hiddenIcon = await box(show.locator("svg"));
+    expect([hiddenIcon.width, hiddenIcon.height]).toEqual([
+      icon.width,
+      icon.height,
+    ]);
+    await show.click();
+    await expect(preview).toBeVisible();
     await info.attach("small preview geometry", {
       body: JSON.stringify(report),
       contentType: "application/json",
@@ -416,7 +406,6 @@ test("keeps corner placement on wide short and narrow tall previews, including R
     ["wide", 320, 32, false],
     ["tall", 48, 180, true],
     ["small", 48, 32, false],
-    ["small", 48, 32, true],
   ]) {
     const target = row(
       append(`A ${name} still`, [imageTag(name, width, height)], own),
@@ -438,9 +427,7 @@ test("keeps corner placement on wide short and narrow tall previews, including R
     const control = await box(hide);
     report.push({ name, own, media, control });
     if (name === "small") {
-      expect(own ? media.right : control.right).toBeLessThanOrEqual(
-        own ? control.left : media.left,
-      );
+      expect(control.right).toBeLessThanOrEqual(media.left);
       expect(control.top).toBeCloseTo(media.top, 0);
     } else {
       expect(media.right - control.right).toBeGreaterThan(0);

@@ -348,7 +348,9 @@ if that desktop app is up and running.
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste
   as plain text, keep the copied text instead.
-- **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
+- **Messages.** On desktop, everyone's messages start on the left, yours
+  included; no setting moves yours to the right.
+  Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a

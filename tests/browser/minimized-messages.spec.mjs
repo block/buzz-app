@@ -65,7 +65,7 @@ test("a Solo gutter tray opens an existing thread but expands a reply-free title
   await page.keyboard.press("Escape");
   const history = page.getByRole("region", { name: "Channel message history" });
   await virtuaIdle(page, history);
-  await hoverRow(page, button("2 updates"), history);
+  await hoverRow(page, button("3 updates"), history);
   await button(/Show message: .*Second thread title/).click();
   const line = button(/Message by .*Second thread title/);
   await expect(line).toBeFocused();

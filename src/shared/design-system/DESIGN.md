@@ -102,11 +102,9 @@ The rail gives the host's file and audio cards, and every card a plugin's
 renderer draws, the same small slot: 58px tall at the default text size,
 growing with it, and `min(100%, 24rem)` wide, set once as `--rail-small-height`
 and `--rail-small-width` on the rail. The slot clips whatever draws past it.
-Under the viewer's own bubble the cards end at its edge, as the bubble does; a
-row too wide to fit starts at its first card and scrolls. Compact mode and the
-composer start them at the start edge. In the composer, a draft's link cards
-follow its attachments in one row, which keeps its images and videos as
-compact tiles.
+The cards start at the message's start edge, whoever sent it; a row too wide to
+fit scrolls. In the composer, a draft's link cards follow its attachments in
+one row, which keeps its images and videos as compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
 In a sent message, a card with its row to itself grows up to 40rem, or the
@@ -138,8 +136,8 @@ the only rail card with two.
 A sent message's photos, with any videos among them, sit in a masonry box
 15rem (`--rail-large-height`) tall, whatever the column's width. When they
 all fit at that height, with a little squeeze allowed, they take one row at
-their own widths, which never stretches: a short row ends at the start edge,
-or at the end edge under the viewer's own bubble. Otherwise they take two rows
+their own widths, which never stretches: a short row keeps to the start
+edge. Otherwise they take two rows
 that share the height, each justified to the column. Every tile keeps its
 photo's shape held between 0.6 and 2 and crops to it, so the box is its final
 size on the first frame and never moves as pictures load. Photos that don't
@@ -173,6 +171,10 @@ shipped. It never opens over a modal, so a tour is never a modal itself. Call
 `end` when the person finishes or closes it, and Seen remembers it. A replay
 the person asks for, such as from search, calls `end` too, and takes over an
 automatic copy that's already open rather than opening a second one.
+
+One that can float over a conversation passes
+[`coverReading`](../../features/messages/use-reading.ts) as its `Tour`'s `ref`,
+so messages behind it stay unread until it moves or closes.
 
 Hints that appear only when someone points at or focuses a control don't take
 a turn. Neither does anything the person opened, such as replaying a tour from

@@ -41,175 +41,147 @@ const above = (actions) =>
     .toBe(true);
 // Browser-only: measured space, real top-layer hit testing, and responsive
 // placement cannot be established in a DOM emulator.
-for (const own of [true, false]) {
-  test(`actions stay above ${own ? "own" : "received"} bubbles across pane sizes`, async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    const first = app.append("primary", "alpha", "Short", true, own);
-    const event = app.append("primary", "alpha", "Hi", true, own);
-    const row = page.locator(
-      `[data-channel-timeline] [data-message-id="${event.id}"]`,
-    );
-    const actions = actionsFor(row);
-    await expect(row.locator("[data-stack-previous]")).toBeVisible();
-    await settle(page);
-    // Enter the row's empty side before any bubble hover, then after reveal.
-    const whitespace = await row.evaluate((node) => {
-      const rect = node.getBoundingClientRect();
-      const bubble = node
-        .querySelector("[data-message-action-anchor]")
-        .getBoundingClientRect();
-      return {
-        x:
-          bubble.left - rect.left > rect.right - bubble.right
-            ? (rect.left + bubble.left) / 2
-            : (bubble.right + rect.right) / 2,
-        y: bubble.top + bubble.height / 2,
-      };
-    });
-    await page.mouse.move(whitespace.x, whitespace.y);
-    await hidden(actions);
-    await hoverMessage(row);
-    await shown(actions);
-    await page.mouse.move(whitespace.x, whitespace.y);
-    await hidden(actions);
-    // The first row's wider byline must not pull its short bubble off the
-    // continuation's edge. This needs rendered layout, not DOM-only coverage.
-    await expect
-      .poll(async () => {
-        const firstBubble = await page
-          .locator(
-            `[data-channel-timeline] [data-message-id="${first.id}"] [data-message-action-anchor]`,
-          )
-          .boundingBox();
-        const nextBubble = await row
-          .locator("[data-message-action-anchor]")
-          .boundingBox();
-        return Math.abs(
-          own
-            ? firstBubble.x +
-                firstBubble.width -
-                nextBubble.x -
-                nextBubble.width
-            : firstBubble.x - nextBubble.x,
-        );
-      })
-      .toBeLessThan(1);
-    for (const mode of ["light", "dark"]) {
-      await page.locator("html").evaluate((node, mode) => {
-        node.dataset.colorMode = mode;
-      }, mode);
-      for (const direction of ["ltr", "rtl"]) {
-        await row.evaluate((node, direction) => {
-          node.dir = direction;
-        }, direction);
-        await page.mouse.move(0, 0);
-        await hidden(actions);
-        await expect(row.locator("[data-layout]")).not.toHaveAttribute(
-          "data-actions-revealed",
-          "",
-        );
-        const bubble = row.locator("[data-message-action-anchor]");
-        const restingFill = await bubble.evaluate(
-          (node) => getComputedStyle(node).backgroundColor,
-        );
-        await row.getByText("Hi", { exact: true }).hover();
-        await above(actions);
-        await expect(bubble).not.toHaveCSS("background-color", restingFill);
-        await animationsSettled(actions);
-        // A slow diagonal from a short bubble must reach both toolbar ends.
-        for (const label of ["Add reaction", "More message actions"]) {
-          await hoverMessage(row);
-          const button = await actions
-            .getByRole("button", { name: label, exact: true })
-            .boundingBox();
-          await page.mouse.move(
-            button.x + button.width / 2,
-            button.y + button.height / 2,
-            { steps: 30 },
-          );
-          await shown(actions);
-        }
-        // The route to a wider toolbar retains an active hover only. It must
-        // neither summon actions on its own nor catch clicks beneath it.
-        const path = await actions.evaluate((bar) => {
-          const bubble = bar
-            .closest("[data-layout]")
-            .querySelector("[data-message-action-anchor]")
-            .getBoundingClientRect();
-          const toolbar = bar.getBoundingClientRect();
-          const row = bar.closest("[data-layout]").getBoundingClientRect();
-          const y = bubble.top + bubble.height / 2;
-          const fraction =
-            (y - toolbar.bottom) / (bubble.bottom - toolbar.bottom);
-          const left = toolbar.left + (bubble.left - toolbar.left) * fraction;
-          const right =
-            toolbar.right + (bubble.right - toolbar.right) * fraction;
-          return {
-            x:
-              toolbar.left < bubble.left
-                ? (Math.max(left, row.left) + bubble.left) / 2
-                : (bubble.right + Math.min(right, row.right)) / 2,
-            y,
-          };
-        });
-        await page.mouse.move(0, 0);
-        await hidden(actions);
-        await page.mouse.move(path.x, path.y);
-        await hidden(actions);
-        // This point can also cross an avatar. Leave its preview before
-        // targeting the bubble beneath the interactive portal.
-        await page.mouse.move(0, 0);
-        await expect(
-          page.getByRole("dialog", { name: /profile preview$/ }),
-        ).toBeHidden();
-        await hoverMessage(row);
-        await shown(actions);
-        await page.mouse.move(path.x, path.y, { steps: 10 });
-        await shown(actions);
-        expect(
-          await actions.evaluate(
-            (bar, point) =>
-              bar.contains(document.elementFromPoint(point.x, point.y)),
-            path,
-          ),
-        ).toBe(false);
-      }
-    }
-    await row.evaluate((node) => {
-      node.dir = "ltr";
-    });
-    await page.setViewportSize({ width: 390, height: 950 });
-    await settle(page);
-    await row.getByText("Hi", { exact: true }).hover();
-    await above(actions);
-    await expect(actions).not.toHaveCSS("box-shadow", "none");
-    await expect(actions).not.toHaveCSS("backdrop-filter", "none");
-    // Park the pointer first: after the resize, its narrow-pane position can
-    // land on a sidebar activity badge whose hover popover covers the row.
-    await page.mouse.move(0, 0);
-    await page.setViewportSize({ width: 1000, height: 1200 });
-    await page.locator("html").evaluate((node) => {
-      node.style.setProperty("--buzz-text-scale", "2");
-    });
-    await settle(page);
-    await row.getByText("Hi", { exact: true }).hover();
-    await above(actions);
-    const menu = actions.getByRole("button", { name: "More message actions" });
-    await menu.focus();
-    await menu.press("Enter");
-    await expect(page.getByRole("menu")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(menu).toBeFocused();
-    await page.locator("html").evaluate((node) => {
-      node.style.removeProperty("--buzz-text-scale");
-    });
-    await page.setViewportSize({ width: 1440, height: 950 });
-    await above(actions);
+test("actions stay above grouped bubbles across pane sizes", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  app.append("primary", "alpha", "Short", true, true);
+  const event = app.append("primary", "alpha", "Hi", true, true);
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  const actions = actionsFor(row);
+  await expect(row.locator("[data-stack-previous]")).toBeVisible();
+  await settle(page);
+  // Enter the row's empty side before any bubble hover, then after reveal.
+  const whitespace = await row.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const bubble = node
+      .querySelector("[data-message-action-anchor]")
+      .getBoundingClientRect();
+    return {
+      x: (bubble.right + rect.right) / 2,
+      y: bubble.top + bubble.height / 2,
+    };
   });
-}
+  await page.mouse.move(whitespace.x, whitespace.y);
+  await hidden(actions);
+  await hoverMessage(row);
+  await shown(actions);
+  await page.mouse.move(whitespace.x, whitespace.y);
+  await hidden(actions);
+  for (const mode of ["light", "dark"]) {
+    await page.locator("html").evaluate((node, mode) => {
+      node.dataset.colorMode = mode;
+    }, mode);
+    for (const direction of ["ltr", "rtl"]) {
+      await row.evaluate((node, direction) => {
+        node.dir = direction;
+      }, direction);
+      await page.mouse.move(0, 0);
+      await hidden(actions);
+      await expect(row.locator("[data-layout]")).not.toHaveAttribute(
+        "data-actions-revealed",
+        "",
+      );
+      const bubble = row.locator("[data-message-action-anchor]");
+      const restingFill = await bubble.evaluate(
+        (node) => getComputedStyle(node).backgroundColor,
+      );
+      await row.getByText("Hi", { exact: true }).hover();
+      await above(actions);
+      await expect(bubble).not.toHaveCSS("background-color", restingFill);
+      await animationsSettled(actions);
+      // A slow diagonal from a short bubble must reach both toolbar ends.
+      for (const label of ["Add reaction", "More message actions"]) {
+        await hoverMessage(row);
+        const button = await actions
+          .getByRole("button", { name: label, exact: true })
+          .boundingBox();
+        await page.mouse.move(
+          button.x + button.width / 2,
+          button.y + button.height / 2,
+          { steps: 30 },
+        );
+        await shown(actions);
+      }
+      // The route to a wider toolbar retains an active hover only. It must
+      // neither summon actions on its own nor catch clicks beneath it.
+      const path = await actions.evaluate((bar) => {
+        const bubble = bar
+          .closest("[data-layout]")
+          .querySelector("[data-message-action-anchor]")
+          .getBoundingClientRect();
+        const toolbar = bar.getBoundingClientRect();
+        const row = bar.closest("[data-layout]").getBoundingClientRect();
+        const y = bubble.top + bubble.height / 2;
+        const fraction =
+          (y - toolbar.bottom) / (bubble.bottom - toolbar.bottom);
+        const left = toolbar.left + (bubble.left - toolbar.left) * fraction;
+        const right = toolbar.right + (bubble.right - toolbar.right) * fraction;
+        return {
+          x:
+            toolbar.left < bubble.left
+              ? (Math.max(left, row.left) + bubble.left) / 2
+              : (bubble.right + Math.min(right, row.right)) / 2,
+          y,
+        };
+      });
+      await page.mouse.move(0, 0);
+      await hidden(actions);
+      await page.mouse.move(path.x, path.y);
+      await hidden(actions);
+      // This point can also cross an avatar. Leave its preview before
+      // targeting the bubble beneath the interactive portal.
+      await page.mouse.move(0, 0);
+      await expect(
+        page.getByRole("dialog", { name: /profile preview$/ }),
+      ).toBeHidden();
+      await hoverMessage(row);
+      await shown(actions);
+      await page.mouse.move(path.x, path.y, { steps: 10 });
+      await shown(actions);
+      expect(
+        await actions.evaluate(
+          (bar, point) =>
+            bar.contains(document.elementFromPoint(point.x, point.y)),
+          path,
+        ),
+      ).toBe(false);
+    }
+  }
+  await row.evaluate((node) => {
+    node.dir = "ltr";
+  });
+  await page.setViewportSize({ width: 390, height: 950 });
+  await settle(page);
+  await row.getByText("Hi", { exact: true }).hover();
+  await above(actions);
+  await expect(actions).not.toHaveCSS("box-shadow", "none");
+  await expect(actions).not.toHaveCSS("backdrop-filter", "none");
+  // Park the pointer first: after the resize, its narrow-pane position can
+  // land on a sidebar activity badge whose hover popover covers the row.
+  await page.mouse.move(0, 0);
+  await page.setViewportSize({ width: 1000, height: 1200 });
+  await page.locator("html").evaluate((node) => {
+    node.style.setProperty("--buzz-text-scale", "2");
+  });
+  await settle(page);
+  await row.getByText("Hi", { exact: true }).hover();
+  await above(actions);
+  const menu = actions.getByRole("button", { name: "More message actions" });
+  await menu.focus();
+  await menu.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await page.locator("html").evaluate((node) => {
+    node.style.removeProperty("--buzz-text-scale");
+  });
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await above(actions);
+});
 
 // Browser-only: whether a bubble's top has scrolled past the history's edge is
 // measured layout, and the reveal races the toolbar's next positioning frame.
@@ -338,188 +310,182 @@ test("actions clear a short received message's name and stay reachable beside it
   ).toBeVisible();
 });
 
-for (const own of [false, true]) {
-  test(`captioned ${own ? "own" : "received"} attachments keep their actions reachable`, async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    const event = app.append(
-      "primary",
-      "alpha",
-      "A caption\nwith three lines\n[Caption reference](https://example.com/caption)",
-      true,
-      own,
-      undefined,
-      undefined,
+test("captioned attachments keep their actions reachable", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const event = app.append(
+    "primary",
+    "alpha",
+    "A caption\nwith three lines\n[Caption reference](https://example.com/caption)",
+    true,
+    false,
+    undefined,
+    undefined,
+    [
       [
-        [
-          "imeta",
-          "url https://fixture.test/report.pdf",
-          "m application/pdf",
-          "filename report.pdf",
-        ],
+        "imeta",
+        "url https://fixture.test/report.pdf",
+        "m application/pdf",
+        "filename report.pdf",
       ],
-    );
-    const row = page.locator(
-      `[data-channel-timeline] [data-message-id="${event.id}"]`,
-    );
-    const attachment = row.locator("[data-message-attachments] > *").first();
-    const caption = row.locator("[data-message-action-anchor]").first();
-    const actions = actionsFor(row);
-    await expect(attachment).toBeVisible();
-    await settle(page);
-    await attachment.hover();
-    await shown(actions);
-    await above(actions);
-    await animationsSettled(actions);
-    const target = actions.getByRole("button", {
-      name: "More message actions",
-    });
-    const button = await target.boundingBox();
-    // Travel from the attachment through its caption to the shared toolbar.
-    await page.mouse.move(
-      button.x + button.width / 2,
-      button.y + button.height / 2,
-      { steps: 30 },
-    );
-    await shown(actions);
-    const anchored = await actions.evaluate((bar) =>
-      bar.getBoundingClientRect().toJSON(),
-    );
-    await target.click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    // Opening the menu replays the bar's entry animation, which animates its
-    // gap; the bar returns to its resting width and place a frame after it.
-    await expect
-      .poll(() =>
-        actions.evaluate((bar) => bar.getBoundingClientRect().toJSON()),
-      )
-      .toEqual(anchored);
-    // The open menu's backdrop owns this point; use real pointer travel rather
-    // than asking Playwright to hover the intentionally covered caption.
-    const coveredCaption = await caption.boundingBox();
-    await page.mouse.move(
-      coveredCaption.x + coveredCaption.width / 2,
-      coveredCaption.y + coveredCaption.height / 2,
-    );
-    expect(
-      await actions.evaluate((bar) => bar.getBoundingClientRect().toJSON()),
-    ).toEqual(anchored);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    // Caption and attachment hover share one stable above-message location.
-    await page.mouse.click(0, 0);
-    await caption.hover();
-    await shown(actions);
-    await above(actions);
-    await page.mouse.move(0, 0);
-    await page.setViewportSize({ width: 390, height: 950 });
-    await settle(page);
-    await attachment.hover();
-    await shown(actions);
-    await above(actions);
-    await animationsSettled(actions);
-    const reference = row.getByRole("link", { name: "Caption reference" });
-    // The hovered media's toolbar must not take hits from the caption above it.
-    expect(
-      await reference.evaluate((node) => {
-        const rect = node.getClientRects()[0];
-        return node.contains(
-          document.elementFromPoint(
-            rect.x + rect.width / 2,
-            rect.y + rect.height / 2,
-          ),
-        );
-      }),
-    ).toBe(true);
-    await reference.evaluate((node) =>
-      node.addEventListener(
-        "click",
-        (event) => {
-          event.preventDefault();
-          node.dataset.clicked = "true";
-        },
-        { once: true },
-      ),
-    );
-    await reference.click();
-    await expect(reference).toHaveAttribute("data-clicked", "true");
-    await page
-      .getByRole("textbox", { name: "Message #Alpha", exact: true })
-      .click();
-    const captionBox = await caption.boundingBox();
-    const attachmentBox = await attachment.boundingBox();
-    // Use the interior beside the shorter caption, clear of Chromium's
-    // fractional hit-test expansion at the tiny inter-block margin.
-    const contentGap = {
-      x: own
-        ? (attachmentBox.x + captionBox.x) / 2
-        : (captionBox.x +
-            captionBox.width +
-            attachmentBox.x +
-            attachmentBox.width) /
-          2,
-      y: captionBox.y + captionBox.height / 2,
-    };
-    expect(
-      await row.evaluate((node, point) => {
-        const hit = document.elementFromPoint(point.x, point.y);
-        return (
-          node.contains(hit) &&
-          !!hit?.closest("[data-message-payload]") &&
-          !hit.closest(
-            "[data-message-action-anchor], [data-message-attachments] > *",
-          )
-        );
-      }, contentGap),
-    ).toBe(true);
-    // A gap cannot activate actions, but must retain them after media hover.
-    await page.mouse.move(contentGap.x, contentGap.y);
-    await hidden(actions);
-    await attachment.hover();
-    await shown(actions);
-    await page.mouse.move(contentGap.x, contentGap.y, { steps: 10 });
-    await shown(actions);
-    // Leave both the content and its route to the wider toolbar. Returning to
-    // the content gap alone must not reactivate actions.
-    const raised = await actions.boundingBox();
-    const outside = {
-      x: own
-        ? Math.min(captionBox.x, attachmentBox.x, raised.x) - 4
-        : Math.max(
-            captionBox.x + captionBox.width,
-            attachmentBox.x + attachmentBox.width,
-            raised.x + raised.width,
-          ) + 4,
-      y: contentGap.y,
-    };
-    await page.mouse.move(outside.x, outside.y, { steps: 10 });
-    await hidden(actions);
-    await page.mouse.move(contentGap.x, contentGap.y);
-    await hidden(actions);
-    await attachment.hover();
-    await shown(actions);
-    await page.mouse.move(contentGap.x, contentGap.y, { steps: 10 });
-    await shown(actions);
-    const raisedButton = await target.boundingBox();
-    await page.mouse.move(
-      raisedButton.x + raisedButton.width / 2,
-      raisedButton.y + raisedButton.height / 2,
-      { steps: 30 },
-    );
-    await shown(actions);
-    await target.click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await page.mouse.move(contentGap.x, contentGap.y);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(target).toBeFocused();
-    await shown(actions);
-    await page.mouse.move(contentGap.x, contentGap.y + 1);
-    await shown(actions);
+    ],
+  );
+  const row = page.locator(
+    `[data-channel-timeline] [data-message-id="${event.id}"]`,
+  );
+  const attachment = row.locator("[data-message-attachments] > *").first();
+  const caption = row.locator("[data-message-action-anchor]").first();
+  const actions = actionsFor(row);
+  await expect(attachment).toBeVisible();
+  await settle(page);
+  await attachment.hover();
+  await shown(actions);
+  await above(actions);
+  await animationsSettled(actions);
+  const target = actions.getByRole("button", {
+    name: "More message actions",
   });
-}
+  const button = await target.boundingBox();
+  // Travel from the attachment through its caption to the shared toolbar.
+  await page.mouse.move(
+    button.x + button.width / 2,
+    button.y + button.height / 2,
+    { steps: 30 },
+  );
+  await shown(actions);
+  const anchored = await actions.evaluate((bar) =>
+    bar.getBoundingClientRect().toJSON(),
+  );
+  await target.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  // Opening the menu replays the bar's entry animation, which animates its
+  // gap; the bar returns to its resting width and place a frame after it.
+  await expect
+    .poll(() => actions.evaluate((bar) => bar.getBoundingClientRect().toJSON()))
+    .toEqual(anchored);
+  // The open menu's backdrop owns this point; use real pointer travel rather
+  // than asking Playwright to hover the intentionally covered caption.
+  const coveredCaption = await caption.boundingBox();
+  await page.mouse.move(
+    coveredCaption.x + coveredCaption.width / 2,
+    coveredCaption.y + coveredCaption.height / 2,
+  );
+  expect(
+    await actions.evaluate((bar) => bar.getBoundingClientRect().toJSON()),
+  ).toEqual(anchored);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  // Caption and attachment hover share one stable above-message location.
+  await page.mouse.click(0, 0);
+  await caption.hover();
+  await shown(actions);
+  await above(actions);
+  await page.mouse.move(0, 0);
+  await page.setViewportSize({ width: 390, height: 950 });
+  await settle(page);
+  await attachment.hover();
+  await shown(actions);
+  await above(actions);
+  await animationsSettled(actions);
+  const reference = row.getByRole("link", { name: "Caption reference" });
+  // The hovered media's toolbar must not take hits from the caption above it.
+  expect(
+    await reference.evaluate((node) => {
+      const rect = node.getClientRects()[0];
+      return node.contains(
+        document.elementFromPoint(
+          rect.x + rect.width / 2,
+          rect.y + rect.height / 2,
+        ),
+      );
+    }),
+  ).toBe(true);
+  await reference.evaluate((node) =>
+    node.addEventListener(
+      "click",
+      (event) => {
+        event.preventDefault();
+        node.dataset.clicked = "true";
+      },
+      { once: true },
+    ),
+  );
+  await reference.click();
+  await expect(reference).toHaveAttribute("data-clicked", "true");
+  await page
+    .getByRole("textbox", { name: "Message #Alpha", exact: true })
+    .click();
+  const captionBox = await caption.boundingBox();
+  const attachmentBox = await attachment.boundingBox();
+  // Use the interior beside the shorter caption, clear of Chromium's
+  // fractional hit-test expansion at the tiny inter-block margin.
+  const contentGap = {
+    x:
+      (captionBox.x +
+        captionBox.width +
+        attachmentBox.x +
+        attachmentBox.width) /
+      2,
+    y: captionBox.y + captionBox.height / 2,
+  };
+  expect(
+    await row.evaluate((node, point) => {
+      const hit = document.elementFromPoint(point.x, point.y);
+      return (
+        node.contains(hit) &&
+        !!hit?.closest("[data-message-payload]") &&
+        !hit.closest(
+          "[data-message-action-anchor], [data-message-attachments] > *",
+        )
+      );
+    }, contentGap),
+  ).toBe(true);
+  // A gap cannot activate actions, but must retain them after media hover.
+  await page.mouse.move(contentGap.x, contentGap.y);
+  await hidden(actions);
+  await attachment.hover();
+  await shown(actions);
+  await page.mouse.move(contentGap.x, contentGap.y, { steps: 10 });
+  await shown(actions);
+  // Leave both the content and its route to the wider toolbar. Returning to
+  // the content gap alone must not reactivate actions.
+  const raised = await actions.boundingBox();
+  const outside = {
+    x:
+      Math.max(
+        captionBox.x + captionBox.width,
+        attachmentBox.x + attachmentBox.width,
+        raised.x + raised.width,
+      ) + 4,
+    y: contentGap.y,
+  };
+  await page.mouse.move(outside.x, outside.y, { steps: 10 });
+  await hidden(actions);
+  await page.mouse.move(contentGap.x, contentGap.y);
+  await hidden(actions);
+  await attachment.hover();
+  await shown(actions);
+  await page.mouse.move(contentGap.x, contentGap.y, { steps: 10 });
+  await shown(actions);
+  const raisedButton = await target.boundingBox();
+  await page.mouse.move(
+    raisedButton.x + raisedButton.width / 2,
+    raisedButton.y + raisedButton.height / 2,
+    { steps: 30 },
+  );
+  await shown(actions);
+  await target.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.mouse.move(contentGap.x, contentGap.y);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(target).toBeFocused();
+  await shown(actions);
+  await page.mouse.move(contentGap.x, contentGap.y + 1);
+  await shown(actions);
+});
 
 // Browser-only: top-layer painting/hit testing across containment, real scrolling,
 // and stable header geometry cannot be established in jsdom.

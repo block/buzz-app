@@ -308,7 +308,6 @@ export const ThreadReplyList = memo(function ThreadReplyList({
                   session={session}
                   profiles={profiles}
                   agentPubkeys={agentPubkeys}
-                  viewer={session.viewer}
                   expanded={openHistory}
                   onToggle={toggleGroup}
                   onReveal={(target) => {

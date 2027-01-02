@@ -292,9 +292,6 @@
 .message[data-layout="continuation"] {
   gap: var(--space-2);
 }
-.message[data-viewer-message] {
-  flex-direction: row-reverse;
-}
 .message[data-layout="continuation"] {
   padding-block: var(--space-half);
 }
@@ -327,9 +324,9 @@
   flex: 1;
   min-width: 0;
 }
-/* Long bubbles stop 32px before the opposite avatar's visible inner edge.
-   Avatars sit --message-avatar-offset from their body, including the wider
-   timeline gutter. */
+/* Long bubbles end an avatar column and 32px short of the end edge, so lines
+   stay readable and rows keep a ragged end. Avatars sit --message-avatar-offset
+   from their body, including the wider timeline gutter. */
 .message:has(> .messageGutter) > .messageBody {
   /* The rem-based clearance grows with enlarged text; keep a readable floor. */
   max-width: max(
@@ -348,12 +345,6 @@
 }
 .message:where([data-full-width]):has(> .messageGutter) > .messageBody {
   max-width: none;
-}
-.message[data-viewer-message] > .messageBody {
-  flex: 0 1 auto;
-  width: fit-content;
-  margin-inline-start: auto;
-  text-align: start;
 }
 .byline {
   display: flex;
@@ -2450,9 +2441,6 @@ button.mediaPreview {
 .text:not(p) > :has(+ .edited:last-child) {
   margin-bottom: var(--space-1);
 }
-.message[data-viewer-message] .messagePayload > .edited {
-  text-align: end;
-}
 
 .membership {
   position: relative;
@@ -2723,10 +2711,10 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
 .replyBranchSummary > button > [class~="buzz-button-label"] {
   flex-wrap: wrap;
 }
-/* Replies indent from both edges, so a reply on either side reads as nested. */
+/* Replies indent from the start edge only and share the thread's end edge. */
 .replyBranchPanel {
   position: relative;
-  padding-inline: var(--reply-indent);
+  padding-inline-start: var(--reply-indent);
 }
 /* A wide hit area centred on the thread line folds the branch. */
 .replyBranchCollapse {
@@ -2788,7 +2776,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
    reply's. Activity that continues the reply's group ends it with the
    reply's avatar, so there the hook lands on that one. */
 .replyItem {
-  anchor-scope: --reply-avatar, --reply-edge;
+  anchor-scope: --reply-avatar;
 }
 :where(.replyBranchMessage)
   .messageAvatar:not(
@@ -2815,95 +2803,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   > .audienceAvatar:first-child {
   anchor-name: --reply-avatar, --reply-branch-avatar;
 }
-/* A hook from the opposite side stops at the bubble, preview or attachment
-   beside the avatar. Compact rows use the byline. Nested agents lines leave
-   the edge to the bubble. An agents line that is open, or shows its time, spans
-   its whole entry.
-   A relayed line has no avatar for the hook to turn at, so its open body is
-   left out and the row shows only the line, open or closed. */
-:where(
-  .replyItem
-    .messageContent:not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *
-    )
-    > .messageHeader
-    > .byline
-) {
-  width: fit-content;
-  max-width: 100%;
-}
-:where(
-  html[data-message-density="compact"]
-    .replyItem
-    .messageContent:not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *
-    )
-    > .messageHeader
-    > .byline,
-  html:not([data-message-density="compact"])
-    .replyItem
-    .messageContent
-    > :is(.messagePayload, .messageBubble):not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *
-    ),
-  html:not([data-message-density="compact"])
-    .replyItem
-    .messageContent
-    > .messagePayload:not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *
-    )
-    > .messageBubble,
-  html:not([data-message-density="compact"])
-    .replyItem
-    .messageContent
-    > .messagePayload:not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *,
-      :has(> .messageBubble)
-    )
-    > :is([data-link-previews], [data-large-rail], [data-message-attachments])
-    > :first-child,
-  html:not([data-message-density="compact"])
-    .replyItem
-    .messageContent
-    > .messagePayload:not(
-      [data-message-activity] *,
-      .messageBubble *,
-      .audienceRow *,
-      .relayedRow *,
-      [data-viewer-message] *,
-      :has(> .messageBubble)
-    )
-    > .messageAttachments
-    > :first-child
-    .imageGrid
-    > :first-child,
-  .replyItem
-    .audienceEntry:not(:has(> .audienceTime, > .audiencePanel))
-    > .audienceLine:not([data-message-activity] *, .messageBubble *),
-  .replyItem
-    .audienceEntry:has(> .audienceTime, > .audiencePanel):not(
-      [data-message-activity] *,
-      .messageBubble *
-    )
-) {
-  anchor-name: --reply-edge;
-}
-/* Both properties, here and below: without the scope, every hook would find
+/* Both properties: without the scope, every hook would find
    the last reply's anchors in the whole thread. */
 @supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
   .replyBranchPanel > ol > .replyItem::before {
@@ -3040,176 +2940,6 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   border-inline-start: 1px solid var(--border-message-thread);
   pointer-events: none;
 }
-/* A branch started by the viewer sits on the right, so its spine, hooks
-   and summary mirror to stay beside the avatar that started it. The summary
-   follows the whole message, or sits inside a row that places it. */
-[data-message-id] > [data-viewer-message] ~ .replyBranchSummary,
-.replyBranch:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchSummary {
-  display: flex;
-  justify-content: flex-end;
-  /* Clears the avatar of the message that started the branch. */
-  margin-inline: 0 calc(var(--size-message-avatar) + var(--space-2));
-}
-.replyBranch[data-open="true"]:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchMessage::after {
-  inset-inline: auto var(--reply-spine-offset);
-  border-inline-start: 0;
-  border-inline-end: 1px solid var(--border-message-thread);
-}
-.replyBranch:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchPanel
-  > .replyBranchCollapse {
-  inset-inline: auto calc(var(--reply-spine-offset) - var(--space-2));
-}
-.replyBranch:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchPanel
-  > ol
-  > .replyItem::before {
-  inset-inline: auto calc(var(--reply-spine-offset) - var(--reply-indent));
-  border-inline-start: 0;
-  border-inline-end: 1px solid var(--border-message-thread);
-  border-end-start-radius: 0;
-  border-end-end-radius: var(--radius-control);
-}
-@supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
-  .replyBranch:has(
-      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem::before {
-    inset-inline-start: calc(anchor(--reply-avatar end, 100%) + var(--space-1));
-  }
-}
-.replyBranch:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  )
-  > .replyBranchPanel
-  > ol
-  > .replyItem:not(:last-child)::after {
-  inset-inline: auto calc(var(--reply-spine-offset) - var(--reply-indent));
-  border-inline-start: 0;
-  border-inline-end: 1px solid var(--border-message-thread);
-}
-
-/* A reply on the other side of the branch has its avatar out of reach behind
-   its bubble, so the hook curves in at the avatar's height and stops short of
-   the bubble's near edge. */
-@supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
-  .replyBranch:not(
-      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:has(
-      > .replyBranch
-        > .replyBranchMessage
-        > [data-message-id]
-        > [data-viewer-message]
-    )::before,
-  .replyBranch:has(
-      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:not(
-      :has(
-        > .replyBranch
-          > .replyBranchMessage
-          > [data-message-id]
-          > [data-viewer-message]
-      )
-    )::before {
-    /* The inset that leaves the hook no width, so a row with no bubble to
-       find shows only the line. */
-    --reply-hook-closed: calc(
-      100% +
-      var(--reply-indent) -
-      var(--reply-spine-offset) -
-      var(--space-1) -
-      1px
-    );
-  }
-  .replyBranch:not(
-      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:has(
-      > .replyBranch
-        > .replyBranchMessage
-        > [data-message-id]
-        > [data-viewer-message]
-    )::before {
-    inset-inline-end: calc(
-      anchor(--reply-edge start, var(--reply-hook-closed)) +
-      var(--space-1)
-    );
-  }
-  .replyBranch:has(
-      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:not(
-      :has(
-        > .replyBranch
-          > .replyBranchMessage
-          > [data-message-id]
-          > [data-viewer-message]
-      )
-    )::before {
-    inset-inline-start: calc(
-      anchor(--reply-edge end, var(--reply-hook-closed)) +
-      var(--space-1)
-    );
-  }
-}
-/* Browsers without scoped anchor positioning cannot find the bubble, so the
-   line runs straight past the whole reply. */
-@supports not (
-    (anchor-name: --reply-avatar) and
-    (anchor-scope: --reply-avatar)
-  ) {
-  .replyBranch:not(
-      :has(> .replyBranchMessage > [data-message-id] > [data-viewer-message])
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:has(
-      > .replyBranch
-        > .replyBranchMessage
-        > [data-message-id]
-        > [data-viewer-message]
-    )::before,
-  .replyBranch:has(
-      > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-    )
-    > .replyBranchPanel
-    > ol
-    > .replyItem:not(
-      :has(
-        > .replyBranch
-          > .replyBranchMessage
-          > [data-message-id]
-          > [data-viewer-message]
-      )
-    )::before {
-    inset-block-end: 0;
-    border-block-end: 0;
-    border-end-start-radius: 0;
-    border-end-end-radius: 0;
-  }
-}
 
 /* Bound visual indentation without limiting reply ancestry. */
 .replyBranch[data-depth="6"] {
@@ -3249,13 +2979,6 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     --reply-indent: 0px;
     --reply-spine-offset: calc(0px - var(--space-3));
     --reply-spine-start: 0px;
-  }
-  /* The end padding is a step narrower, so a right-side spine keeps the same
-     inset from the edge as a left-side one. */
-  .replyBranch[data-depth="0"]:has(
-    > .replyBranchMessage > [data-message-id] > [data-viewer-message]
-  ) {
-    --reply-spine-offset: calc(0px - var(--space-2));
   }
 }
 
@@ -3896,11 +3619,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
 }
 
-/* A wide byline must not pull a short own bubble away from its avatar. */
-.message[data-viewer-message] :is(.messagePayload, .messageBubble) {
-  margin-inline-start: auto;
-}
-
 /* Percentage-sized media needs a definite available width, unlike text bubbles. */
 .messagePayload[data-attachments] {
   width: 100%;
@@ -3993,10 +3711,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
   user-select: none;
-}
-.message[data-viewer-message] .messageAvatar {
-  right: auto;
-  left: calc(100% + var(--message-avatar-offset));
 }
 .messageBubble > :is(.text, .plainText),
 .previewBody > :is(.text, .plainText) {
@@ -4247,7 +3961,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 
 /* Compact is a flat list: no bubble surface, the avatar beside the byline
    that starts each group, and metadata aligned with the prose. MessageRow
-   places that avatar and leaves every row unaligned and unpainted as own. */
+   places that avatar and leaves every row unpainted as own. */
 :where(html[data-message-density="compact"])
   .message:has(> .messageGutter)
   > .messageBody {
@@ -4307,81 +4021,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   .messageBody
   [data-reply-connector]::before {
   content: none;
-}
-
-/* Outgoing metadata follows the bubble edge, even when media widens its body. */
-.message[data-viewer-message] > .messageBody > .messageContent .byline {
-  margin-inline-start: auto;
-  justify-content: flex-end;
-  padding-inline: 0;
-  text-align: end;
-}
-.message[data-viewer-message] > .messageBody > .delivery {
-  justify-content: flex-end;
-  padding-inline: 0 var(--space-4);
-  text-align: end;
-}
-.message[data-viewer-message] > .messageBody > .messageContent .sentFromThread {
-  padding-inline: 0 var(--space-4);
-  text-align: end;
-}
-.message[data-viewer-message] > .messageBody > .reactions {
-  align-self: flex-end;
-  margin-inline: 0 var(--space-2);
-}
-.message[data-viewer-message] > .messageBody > [data-message-activity] {
-  align-self: flex-end;
-}
-.message[data-viewer-message] > .messageBody > [data-thread-summary] {
-  align-self: flex-end;
-  margin-inline: 0 var(--space-3);
-}
-.message[data-viewer-message] > .messageBody > [data-reply-connector] {
-  margin-inline-end: calc(var(--space-4) + var(--space-3));
-}
-/* An own row's summary line mirrors: summary at the end, accessories before it. */
-.message[data-viewer-message] > .messageBody > .summaryLine {
-  align-self: flex-end;
-  flex-direction: row-reverse;
-}
-.message[data-viewer-message]
-  > .messageBody
-  > .summaryLine
-  > [data-thread-summary] {
-  margin-inline: 0 var(--space-3);
-}
-.message[data-viewer-message]
-  > .messageBody
-  > .summaryLine
-  > [data-reply-connector] {
-  margin-inline: 0 calc(var(--space-4) + var(--space-3));
-}
-.message[data-viewer-message] > .messageBody > [data-reply-connector]::before,
-.message[data-viewer-message]
-  > .messageBody
-  > .summaryLine
-  > [data-reply-connector]::before {
-  inset-inline-start: auto;
-  inset-inline-end: calc(0px - var(--space-3));
-  border-inline-start: 0;
-  border-inline-end: 2px solid var(--border-message-thread);
-  border-end-start-radius: 0;
-  border-end-end-radius: var(--radius-control);
-}
-.message[data-viewer-message]
-  > .messageBody
-  > .messageContent
-  :is(.messageAttachments, .imageList:not(.imageGrid)) {
-  align-items: flex-end;
-}
-
-.message[data-viewer-message]
-  > .messageBody
-  > .messageContent
-  .messageAttachments
-  > .mediaGroup
-  > .mediaList {
-  align-items: flex-end;
 }
 
 .messageAttachments[data-forwarded-attachments] > .mediaGroup[data-collapsed] {
@@ -4953,22 +4592,6 @@ html[data-keyboard-navigation] .activityExpansion {
   line-height: var(--text-message--line-height);
   letter-spacing: var(--text-message--letter-spacing);
   font-weight: var(--text-message--font-weight);
-}
-
-.audienceRow[data-message-notice][data-viewer-message] .audienceEntry {
-  inline-size: fit-content;
-  max-inline-size: calc(
-    100% -
-    var(--activity-avatar-size) -
-    var(--activity-gap)
-  );
-  margin-inline-start: auto;
-  margin-inline-end: calc(var(--activity-avatar-size) + var(--activity-gap));
-}
-.audienceRow[data-message-notice][data-viewer-message] .audienceLine {
-  align-self: flex-end;
-  max-inline-size: 100%;
-  margin-inline-start: 0;
 }
 
 /* Keep a working team inside the same footprint as one message avatar. */
@@ -5615,7 +5238,7 @@ html[data-keyboard-navigation]
 .relayedHeader > .pinnedMarker {
   position: relative;
 }
-.message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
+.byline > .pinnedMarker:only-child {
   margin-inline-start: auto;
 }
 
@@ -5869,9 +5492,8 @@ html[data-keyboard-navigation]
 /* A message's photos and videos in rows of the rail's large height, which
    never changes with the column's width or as they load. As wide as they are
    in one row at that height, which a narrower column cuts to its width, so a
-   row that fits keeps its photos' widths and an own message's ends at its
-   end edge. The tiles are placed in script, which reads the gap back; each
-   crops its media to its shape. */
+   row that fits keeps its photos' widths. The tiles are placed in script,
+   which reads the gap back; each crops its media to its shape. */
 .masonry {
   position: relative;
   gap: var(--space-half);

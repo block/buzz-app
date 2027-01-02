@@ -122,6 +122,45 @@
     border-radius: var(--radius-pill) var(--radius-pill) var(--radius-pill) 0;
   }
 
+  /* Messages measure their travel against the conversation's width. */
+  .buzz-schematic-conversation {
+    container-type: inline-size;
+    gap: var(--space-1h);
+    padding: var(--space-2);
+  }
+  .buzz-schematic-message {
+    display: flex;
+    gap: var(--space-1);
+    inline-size: 50%;
+    block-size: var(--schematic-row);
+    color: var(--border-standard);
+  }
+  .buzz-schematic-message[data-length="short"] {
+    inline-size: 36%;
+  }
+  .buzz-schematic-message[data-length="long"] {
+    inline-size: 72%;
+  }
+  .buzz-schematic-message[data-tone="accent"] {
+    color: var(--surface-sidebar-selected);
+  }
+  .buzz-schematic-avatar,
+  .buzz-schematic-bubble {
+    border-radius: var(--radius-pill);
+    background: currentColor;
+  }
+  .buzz-schematic-avatar {
+    flex-shrink: 0;
+    inline-size: var(--schematic-row);
+  }
+  .buzz-schematic-bubble {
+    flex: 1;
+  }
+  .buzz-schematic-message[data-motion="to-start"] {
+    animation: schematic-to-start var(--schematic-loop) var(--ease-settle)
+      var(--schematic-delay) infinite both var(--schematic-state);
+  }
+
   .buzz-schematic-grip {
     position: relative;
     display: flex;
@@ -413,6 +452,16 @@
     56%,
     100% {
       translate: 0 calc(var(--schematic-shift) * -1);
+    }
+  }
+  @keyframes schematic-to-start {
+    0%,
+    24% {
+      translate: calc(100cqi - 100%) 0;
+    }
+    50%,
+    100% {
+      translate: 0 0;
     }
   }
   @keyframes schematic-drop-line {

@@ -85,7 +85,7 @@
   gap: var(--space-3);
   padding-block: var(--space-4);
 }
-.received {
+.message {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
@@ -108,7 +108,6 @@
   opacity: 0.8;
 }
 .bubble[data-own] {
-  align-self: flex-end;
   width: 55%;
   background: var(--surface-message-own);
   color: var(--text-message-own);
@@ -124,10 +123,6 @@
   border-radius: 0;
   background: transparent;
   color: var(--text-standard);
-}
-.messageColumn[data-message-density="compact"] .bubble[data-own] {
-  align-self: flex-start;
-  margin-inline-start: calc(var(--space-4) + var(--space-2));
 }
 .composer {
   display: flex;

@@ -1,6 +1,7 @@
 import { fixtureRelayUrl, fixtureAliases } from "../relay-config.ts";
 import {
   gripTipKey,
+  messagesLeftTourKey,
   sidebarTourKey,
 } from "../../src/bundled/channels/seen-keys.ts";
 import { test as base, expect, stopRoutes } from "./playwright-test.mjs";
@@ -99,6 +100,7 @@ export const test = base.extend({
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
   sidebarTour: [false, { option: true }],
+  messagesLeftTour: [false, { option: true }],
   // Headless browsers deny notifications, so any alert would raise the missed
   // alert reminder over the page; journeys skip it unless they opt in.
   missedAlertReminder: [false, { option: true }],
@@ -237,6 +239,7 @@ export const test = base.extend({
       threadPlacement,
       threadIntro,
       sidebarTour,
+      messagesLeftTour,
       missedAlertReminder,
       profilePicture,
       profileTimeZone,
@@ -3168,17 +3171,22 @@ export const test = base.extend({
               "8640000000000000",
             );
           });
-        // The sidebar tour and grip tip stay away unless a journey opts in, so
+        // Tours and the grip tip stay away unless a journey opts in, so
         // test viewers see the new sidebar as a new account does. Only the
         // fixture's page: journeys that open their own check untouched storage.
-        if (!sidebarTour)
-          await target.addInitScript(
-            ({ viewer, keys }) => {
-              for (const key of keys)
-                localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
-            },
-            { viewer, keys: [sidebarTourKey, gripTipKey] },
-          );
+        await target.addInitScript(
+          ({ viewer, keys }) => {
+            for (const key of keys)
+              localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
+          },
+          {
+            viewer,
+            keys: [
+              ...(messagesLeftTour ? [] : [messagesLeftTourKey]),
+              ...(sidebarTour ? [] : [sidebarTourKey, gripTipKey]),
+            ],
+          },
+        );
         await target.addInitScript(
           ({
             viewer,

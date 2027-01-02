@@ -85,6 +85,37 @@ type StartRead = Read & { start: string; saving: boolean };
  * isn't shown. Its provider wakes dwell, with `readingPositioned`, when they
  * change. */
 export const ReadingCovers = createContext<() => readonly DOMRect[]>(() => []);
+const floatingCovers = new Set<HTMLElement>();
+const coverListeners = new Set<() => void>();
+/** A ref for something that floats over conversations from outside them, such
+ * as an introduction's card: rows under it aren't read until it moves or
+ * closes. It wakes dwell itself. */
+export function coverReading(element: HTMLElement | null) {
+  if (!element) return;
+  const changed = () => {
+    for (const listener of [...coverListeners]) listener();
+  };
+  floatingCovers.add(element);
+  // Its positioner places it and a drag moves it, both through inline styles.
+  const moved = new MutationObserver(changed);
+  for (const target of [element, element.parentElement])
+    if (target)
+      moved.observe(target, { attributes: true, attributeFilter: ["style"] });
+  const resized =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(changed);
+  resized?.observe(element);
+  element.addEventListener("transitionend", changed);
+  changed();
+  return () => {
+    floatingCovers.delete(element);
+    moved.disconnect();
+    resized?.disconnect();
+    element.removeEventListener("transitionend", changed);
+    changed();
+  };
+}
 /** `useReading` for an owner that renders its own `MessageEditScope`. */
 export function Reading(props: Reading) {
   useReading(props);
@@ -175,6 +206,10 @@ export function useReading({
         // Membership may disappear between commit and observation.
       }
     }
+    const covers = () => [
+      ...covering.current(),
+      ...Array.from(floatingCovers, (cover) => cover.getBoundingClientRect()),
+    ];
     const observing = new Set<ReadingHandle>();
     // The message list or its own composer: typing under a conversation is
     // reading it. A parent scope's composer belongs to another surface. A panel
@@ -237,11 +272,11 @@ export function useReading({
     function shown(
       row: HTMLElement,
       viewport: DOMRect,
-      covers = covering.current(),
+      boxes: readonly DOMRect[] = covers(),
     ) {
       const bounds = row.getBoundingClientRect();
       return (
-        !covered(bounds, covers) &&
+        !covered(bounds, boxes) &&
         readable(row) &&
         bounds.height > 0 &&
         bounds.width > 0 &&
@@ -262,8 +297,8 @@ export function useReading({
       );
     }
     // Overlapping by more than a pixel, like the edges above.
-    function covered(bounds: DOMRect, covers: readonly DOMRect[]) {
-      return covers.some(
+    function covered(bounds: DOMRect, boxes: readonly DOMRect[]) {
+      return boxes.some(
         (box) =>
           box.left < bounds.right - 1 &&
           box.right > bounds.left + 1 &&
@@ -315,14 +350,14 @@ export function useReading({
      * it is the latest message people see. */
     function measure() {
       const viewport = element.getBoundingClientRect();
-      const covers = covering.current();
+      const boxes = covers();
       const ids: string[] = [];
       let tall: HTMLElement | undefined;
       for (const row of candidates(viewport)) {
         const id = row.dataset.messageId;
         if (!id) continue;
-        if (fills(row, viewport, covers)) tall = row;
-        else if (ids.length < 127 && shown(row, viewport, covers)) ids.push(id);
+        if (fills(row, viewport, boxes)) tall = row;
+        else if (ids.length < 127 && shown(row, viewport, boxes)) ids.push(id);
       }
       const tallId = tall?.dataset.messageId;
       return {
@@ -334,13 +369,13 @@ export function useReading({
     function fills(
       row: HTMLElement,
       viewport: DOMRect,
-      covers: readonly DOMRect[],
+      boxes: readonly DOMRect[],
     ) {
       const bounds = row.getBoundingClientRect();
       const top = Math.max(viewport.top, 0);
       const bottom = Math.min(shownBottom(viewport), window.innerHeight);
       return (
-        !covered(bounds, covers) &&
+        !covered(bounds, boxes) &&
         readable(row) &&
         bounds.height > bottom - top &&
         Math.min(bounds.bottom, bottom) - Math.max(bounds.top, top) >
@@ -405,7 +440,7 @@ export function useReading({
       ].find((row) => row.dataset.messageId === id);
       if (!row) return false;
       const viewport = element.getBoundingClientRect();
-      return shown(row, viewport) || fills(row, viewport, covering.current());
+      return shown(row, viewport) || fills(row, viewport, covers());
     };
     function bottomId() {
       const latest = latestId();
@@ -427,7 +462,7 @@ export function useReading({
       );
       const bounds = row?.getBoundingClientRect();
       return bounds &&
-        !covered(bounds, covering.current()) &&
+        !covered(bounds, covers()) &&
         bounds.height > 0 &&
         bounds.width > 0 &&
         bounds.bottom > Math.max(viewport.top, 0) &&
@@ -633,6 +668,7 @@ export function useReading({
     for (const event of ["pointerdown", "keydown", "reading-positioned"])
       element.addEventListener(event, schedule);
     element.addEventListener("scroll", reflow);
+    coverListeners.add(reflow);
     const focus = (event: FocusEvent) =>
       focused(event.type === "focusin" ? event.target : event.relatedTarget)
         ? schedule()
@@ -709,6 +745,7 @@ export function useReading({
       for (const event of ["pointerdown", "keydown", "reading-positioned"])
         element.removeEventListener(event, schedule);
       element.removeEventListener("scroll", reflow);
+      coverListeners.delete(reflow);
       document.removeEventListener("focusin", focus);
       document.removeEventListener("focusout", focus);
       window.removeEventListener("blur", stop);

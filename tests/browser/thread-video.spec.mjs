@@ -305,6 +305,7 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
     thread.getByText("Long review video", { exact: true }),
   ).toBeVisible();
   await expectPoster(thread);
+  await thread.locator("[data-video-preview]").hover();
   await thread.getByRole("button", { name: "Open video fullscreen" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Video review" });

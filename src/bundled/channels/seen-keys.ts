@@ -4,6 +4,8 @@
 /** The sidebar tour's key with the tours service, which Seen sets once it's
  * answered or closed. A later release uses a new key so it shows once more. */
 export const sidebarTourKey = "buzz.channels/sidebar-tour-workspaces-1";
+/** The key of the card about your own messages moving to the left. */
+export const messagesLeftTourKey = "buzz.channels/messages-left-1";
 /** Set when someone who used the earlier sidebar answers the tour, so their
  * other communities keep showing everything, as that sidebar did. */
 export const fromEarlierSidebarKey = "buzz.channels/sidebar-from-earlier";

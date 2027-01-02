@@ -288,6 +288,9 @@ test.describe("Inline", () => {
     const [root] = roots(app);
     await clickRow(page, viewThread(page, root));
     await expect(sheet(page)).toBeVisible();
+    // The sheet opens under the pointer. Leave, so the toolbar of a reply there
+    // can't cover Show more.
+    await page.mouse.move(0, 0);
     const findings = details(app, "Nested findings", root);
     const following = app.append(
       "primary",

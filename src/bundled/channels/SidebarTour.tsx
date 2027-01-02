@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 import {
   SchematicCard,
   SchematicDropLine,
@@ -9,6 +9,7 @@ import {
 } from "../../shared/design-system/ui/Schematic";
 import { Tour, type TourPage } from "../../shared/design-system/ui/Tour";
 import { useUnseen } from "../../shared/design-system/ui/EducationHint";
+import { coverReading } from "../../features/messages/use-reading";
 import { useTourTurn } from "../../features/tours/react";
 import {
   fromEarlierSidebarKey,
@@ -18,6 +19,7 @@ import {
 } from "./seen-context";
 import { answerShownCommunities } from "./SidebarCardResize";
 import { keepMessy, runTidyShow, tidyShow } from "./tidy-show";
+import { useOnScreen } from "./useOnScreen";
 
 export const sidebarTourPages: readonly TourPage[] = [
   {
@@ -168,6 +170,7 @@ export function SidebarTour({
   if (!turn || !anchor) return null;
   return (
     <Tour
+      ref={coverReading}
       open
       label="What’s new in the sidebar"
       pages={asks ? sidebarTourPages : untidyPages}
@@ -196,24 +199,4 @@ export function SidebarTour({
       }}
     />
   );
-}
-
-/** Whether the sidebar can be seen: not hidden or tucked away, so a sidebar
- * nobody sees never takes the day's tour. */
-function useOnScreen(ref: RefObject<HTMLElement | null>, ready: boolean) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const element = ref.current;
-    if (!ready || !element) return;
-    const check = () => setShown(!element.closest("[hidden], [inert]"));
-    check();
-    const observer = new MutationObserver(check);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["hidden", "inert"],
-      subtree: true,
-    });
-    return () => observer.disconnect();
-  }, [ref, ready]);
-  return shown;
 }

@@ -220,7 +220,7 @@ export type MessageRowProps = {
   actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   /** Read-only presentations can retain their own prose highlighting. */
   bodyContent?: ReactNode;
-  /** Narrow previews use the available width without opposite-avatar clearance. */
+  /** Narrow previews use the whole width, with no clearance at the end edge. */
   fullWidth?: boolean;
   recordedActivity?: ActivityRowPresentation | undefined;
   representedAgents?: readonly string[] | undefined;
@@ -297,7 +297,6 @@ export type MessageRowProps = {
   /** The row it stacks under also owns its surface (see `ownsSurface`), so
    * the two share one ungrouped gap instead of each adding its own. */
   previousOwnsSurface?: boolean;
-  alignViewer?: boolean;
 
   mediaMode?: "inline" | "thread";
   mediaSeekTo?: number;
@@ -546,7 +545,6 @@ function MessageRowContent({
   anchorsWork,
   stoppedRequest,
   branchSummary,
-  alignViewer = true,
 
   mediaMode = "inline",
   mediaSeek,
@@ -619,7 +617,7 @@ function MessageRowContent({
     () => (anchorsWork && !branchSummary ? { join: joinGroup } : undefined),
     [anchorsWork, branchSummary, joinGroup],
   );
-  // Compact is a flat list: everyone's rows start at the left, with no own surface.
+  // Compact is a flat list: no row has a bubble or an own surface.
   const flat = useMessageDensity() === "compact";
   const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
@@ -885,9 +883,6 @@ function MessageRowContent({
     !row.workflowOwnerId &&
     !!viewer &&
     row.authorId === viewer;
-  // The viewer's own message sits at the end edge, with everything under it.
-  const viewerAligned =
-    !flat && alignViewer && !row.workflowOwnerId && row.authorId === viewer;
   const emojiOnly = usesLargeEmojiPresentation(displayRow.content, row.emoji);
   const canReact = !!(
     extensions &&
@@ -2007,7 +2002,6 @@ function MessageRowContent({
         data-stack-next={stackNext || undefined}
         data-unboxed-row={unboxed || undefined}
         data-previous-unboxed={previousOwnsSurface || undefined}
-        data-viewer-message={viewerAligned ? "" : undefined}
         data-own={(!attachmentOnly && !row.huddle && ownBubble) || undefined}
       >
         {!renderMessage && <span className={styles.messageGutter} />}
@@ -2270,7 +2264,6 @@ function MessageRowContent({
                     registry={linkPreviewRegistry}
                     settings={extensions?.settings}
                     attachments={cards}
-                    align={viewerAligned ? "end" : "start"}
                   />
                 </LinkDismissalScope>
               )}
@@ -2538,7 +2531,6 @@ function AgentsMessageRow(
     failure = false,
   } = props;
   const view = useComposerScope();
-  const flat = useMessageDensity() === "compact";
   const references = props.references ?? session;
   const [open, setOpen] = useState(false);
   const activity = failure ? undefined : props.recordedActivity;
@@ -2667,7 +2659,6 @@ function AgentsMessageRow(
     <FullMessageRow
       {...props}
       shownRow={shown}
-      alignViewer={false}
       day={false}
       layout="continuation"
       stackPrevious
@@ -2712,15 +2703,6 @@ function AgentsMessageRow(
             data-layout={props.layout ?? "timeline"}
             data-stack-previous={props.stackPrevious || undefined}
             data-stack-next={props.stackNext || undefined}
-            data-viewer-message={
-              !flat &&
-              (props.alignViewer ?? true) &&
-              !row.relayedFrom?.verified &&
-              !row.workflowOwnerId &&
-              row.authorId === (props.viewer ?? session?.viewer)
-                ? ""
-                : undefined
-            }
             data-open={open || undefined}
           >
             {props.day && !bubble && <DayDivider createdAt={row.createdAt} />}
@@ -2984,7 +2966,6 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
       {...props}
       shownRow={shown}
       withoutReactions
-      alignViewer={false}
       day={false}
       layout="continuation"
       stackPrevious
@@ -3157,7 +3138,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
       withToolbar
       opensRow={!minimized}
       summaryWithoutAuthor
-      alignViewer={false}
       day={false}
       layout="continuation"
       stackPrevious

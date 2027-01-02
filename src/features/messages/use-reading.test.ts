@@ -3,7 +3,12 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
-import { ReadingCovers, readingPositioned, useReading } from "./use-reading";
+import {
+  coverReading,
+  ReadingCovers,
+  readingPositioned,
+  useReading,
+} from "./use-reading";
 import type { RelaySession } from "../relay/session";
 
 afterEach(() => {
@@ -821,6 +826,29 @@ it("rows under a floating overlay are not read until it closes and dwell wakes",
   expect(h.dwelled()?.catchUp).not.toHaveBeenCalled();
   boxes = [];
   readingPositioned(h.element);
+  vi.advanceTimersByTime(300);
+  expect(h.dwelled()?.catchUp).toHaveBeenCalledExactlyOnceWith(
+    "covered",
+    undefined,
+  );
+});
+
+it("rows under a card floating from outside are not read until it closes", () => {
+  const h = setup({ latestMessageId: "covered" });
+  h.setRows([row("visible", 100, 200), row("covered", 250, 350)]);
+  const card = document.createElement("div");
+  vi.spyOn(card, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(300, 220, 200, 200),
+  );
+  document.body.append(card);
+  // Opening mid-dwell restarts it, so the row it covers isn't read.
+  const uncover = coverReading(card);
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersByTime(300);
+  expect(h.dwelled()?.observe).toHaveBeenCalledExactlyOnceWith(["visible"]);
+  expect(h.dwelled()?.catchUp).not.toHaveBeenCalled();
+  uncover?.();
+  vi.advanceTimersToNextFrame();
   vi.advanceTimersByTime(300);
   expect(h.dwelled()?.catchUp).toHaveBeenCalledExactlyOnceWith(
     "covered",

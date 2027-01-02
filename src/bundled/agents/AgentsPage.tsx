@@ -2669,8 +2669,9 @@ function ImportRow({
   );
 }
 
-/** An exported `.agent.json` or `.agent.png`, imported as a new agent, or a
- * `.team.json` or `.team.png`, imported as a new team of new agents. */
+/** An exported `.agent.json` or `.agent.png`, imported as a new agent or
+ * updating one of yours, or a `.team.json` or `.team.png`, imported as a new
+ * team of new agents. */
 function FileImport({
   agents,
   types,
@@ -2708,7 +2709,7 @@ function FileImport({
         subtitle={
           only === "teams"
             ? "Each of the team’s agents will be created with a fresh keypair. The imported team is independent of the source — identity never travels."
-            : "A new agent will be created with a fresh keypair. The imported agent is independent of the source — identity never travels."
+            : "Creates a new agent with a fresh keypair, or updates one of yours in place. Identity never travels."
         }
       />
       <Button
@@ -2741,6 +2742,7 @@ function FileImport({
           shared={shared}
           agents={agents}
           types={types}
+          updates
           onImported={() => {
             setShared(undefined);
             onImported();

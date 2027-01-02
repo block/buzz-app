@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import type { AgentType } from "../../features/agents/service";
+import type {
+  Agent,
+  AgentType,
+  RegisteredAgentType,
+} from "../../features/agents/service";
+import { snapshotUpdate } from "../../features/agents/snapshot-update";
+import { approve, DEFAULT_CONFIG, launch } from "./config";
 import { apply, PROTECTION_UNAVAILABLE } from "./index";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
@@ -49,3 +55,15 @@ it.each(["MacIntel", "Linux x86_64", "Win32"])(
     expect(registered(platform)?.title).toBe("ACP agent");
   },
 );
+
+it("still runs its confirmed command after a file updates its instructions", async () => {
+  const config = await approve({ ...DEFAULT_CONFIG, command: "cursor-agent" });
+  const { change } = snapshotUpdate(
+    { name: "Scout", config, attention: {} } as unknown as Agent,
+    registered() as unknown as RegisteredAgentType,
+    { name: "Scout", model: "", instructions: "Scout on." },
+    "Scout on.",
+  );
+  expect(change.config).toMatchObject({ instructions: "Scout on." });
+  expect(await launch(change.config)).toHaveProperty("launch");
+});

@@ -1523,6 +1523,26 @@ it("rejects a stale interest pause without overwriting a newer edit", async () =
   expect(service.find(bot)?.attention).toEqual(before);
 });
 
+it("rejects adding an object expected to be absent when one was made since", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const before = service.find(bot)?.attention;
+  const value = before?.["interest/default"]?.value;
+  if (value?.type !== "interest") throw new Error("fixture");
+  await expect(
+    service.save(bot, {
+      attentionExpected: { "interest/default": undefined },
+      attention: { "interest/default": { ...value, instructions: "Mine." } },
+    }),
+  ).rejects.toThrow(/changed/);
+  expect(service.find(bot)?.attention).toEqual(before);
+  await service.save(bot, {
+    attentionExpected: { "interest/new": undefined },
+    attention: { "interest/new": value },
+  });
+  expect(service.find(bot)?.attention["interest/new"]?.value).toEqual(value);
+});
+
 it("rejects deleting a displayed interest when a new child was added without saving a partial deletion", async () => {
   const { service } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

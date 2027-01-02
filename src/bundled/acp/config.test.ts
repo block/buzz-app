@@ -240,16 +240,14 @@ describe("carry and adopt", () => {
     expect(carry({ ...saved, instructions: " " })).toEqual({});
   });
 
-  it("can't launch an adopted config until it is confirmed again", async () => {
-    const confirmed = await approve(base);
+  it("can't launch a new agent's adopted config until it is confirmed", async () => {
     const adopted = adopt(
       { instructions: "Triage.", workspace: "/elsewhere" },
-      confirmed,
+      base,
     );
     expect(adopted).toMatchObject({
       instructions: "Triage.",
       workspace: base.workspace,
-      approval: "",
     });
     expect(await launch(adopted)).toEqual({ error: UNCONFIRMED });
     expect("launch" in (await launch(await approve(adopted)))).toBe(true);

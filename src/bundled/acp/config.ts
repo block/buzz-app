@@ -220,10 +220,10 @@ export function carry(saved: unknown): Carry {
   return instructions.trim() ? { instructions } : {};
 }
 
-/** A brought-over agent's config: its instructions, and no approval, so it
- * can't launch until the owner confirms its command here. */
+/** `saved` with the brought-over instructions. Never the launch, so an approval
+ * the owner gave `saved` still covers it; the defaults a new agent starts from
+ * have none, so it can't launch until the owner confirms its command here. */
 export const adopt = (from: Carry, saved: Config): Config => ({
   ...saved,
   instructions: from.instructions ?? saved.instructions,
-  approval: "",
 });

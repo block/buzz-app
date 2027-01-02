@@ -678,6 +678,12 @@ if that desktop app is up and running.
   published team, select it there and choose **Add team**. A team too big to
   list can still be sent or exported, and the dialog says why it can't be
   published.
+- **Import a file**: **New agent → Import an agent** reads an exported
+  `.agent.json` or `.agent.png`. **Import as** makes a new agent, or updates
+  one of yours in place, keeping its key, chats and channels: the file's name,
+  instructions and any picture replace the agent's, and its Interests and
+  watches, when the file has them, become the agent's. Model and harness stay.
+  A watch that changes type or Interest needs a new ID in the file.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from your direct message with the agent or

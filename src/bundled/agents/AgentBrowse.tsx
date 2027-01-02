@@ -20,6 +20,17 @@ import {
 } from "../../features/agents/agent-share";
 import { plural } from "../../features/agents/attention";
 import type { ImportedAttention } from "../../features/agents/snapshot-attention";
+import {
+  changedSince,
+  snapshotUpdate,
+  type SnapshotUpdate,
+} from "../../features/agents/snapshot-update";
+import {
+  attentionTitle,
+  ImportTarget,
+  UpdateChanges,
+  useImportTarget,
+} from "./SnapshotUpdate";
 import { useAgents } from "../../features/agents/react";
 import { flushSync } from "react-dom";
 import {
@@ -623,14 +634,15 @@ export function SharedAgentCardContent({
 
 /** What a snapshot's attention will wake the imported agent for. */
 function ImportedWakes({ attention }: { attention: ImportedAttention }) {
-  const values = Object.entries(attention);
-  const interests = values.filter(([, value]) => value.type === "interest");
+  const values = Object.entries(attention).map(([slug, value]) => ({
+    slug,
+    value,
+  }));
+  const interests = values.filter(({ value }) => value.type === "interest");
   const watches = values.length - interests.length;
-  const titles = interests.map(
-    ([slug, value]) =>
-      (value.type === "interest" && value.title) ||
-      slug.slice("interest/".length),
-  );
+  const titles = interests.map(attentionTitle);
+  // A file can say the agent has none.
+  if (!values.length) return null;
   return (
     <p className="m-0 text-body-sm text-secondary">
       {`Also imports ${plural(interests.length, "Interest")} (${titles.join(", ")}) and ${plural(watches, "watch")}. Its timers start over from now, and its watches match only new events.`}
@@ -657,6 +669,28 @@ function copies(
   } catch {
     return false;
   }
+}
+
+/** The update that makes `target` match the file, as `instructions` are now. */
+function updatePlan(
+  target: Agent,
+  types: readonly RegisteredAgentType[],
+  shared: SnapshotDefinition,
+  instructions: string,
+) {
+  const type = types.find((item) => item.key === target.type);
+  if (!type) throw new Error(`${target.name}'s harness isn't available here`);
+  return snapshotUpdate(target, type, shared, instructions);
+}
+
+/** Whether an update would change anything. */
+function changes({ fields, attention }: SnapshotUpdate) {
+  const touched = attention
+    ? attention.added.length +
+      attention.changed.length +
+      attention.removed.length
+    : 0;
+  return fields.length > 0 || touched > 0;
 }
 
 /** Why Import has no type to import as: agents run only in the desktop app,
@@ -810,12 +844,29 @@ export function SharedImportDialog({
   openSettings,
   onClose,
   finalFocus,
+  updates = false,
 }: Importing & {
   shared: SnapshotDefinition;
   onClose(): void;
   finalFocus: React.RefObject<HTMLButtonElement | null>;
+  /** Offers to update one of your agents in place instead, for a file. */
+  updates?: boolean;
 }) {
   const { snapshot, types: known } = useAgents(agents);
+  // One on another device shows no settings or attention to update here.
+  const candidates = updates
+    ? snapshot.agents.filter(
+        (agent) =>
+          agent.place === "here" &&
+          types.some((type) => type.key === agent.type),
+      )
+    : [];
+  const {
+    key: targetKey,
+    pick,
+    target: picked,
+  } = useImportTarget(candidates, shared);
+  const target = picked?.agent;
   const body = useRef<HTMLDivElement>(null);
   const [initial] = useState(() => sharedHarness(shared, types));
   const [{ type, config }, setHarness] = useState(initial);
@@ -836,15 +887,16 @@ export function SharedImportDialog({
     body.current?.querySelector<HTMLElement>("[role='combobox']")?.focus();
   };
   // An agent you already have, the same in everything this would copy.
-  const existing = edited
-    ? undefined
-    : snapshot.agents.find((agent) =>
-        copies(
-          shared,
-          agent,
-          known.find((type) => type.key === agent.type),
-        ),
-      );
+  const existing =
+    edited || target
+      ? undefined
+      : snapshot.agents.find((agent) =>
+          copies(
+            shared,
+            agent,
+            known.find((type) => type.key === agent.type),
+          ),
+        );
   const [error, setError] = useState("");
   // What block/buzz refuses, such as hidden characters in what is shown here.
   let refused = "";
@@ -853,14 +905,29 @@ export function SharedImportDialog({
   } catch (reason) {
     refused = reason instanceof Error ? reason.message : String(reason);
   }
+  let plan: SnapshotUpdate | undefined;
+  try {
+    plan = target && updatePlan(target, types, shared, instructions);
+  } catch (reason) {
+    refused ||= reason instanceof Error ? reason.message : String(reason);
+  }
+  // Its own save changes it too, so this isn't checked during one.
+  if (picked && !pending && changedSince(picked.agent, picked.live, shared))
+    refused ||= `${picked.agent.name} changed while this was open. Close this and import the file again.`;
   const chosen = followingTypes(types, instructions).find(
     (item) => item.key === type,
   );
   const run = async () => {
-    if (!chosen || pending || refused) return;
+    if (!(chosen || plan) || pending || refused) return;
     setPending(true);
     setError("");
     try {
+      if (target && plan) {
+        await agents.save(target.key, plan.change);
+        onImported(target);
+        return;
+      }
+      if (!chosen) return;
       const { agent } = await agents.port({
         source: "shared",
         type: chosen.key,
@@ -881,11 +948,13 @@ export function SharedImportDialog({
       open
       title={shared.name}
       description={
-        existing
-          ? "You already have this agent."
-          : edited
-            ? "Edited. Changes only affect your copy."
-            : "Import it as is, or edit anything below first. Changes only affect your copy."
+        target
+          ? `Updates ${target.name} from this file. Changes only affect this agent.`
+          : existing
+            ? "You already have this agent."
+            : edited
+              ? "Edited. Changes only affect your copy."
+              : "Import it as is, or edit anything below first. Changes only affect your copy."
       }
       footerGap="compact"
       finalFocus={finalFocus}
@@ -909,11 +978,17 @@ export function SharedImportDialog({
           )}
           <Button
             {...(existing && onOpen ? {} : { variant: "primary" as const })}
-            disabled={!chosen || pending || !!refused}
+            disabled={
+              !(target ? plan && changes(plan) : chosen) || pending || !!refused
+            }
             loading={pending}
             onClick={() => void run()}
           >
-            {existing ? "Import a copy" : "Import"}
+            {target
+              ? `Update ${target.name}`
+              : existing
+                ? "Import a copy"
+                : "Import"}
           </Button>
           {existing && onOpen && (
             <Button
@@ -929,7 +1004,17 @@ export function SharedImportDialog({
     >
       {/* Laid out as the agent's Identity tab will show it once imported. */}
       <div ref={body} className="grid gap-4">
-        {types.length === 0 ? (
+        {candidates.length > 0 && (
+          <SettingsGroup>
+            <ImportTarget
+              agents={candidates}
+              value={targetKey}
+              disabled={pending}
+              onChange={pick}
+            />
+          </SettingsGroup>
+        )}
+        {target ? null : types.length === 0 ? (
           <NoImportTypes
             agents={agents}
             // Settings opens in place of the dialog, not over it, so while
@@ -958,10 +1043,15 @@ export function SharedImportDialog({
           disabled={pending}
           onChange={setInstructions}
         />
-        {shared.attention && <ImportedWakes attention={shared.attention} />}
+        {target && plan ? (
+          <UpdateChanges name={target.name} plan={plan} />
+        ) : (
+          !target &&
+          shared.attention && <ImportedWakes attention={shared.attention} />
+        )}
         {(refused || error) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
-            {refused || error}
+            {[error, refused].filter(Boolean).join(" ")}
           </p>
         )}
       </div>

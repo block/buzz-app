@@ -344,10 +344,12 @@ if that desktop app is up and running.
   In a channel with a membership manager, adding someone can come back as
   **Requested**: the request was sent and the channel's membership manager
   decides. Your message is still sent.
-- **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
-  page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
-  italics, code and links. Its header cells are bold. Larger tables, and Paste
-  as plain text, keep the copied text instead.
+- **Pasted tables.** A simple table of up to 1,000 cells copied as formatted
+  content from a web page, spreadsheet or document, on its own or with the text
+  around it, pastes as a Markdown table, keeping bold, italics, code and links.
+  Its header cells are bold. Larger tables, page-layout tables, ones with merged
+  cells, copies that carry only plain text, and Paste as plain text, keep the
+  copied text instead.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
@@ -442,6 +444,10 @@ if that desktop app is up and running.
   Markdown formats as you type. Backspace on an empty last line of a quote
   makes it a plain line. Editing a sent, queued or scheduled message opens it
   formatted the same way; headings, tables and task lists stay as Markdown.
+  Buzz keeps formatting when possible in text pasted from Google Docs or a web
+  page: bold, italics, strikethrough, code, quotes, lists, tables and links.
+  The Slack desktop app gives Buzz only plain text.
+  To paste without it, press ⌘⇧V (Ctrl+Shift+V).
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its

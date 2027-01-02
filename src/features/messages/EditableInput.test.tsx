@@ -103,6 +103,7 @@ function mount(
     onEditLink?: EditableInputProps["onEditLink"];
     keepsAgent?: EditableInputProps["keepsAgent"];
     currentTeam?: EditableInputProps["currentTeam"];
+    markdownMode?: EditableInputProps["markdownMode"];
   } = {},
 ) {
   const ref = createRef<ComposerInputElement>();
@@ -144,6 +145,9 @@ function mount(
         {...(options.onEditLink ? { onEditLink: options.onEditLink } : {})}
         keepsAgent={options.keepsAgent}
         currentTeam={options.currentTeam}
+        {...(options.markdownMode
+          ? { markdownMode: options.markdownMode }
+          : {})}
         onFormatsChange={(active) => {
           formats = active;
         }}
@@ -178,7 +182,8 @@ function mount(
       return next.current;
     },
     user: userEvent.setup(),
-    markdown: () => composerMarkdown(draft),
+    markdown: () =>
+      composerMarkdown(draft, { mode: options.markdownMode ?? "chat" }),
     draft: () => draft,
     /** The formats last reported to the toolbar. */
     formats: () => formats,
@@ -5607,18 +5612,518 @@ it("keeps external linked text literal in code blocks and enforces the paste lim
   expect(limited.markdown()).toBe("guide");
 });
 
-it.each(["ul", "blockquote"])(
-  "pastes external %s as linked text without importing block formatting",
-  (tag) => {
+it.each([
+  ["ul", "- [guide](https://example.com/)\n- notes"],
+  ["ol", "1. [guide](https://example.com/)\n2. notes"],
+  ["blockquote", "> [guide](https://example.com/)\n> notes"],
+  ["pre", "```\nguide\nnotes\n```"],
+  ["h1", "**[guide](https://example.com/)\nnotes**"],
+])(
+  "pastes external %s with its block formatting and links",
+  (tag, expected) => {
     const h = mount();
     const linked = '<a href="https://example.com/">guide</a>';
     const inner =
-      tag === "ul" ? `<li>${linked}</li><li>notes</li>` : `${linked}<br>notes`;
+      tag === "ul" || tag === "ol"
+        ? `<li>${linked}</li><li>notes</li>`
+        : `${linked}<br>notes`;
     paste(h.input, "guide\nnotes", `<${tag}>${inner}</${tag}>`);
-    expect(h.markdown()).toBe("[guide](https://example.com/)\nnotes");
-    expect(h.input.querySelector("ul, ol, blockquote, pre")).toBeNull();
+    expect(h.markdown()).toBe(expected);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("");
   },
 );
+
+it("pastes a Slack message's emphasis, code, list and links as formatting", () => {
+  const h = mount("", { links: true });
+  paste(
+    h.input,
+    "Ship it today, not later\n\n• run check\n• read the guide",
+    [
+      "<meta charset='utf-8'>",
+      '<b data-stringify-type="bold">Ship</b> it <i data-stringify-type="italic">today</i>, <s data-stringify-type="strike">not later</s>',
+      '<span data-stringify-type="paragraph-break"></span>',
+      '<ul data-stringify-type="unordered-list" data-indent="0" class="p-rich_text_list">',
+      '<li data-stringify-indent="0">run <code data-stringify-type="code">check</code></li>',
+      '<li data-stringify-indent="0">read <a href="https://example.com/guide" target="_blank">the guide</a></li>',
+      "</ul>",
+    ].join(""),
+  );
+  expect(h.markdown()).toBe(
+    "**Ship** it _today_, ~~not later~~\n\n- run `check`\n- read [the guide](https://example.com/guide)",
+  );
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe("");
+});
+
+it("keeps blank lines between wrapped paragraphs and around a table", () => {
+  const h = mount();
+  paste(h.input, "one\n\ntwo", "<div><p><b>one</b></p><p>two</p></div>");
+  expect(h.markdown()).toBe("**one**\n\ntwo");
+  const plain = "Totals for March\n\nItem\tCost\nRent\t5\n\nThanks";
+  const table = mount();
+  paste(
+    table.input,
+    plain,
+    "<p>Totals for <b>March</b></p><table><tr><td>Item</td><td>Cost</td></tr><tr><td>Rent</td><td>5</td></tr></table><p>Thanks</p>",
+  );
+  expect(table.markdown()).toBe(
+    "Totals for **March**\n\n| **Item** | **Cost** |\n| --- | --- |\n| Rent | 5 |\n\nThanks",
+  );
+});
+
+it("leaves a normal-weight span inside bold text unbolded", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "bold plain bold",
+    '<p><b>bold <span style="font-weight:normal">plain</span> bold</b></p>',
+  );
+  expect(h.markdown()).toBe("**bold** plain **bold**");
+});
+
+it("pastes Google Docs styled text as formatting, not its whole-copy bold wrapper", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "Plan and risks\nfirst\nsecond",
+    [
+      '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1">',
+      '<p dir="ltr"><span style="font-weight:700;">Plan</span><span style="font-weight:400;"> and </span>',
+      '<span style="font-style:italic;text-decoration:line-through;">risks</span></p>',
+      '<ol><li dir="ltr" aria-level="1"><p><span>first</span></p></li><li aria-level="1"><p><span>second</span></p></li></ol>',
+      "</b>",
+    ].join(""),
+  );
+  expect(h.markdown()).toBe("**Plan** and _~~risks~~_\n\n1. first\n2. second");
+});
+
+it.each([
+  ["click here", "<p><b>pay</b> evil</p>"],
+  ["visible", '<span style="display: none"><b>hidden</b></span>visible'],
+  ["safe", '<b>safe</b><span hidden>extra</span><b onclick="x">!</b>'],
+])(
+  "keeps the plain text when formatted HTML shows other words: %s",
+  (plain, html) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(plain);
+  },
+);
+
+it.each([
+  ["North west", "<p><b>North</b>west</p>"],
+  ["Northwest", "<p><b>North</b> west</p>"],
+  ["def f():\n    return 1", "<pre>def f():\nreturn 1</pre>"],
+  ["1. step bold\n• a", "<p>step <b>bold</b></p><ul><li>a</li></ul>"],
+  ["    indented\nindented", "<pre>indented</pre><p><b>indented</b></p>"],
+  ["one\ntwo", "<p><b>one</b> two</p>"],
+  ["one\n\ntwo", "<p><b>one</b><br>two</p>"],
+])(
+  "keeps the plain text when formatted HTML breaks words or code differently: %j",
+  (plain, html) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(plain);
+  },
+);
+
+it.each([
+  [
+    "One two\n\nThree",
+    "<p>One <b>two</b></p><p>Three</p>",
+    "One **two**\n\nThree",
+  ],
+  [
+    "Bold\nplain",
+    '<p style="font-weight:700">Bold</p><p>plain</p>',
+    "**Bold**\nplain",
+  ],
+  [
+    "guide notes",
+    '<a href="https://example.com/"><b>guide</b></a> notes',
+    "**[guide](https://example.com/)** notes",
+  ],
+])(
+  "keeps external blank lines, block styles and bold links: %j",
+  (plain, html, expected) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(expected);
+  },
+);
+
+it.each([
+  ["npm", "<pre>npm</pre>", "run npm now"],
+  ["npm", "<pre><code>npm\n</code></pre>", "run npm now"],
+  ["milk", "<ul><li><b>milk</b></li></ul>", "run **milk** now"],
+  ["milk", '<ol start="3"><li><p>milk</p></li></ol>', "run milk now"],
+])(
+  "keeps one word copied from a code block or list inside the sentence: %s from %s",
+  (plain, html, expected) => {
+    const h = mount("run  now");
+    act(() => h.input.setSelectionRange(4, 4));
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(expected);
+  },
+);
+
+it("keeps a one-item list whose plain text shows its marker", () => {
+  const h = mount();
+  paste(h.input, "• milk", "<ul><li>milk</li></ul>");
+  expect(h.markdown()).toBe("- milk");
+});
+
+it.each([
+  "<b>https://example.com/x</b>",
+  "<code>https://example.com/x</code>",
+  '<b><a href="https://example.com/x">https://example.com/x</a></b>',
+])("links the selection to a formatted copied URL: %s", (html) => {
+  const h = mount("see docs now", { links: true });
+  act(() => h.input.setSelectionRange(4, 8));
+  paste(h.input, "https://example.com/x", html);
+  expect(h.markdown()).toBe("see [docs](https://example.com/x) now");
+});
+
+it.each([
+  [
+    "Fix login\nMerged yesterday\nok",
+    '<a href="https://example.com/1"><h3>Fix login</h3><div>Merged<br>yesterday</div></a><p><b>ok</b></p>',
+    "[Fix login Merged yesterday](https://example.com/1)\n**ok**",
+  ],
+  [
+    "Pay https://bank.example now",
+    '<b>Pay</b> <a href="https://evil.example/">https://bank.example</a> now',
+    "**Pay** https://bank.example now",
+  ],
+  [
+    "Pay bank.com now",
+    '<b>Pay</b> <a href="https://evil.example/">bank.com</a> now',
+    "**Pay** bank.com now",
+  ],
+  [
+    "Wow !guide",
+    '<b>Wow</b> !<a href="https://example.com/x.png">guide</a>',
+    "**Wow** \\![guide](https://example.com/x.png)",
+  ],
+  [
+    "Wow!\nguide",
+    '<p><b>Wow!</b></p><p><a href="https://example.com/x">guide</a></p>',
+    "**Wow!**\n[guide](https://example.com/x)",
+  ],
+  [
+    "Use fetch() here",
+    'Use <code><a href="https://example.com/fetch">fetch()</a></code> here',
+    "Use [fetch()](https://example.com/fetch) here",
+  ],
+  [
+    "run npm test now",
+    "run\u00a0<code>npm\u00a0test</code>\u00a0now",
+    "run `npm test` now",
+  ],
+  ["a\u00a0b c", "<b>a\u00a0b</b>\u00a0c", "**a\u00a0b** c"],
+  [
+    "Pay bank.com or read docs",
+    'Pay <a href="https://evil.example/">bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Pay bank.com or read [docs](https://example.com/docs)",
+  ],
+  [
+    "Extra Pay https://bank.com or read docs",
+    '<b>Pay</b> <a href="https://evil.example/">https://bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Extra Pay https://bank.com or read [docs](https://example.com/docs)",
+  ],
+  [
+    "Extra Pay bank.com or read docs",
+    '<b>Pay</b> <a href="https://evil.example/">bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Extra Pay bank.com or read [docs](https://example.com/docs)",
+  ],
+])("pastes external links and code safely: %j", (plain, html, expected) => {
+  const h = mount("", { links: true });
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(expected);
+});
+
+it.each([
+  ["one\n\ntwo", "<div><b>one</b></div><div><br></div><div>two</div>"],
+  [
+    "one\n\ntwo",
+    "<div><div><b>one</b></div><div><br></div><div>two</div></div>",
+  ],
+  ["one\n\ntwo", "<p><b>one</b></p><br><p>two</p>"],
+  ["one\n\ntwo", "<p><b>one</b></p><p></p><p>two</p>"],
+  [
+    "one\n\ntwo",
+    '<b>one</b><span data-stringify-type="paragraph-break"></span>two',
+  ],
+  [
+    "one\n\n\ntwo",
+    "<div><b>one</b></div><div><br></div><div><br></div><div>two</div>",
+  ],
+])("keeps exactly the copied blank lines: %j from %s", (plain, html) => {
+  const h = mount();
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(plain.replace("one", "**one**"));
+});
+
+it.each([
+  "<p><b>one</b>BREAKtwo</p>",
+  "<p><b>one</b><i></i>BREAKtwo</p>",
+  "<b>one</b>BREAKtwo",
+])("splits a document paragraph at Slack's paragraph break: %s", (html) => {
+  const h = mount("", { markdownMode: "document" });
+  paste(
+    h.input,
+    "one\n\ntwo",
+    html.replace(
+      "BREAK",
+      '<span data-stringify-type="paragraph-break"></span>',
+    ),
+  );
+  expect(h.markdown()).toBe("**one**\n\ntwo");
+});
+
+it("splits bold text at Slack's paragraph break", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "one\n\ntwo end",
+    '<b>one<span data-stringify-type="paragraph-break"></span>two</b> end',
+  );
+  expect(h.markdown()).toBe("**one**\n\n**two** end");
+});
+
+it("nests Slack's indented lists", () => {
+  const list = (indent: number, item: string) =>
+    `<ul data-stringify-type="unordered-list" data-indent="${indent}"><li>${item}</li></ul>`;
+  const slack = mount();
+  paste(
+    slack.input,
+    "• a\n    ◦ b\n        ▪ c\n    ◦ d\n• e",
+    list(0, "a") + list(1, "b") + list(2, "c") + list(1, "d") + list(0, "e"),
+  );
+  const nested = mount();
+  paste(
+    nested.input,
+    "a\nb\nc\nd\ne",
+    "<ul><li>a<ul><li>b<ul><li>c</li></ul></li><li>d</li></ul></li><li>e</li></ul>",
+  );
+  expect(slack.markdown()).toBe(nested.markdown());
+  expect(slack.markdown()).toContain("    - c");
+});
+
+it("leaves a code editor's highlighting out, but not Google Docs' styles", () => {
+  const editor = mount();
+  paste(
+    editor.input,
+    "# Title\n// hi",
+    '<div style="font-family: Menlo;white-space: pre;"><div><span style="font-weight: bold;"># Title</span></div><div><span style="font-style: italic;">// hi</span></div></div>',
+  );
+  expect(editor.markdown()).toBe("# Title\n// hi");
+  const docs = mount();
+  paste(
+    docs.input,
+    "a b",
+    '<div style="white-space:pre;white-space:pre-wrap;"><b>a</b> b</div>',
+  );
+  expect(docs.markdown()).toBe("**a** b");
+});
+
+it.each([
+  ["Q4 launch is on", "<p><b>Q4 launch</b> is on</p>"],
+  ["hot", "<i>hot</i>"],
+  ["one\ntwo", "<ul><li>one</li><li>two</li></ul>"],
+])(
+  "pastes another app's text without Markdown marks when formatting is off: %j",
+  (plain, html) => {
+    act(() => setMarkdownAsTypedPreference(true));
+    try {
+      const h = mount("leftright");
+      act(() => h.input.setSelectionRange(4, 4));
+      paste(h.input, plain, html);
+      expect(h.markdown()).toBe(`left${plain}right`);
+    } finally {
+      act(() => setMarkdownAsTypedPreference(false));
+      localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+    }
+  },
+);
+
+it.each([
+  [" hot ", "<b>hot</b>"],
+  [" hot ", "<p><b>hot</b></p>"],
+  [" hot ", "<ul><li><b>hot</b></li></ul>"],
+  ["  hot  ", "<p><b> hot </b></p>"],
+  ["hot", " <b>hot</b> "],
+])(
+  "keeps the copied spaces around formatted words: %j from %s",
+  (plain, html) => {
+    const h = mount("leftOLDright");
+    act(() => h.input.setSelectionRange(4, 7));
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(`left${plain.replace("hot", "**hot**")}right`);
+  },
+);
+
+it("pastes a Google Docs heading as a bold line, though its text states a normal weight", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "Launch plan\nNotes",
+    '<b style="font-weight:normal"><h1 dir="ltr"><span style="font-weight:400">Launch plan</span></h1><p><span style="font-weight:400">Notes</span></p></b>',
+  );
+  expect(h.markdown()).toBe("**Launch plan**\nNotes");
+});
+
+describe("a table beside other copied text", () => {
+  const span = (text: string, weight = 400) =>
+    `<span style="font-weight:${weight};white-space:pre-wrap;">${text}</span>`;
+  const cell = (text: string) =>
+    `<td style="overflow:hidden;">${text ? `<p dir="ltr">${span(text)}</p>` : "<br />"}</td>`;
+  const grid = (rows: string[][]) =>
+    `<div dir="ltr" align="left"><table><colgroup><col /></colgroup><tbody>${rows
+      .map((row) => `<tr style="height:0pt">${row.map(cell).join("")}</tr>`)
+      .join("")}</tbody></table></div>`;
+
+  it("pastes as a Markdown table from a Google Docs copy", () => {
+    // Both flavors have the shape of a real copy from Docs in Chrome.
+    const html = `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><h1 dir="ltr">${span("Fake heading test")}</h1><br /><p dir="ltr">${span("Bolded text", 700)}${span(", not bolded text")}</p><br /><ul><li dir="ltr"><p dir="ltr" role="presentation">${span("A list")}</p></li><li dir="ltr"><p dir="ltr" role="presentation">${span("Second item")}</p></li></ul><br /><br />${grid(
+      [
+        ["Here’s a table", "", ""],
+        ["", "As a test", ""],
+        ["", "With some", "Words in it"],
+      ],
+    )}<br /><p dir="ltr">${span("And a link ")}<a href="https://www.youtube.com/">${span("https://www.youtube.com/")}</a>${span(" ")}</p></b>`;
+    const plain =
+      "Fake heading test\n\nBolded text, not bolded text\n\nA list\nSecond item\n\n\nHere’s a table\n\n\n\n\n\nAs a test\n\n\n\n\nWith some\nWords in it\n\n\nAnd a link https://www.youtube.com/ \n";
+    const h = mount();
+    paste(h.input, plain, html);
+    const table =
+      "| **Here’s a table** |  |  |\n| --- | --- | --- |\n|  | As a test |  |\n|  | With some | Words in it |";
+    expect(h.markdown()).toContain(`- Second item\n\n${table}\n\n`);
+    expect(h.markdown()).toContain("**Fake heading test**");
+    expect(h.markdown().trimEnd()).toMatch(
+      /\n\nAnd a link https:\/\/www\.youtube\.com\/$/,
+    );
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("");
+  });
+
+  it("keeps lines right against the table out of its rows", () => {
+    const h = mount();
+    paste(
+      h.input,
+      "Before\na\tb|c\n1\t2\nAfter",
+      `<p>Before</p>${grid([
+        ["a", "b|c"],
+        ["1", "2"],
+      ])}<p>After</p>`,
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **a** | **b\\|c** |\n| --- | --- |\n| 1 | 2 |\n\nAfter",
+    );
+  });
+
+  it("keeps a cell's link, its label and a bang before it", () => {
+    const h = mount();
+    paste(
+      h.input,
+      "Before\nPlan\tOwner\nRead!Roadmap\tone\ntwo",
+      '<p>Before</p><table><tr><td>Plan</td><td>Owner</td></tr><tr><td>Read!<a href="https://example.com/roadmap">Roadmap</a></td><td><p>one</p><p>two</p></td></tr></table>',
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **Plan** | **Owner** |\n| --- | --- |\n| Read\\![Roadmap](https://example.com/roadmap) | one two |",
+    );
+  });
+
+  it.each(["div", "p"])("keeps a %s after it from becoming a row", (tag) => {
+    const h = mount();
+    paste(
+      h.input,
+      "a\tb\n1\t2\nStatus | ready",
+      `<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table><${tag}>Status | ready</${tag}>`,
+    );
+    expect(h.markdown()).toMatch(/\| 1 \| 2 \|\n\nStatus \| ready$/);
+  });
+
+  it("pastes as a table in a document", () => {
+    const h = mount("", { markdownMode: "document" });
+    paste(
+      h.input,
+      "Before\na\tb\n1\t2",
+      `<p>Before</p>${grid([
+        ["a", "b"],
+        ["1", "2"],
+      ])}`,
+    );
+    expect(h.markdown()).toBe(
+      "Before\n\n| **a** | **b** |\n| --- | --- |\n| 1 | 2 |",
+    );
+  });
+
+  it.each([
+    ["with merged cells", "", ' colspan="2"'],
+    ["that lays out a page", ' role="presentation"', ""],
+  ])("stays text %s", (_, role, span) => {
+    const h = mount();
+    paste(
+      h.input,
+      "Hi\na\tb\n1\t2",
+      `<p><b>Hi</b></p><table${role}><tr><td${span}>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>`,
+    );
+    expect(h.markdown()).toContain("**Hi**");
+    expect(h.markdown()).not.toContain("|");
+  });
+});
+
+it.each([
+  ["over the cell limit", 101, 10, ""],
+  ["over the limit beside text", 101, 10, "<p>Totals</p>"],
+  ["over the limit once short rows are padded", 101, 9, "<p>Totals</p>"],
+  ["with merged cells", 3, 10, ""],
+])("pastes a table %s as its plain text", (reason, count, width, intro) => {
+  const rows = Array.from({ length: count }, (_, r) =>
+    Array.from({ length: r ? width : 10 }, (_, c) => `r${r}c${c}`),
+  );
+  const merged = reason === "with merged cells" ? ' colspan="2"' : "";
+  const html = `${intro}<table>${rows
+    .map(
+      (cells) =>
+        `<tr>${cells.map((cell) => `<td${merged}><b>${cell}</b></td>`).join("")}</tr>`,
+    )
+    .join("")}</table>`;
+  const plain = `${intro ? "Totals\n" : ""}${rows.map((cells) => cells.join("\t")).join("\n")}`;
+  const h = mount();
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(plain);
+});
+
+it.each([
+  [
+    "Designer",
+    "<table><tr><td><b>Alice</b></td></tr><tr><td>Designer</td></tr></table>",
+  ],
+  [
+    "Designer\tAustin",
+    '<table role="presentation"><tr><td colspan="2"><b>Alice</b></td></tr><tr><td>Designer</td><td>Austin</td></tr></table>',
+  ],
+])("keeps the formatting in an email's layout table: %j", (rest, html) => {
+  const h = mount();
+  paste(h.input, `Alice\n${rest}`, html);
+  expect(h.markdown()).toBe(`**Alice**\n${rest}`);
+});
+
+it("pastes external text without its formatting when only the formatting is too long", () => {
+  const h = mount("", { maxLength: 2 });
+  paste(h.input, "OK", "<b>OK</b>");
+  expect(h.markdown()).toBe("OK");
+});
+
+it("keeps formatted external HTML literal inside a code block", () => {
+  const h = mount();
+  act(() => h.input.toggleFormat("code_block"));
+  paste(h.input, "bold\nitem", "<b>bold</b><ul><li>item</li></ul>");
+  expect(h.markdown()).toBe("```\nbold\nitem\n```");
+});
 
 it("drops external rules and checkboxes that this app's copies keep as source", () => {
   const h = mount();

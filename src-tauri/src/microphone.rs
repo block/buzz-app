@@ -24,7 +24,7 @@ pub(crate) fn decide(
             ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
         ) || development.is_some_and(|development| development.origin() == page.origin())
     });
-    if label == "main" && app_page {
+    if matches!(label, "main" | crate::popout_window::SIDE_LABEL) && app_page {
         PermissionResponse::Allow
     } else {
         // Deny rather than defer so WebView2 cannot offer its own prompt.

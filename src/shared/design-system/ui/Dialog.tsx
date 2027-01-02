@@ -19,6 +19,7 @@ import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
 import { useFinalFocusUnlessMoved } from "./finalFocus";
 import { bool, node, oneOf, pluginProps, valueFn } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 type PopupProps = ComponentProps<typeof BaseDialog.Popup>;
 export type DialogProps = {
@@ -125,6 +126,7 @@ function MountedDialog({
   initialFocus,
   finalFocus,
 }: DialogProps) {
+  const portalContainer = usePortalContainer();
   const [entered, setEntered] = useState(false);
   useLayoutEffect(() => {
     setEntered(true);
@@ -302,7 +304,7 @@ function MountedDialog({
         onOpenChange(next);
       }}
     >
-      <BaseDialog.Portal container={container}>
+      <BaseDialog.Portal container={container ?? portalContainer}>
         <BaseDialog.Backdrop
           forceRender
           onPointerDown={windowDrag.onPointerDown}

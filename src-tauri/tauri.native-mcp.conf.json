@@ -4,6 +4,7 @@
     "security": {
       "capabilities": [
         "main-window",
+        "shared-window",
         "desktop-window",
         "huddle-window",
         "compute-widget",

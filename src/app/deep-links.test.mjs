@@ -18,12 +18,14 @@ it("keeps the webview off the plugin's own commands; the shell owns the OS schem
   // Rust drains OS URLs into the webview as raw strings through two main-window
   // app commands. The webview can subscribe to native session events but cannot
   // register schemes or emit arbitrary Tauri events.
-  const capability = JSON.parse(
-    read("../../src-tauri/capabilities/default.json"),
-  );
-  const identifiers = capability.permissions.map((permission) =>
-    typeof permission === "string" ? permission : permission.identifier,
-  );
+  const identifiers = ["default.json", "shared-window.json"]
+    .flatMap(
+      (file) =>
+        JSON.parse(read(`../../src-tauri/capabilities/${file}`)).permissions,
+    )
+    .map((permission) =>
+      typeof permission === "string" ? permission : permission.identifier,
+    );
   expect(identifiers.filter((id) => id.startsWith("deep-link:"))).toEqual([]);
   expect(identifiers.filter((id) => id.startsWith("core:event:"))).toEqual([
     "core:event:allow-listen",

@@ -4,6 +4,7 @@ import { IconButton } from "./IconButton";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { bool, derive, fn, node, pluginProps } from "../plugin-props";
+import { usePortalContainer } from "./portal-container";
 
 /** Confirmations keep alert-dialog semantics and focus behavior owned by Base UI. */
 export function AlertDialog({
@@ -33,6 +34,7 @@ export function AlertDialog({
   const windowDrag = useModalWindowDrag();
   // Preserve Base UI’s body/action default; Close joins the tab order afterward.
   const [focusEntered, setFocusEntered] = useState(false);
+  const portalContainer = usePortalContainer();
   return (
     <BaseAlertDialog.Root
       open
@@ -41,7 +43,7 @@ export function AlertDialog({
         else if (!open) onClose();
       }}
     >
-      <BaseAlertDialog.Portal>
+      <BaseAlertDialog.Portal container={portalContainer}>
         <BaseAlertDialog.Backdrop
           forceRender
           onPointerDown={windowDrag.onPointerDown}

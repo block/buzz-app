@@ -26,6 +26,13 @@ import {
 import { NavigationToolbarService } from "../features/navigation/toolbar";
 import { WorkflowPageViewsService } from "../features/workflows/page-views";
 import { provideNavigation } from "../features/navigation/service";
+import { secondaryWindow, sideWindow } from "../features/popout/second-window";
+import { agentStorage } from "../features/agents/state";
+import {
+  agentBridgeClient,
+  readOnlyAgentStore,
+  serveAgentBridge,
+} from "../features/popout/agent-bridge";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
   inlineMarketplaceSlug,
@@ -73,6 +80,7 @@ import type {
 } from "../features/communities/invite-intent";
 import {
   joinBeneath,
+  parseOpenTarget,
   withoutJoin,
   type OpenTarget,
 } from "../features/navigation/targets";
@@ -159,6 +167,9 @@ export function createServices() {
   new PluginDevelopmentService(ctx, () => plugins);
   const localAgents = createLocalAgents();
   const localActivity = createLocalAgentActivity();
+  // The side window runs no agents: it reads main's over a channel.
+  const agentBridge = secondaryWindow ? agentBridgeClient() : undefined;
+  const agentActivity = agentBridge?.activity ?? localActivity.reader;
   const navigationHost = provideNavigation(ctx, undefined, (target) => {
     const listing = legacyPublisherMarketplaceTarget(target);
     // Admit listing links as overlays before the controller replaces the chat visit.
@@ -227,7 +238,7 @@ export function createServices() {
     localAgents.agents,
     identity?.ready,
     identity ? connectNativeTransport : undefined,
-    localActivity.reader,
+    agentActivity,
     identity ? verifyNativeStored : undefined,
     identity ? askAgain : undefined,
     unread.quietAgents,
@@ -274,7 +285,7 @@ export function createServices() {
     ctx,
     communities,
     undefined,
-    undefined,
+    secondaryWindow ? readOnlyAgentStore(agentStorage()) : undefined,
     undefined,
     localActivity,
     decisions,
@@ -325,12 +336,45 @@ export function createServices() {
     }),
   );
   ctx.effect(() =>
-    localAgents.bind({
-      snapshot: agents.local,
-      subscribe: agents.subscribe,
-      refresh: () => agents.refresh(),
-    }),
+    localAgents.bind(
+      agentBridge?.agents ?? {
+        snapshot: agents.local,
+        subscribe: agents.subscribe,
+        refresh: () => agents.refresh(),
+      },
+    ),
   );
+  if (!secondaryWindow)
+    ctx.effect(() =>
+      sideWindow.setMainOpener((target) => {
+        try {
+          void navigation.open(parseOpenTarget(target));
+        } catch (error) {
+          console.error("Couldn't open a screen from the side window", error);
+        }
+      }),
+    );
+  // The side window's sidebar scope is `${communityOrigin}:${viewer}`.
+  if (secondaryWindow)
+    ctx.effect(() =>
+      sideWindow.setScopeOpener((scope) => {
+        const viewer = scope.slice(-64);
+        if (!/^[0-9a-f]{64}$/.test(viewer)) return;
+        void navigation.open({
+          version: 1,
+          kind: "page",
+          pluginId: "buzz.channels",
+          pageId: "channels",
+          scope: { viewer, communityOrigin: scope.slice(0, -65) },
+          route: { version: 1, params: "empty" },
+        });
+      }),
+    );
+  if (agentBridge) ctx.effect(() => agentBridge.dispose);
+  else
+    ctx.effect(() =>
+      serveAgentBridge(localAgents.agents, localActivity.reader),
+    );
   const notifications = new NotificationsService(
     ctx,
     navigation,
@@ -342,15 +386,17 @@ export function createServices() {
   for (const [listener, bind] of pendingGateListeners)
     bind(notifications.subscribeGates(listener));
   pendingGateListeners.clear();
-  ctx.effect(() =>
-    bindMessageNotifications(
-      notifications,
-      communities,
-      localActivity.reader,
-      (message) =>
-        messagePreviewText(conversation.messages.snapshot(), message),
-    ),
-  );
+  // Main alone notifies, keeps the Dock badge and takes OS deep links.
+  if (!secondaryWindow)
+    ctx.effect(() =>
+      bindMessageNotifications(
+        notifications,
+        communities,
+        localActivity.reader,
+        (message) =>
+          messagePreviewText(conversation.messages.snapshot(), message),
+      ),
+    );
   const inviteIntent = createInviteIntent();
   // Every visit of one opening carries its token: the opening's in-memory
   // state, retirement and completion follow it, not the address it started on.
@@ -562,7 +608,7 @@ export function createServices() {
       },
     },
   };
-  ctx.effect(() => bindDeepLinks(deepLinks, communities));
+  if (!secondaryWindow) ctx.effect(() => bindDeepLinks(deepLinks, communities));
   // Search ranks places by how often and how recently they were opened.
   ctx.effect(() =>
     bindSearchUsage(navigation, () => {
@@ -572,7 +618,7 @@ export function createServices() {
         : undefined;
     }),
   );
-  if (notifications.indicator.available)
+  if (notifications.indicator.available && !secondaryWindow)
     ctx.effect(() =>
       bindUnreadIndicator(
         communities,
@@ -588,7 +634,7 @@ export function createServices() {
     identity,
     browser,
     notifications,
-    agentActivity: localActivity.reader,
+    agentActivity,
     navigation,
     navigationHost,
     navigationToolbar,

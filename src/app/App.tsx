@@ -47,6 +47,7 @@ import { QuickViews } from "../features/pages/QuickViews";
 import { InterruptedNotice } from "../features/agents/InterruptedNotice";
 import { ShellNotices } from "../features/notices/ShellNotices";
 import { MissedAlertsNotice } from "../features/notifications/MissedAlertsNotice";
+import { secondaryWindow } from "../features/popout/second-window";
 import {
   Activity,
   useCallback,
@@ -240,7 +241,7 @@ function ConnectedApp({ services }: { services: AppServices }) {
     <ToastProvider
       portalContainer={document.getElementById("buzz-toast-root") ?? undefined}
     >
-      <AgentCompletionNotifications services={services} />
+      {!secondaryWindow && <AgentCompletionNotifications services={services} />}
       <AgentsContext.Provider value={services.agents}>
         <PluginUpdates
           plugins={services.plugins}
@@ -1030,24 +1031,32 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const notices = useMemo(
     () => (
       <>
-        <UpdateNotice updates={services.updates} />
-        <RejectedLinkNotice links={services.rejectedLinks} />
-        <ExternalAuthorizationDialog
-          connection={services.externalApps}
-          agents={services.agents}
-          communities={services.communities}
-          relay={services.relay}
-        />
-        <InterruptedNotice agents={services.agents} />
-        <MissedAlertsNotice
-          notifications={services.notifications}
-          onOpenSettings={() => openSettingsSection("notifications")}
-        />
+        {!secondaryWindow && (
+          <>
+            <UpdateNotice updates={services.updates} />
+            <RejectedLinkNotice links={services.rejectedLinks} />
+            <ExternalAuthorizationDialog
+              connection={services.externalApps}
+              agents={services.agents}
+              communities={services.communities}
+              relay={services.relay}
+            />
+            <InterruptedNotice agents={services.agents} />
+            <MissedAlertsNotice
+              notifications={services.notifications}
+              onOpenSettings={() => openSettingsSection("notifications")}
+            />
+          </>
+        )}
         <ShellNotices notices={services.notices} plugins={plugins} />
         <MediaMenuDownloadNotice />
-        <CreationReview agents={services.agents} />
-        <UpdateReview agents={services.agents} />
-        <TeamUpdateReview agents={services.agents} />
+        {!secondaryWindow && (
+          <>
+            <CreationReview agents={services.agents} />
+            <UpdateReview agents={services.agents} />
+            <TeamUpdateReview agents={services.agents} />
+          </>
+        )}
         <AppOverlays pages={services.pages} />
         <QuickViews pages={services.pages} />
       </>
@@ -1402,7 +1411,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   return (
     <>
       <SignInEnding identity={services.federatedIdentity} />
-      {isTauri() && (
+      {isTauri() && !secondaryWindow && (
         <PairingPrompt
           communities={pairingCommunities}
           active={client.selected}

@@ -153,7 +153,13 @@ impl Spools {
         };
         drop(removed);
     }
-    pub(super) fn begin(&self, uploads: &Uploads, id: &str, size: usize) -> Result<()> {
+    pub(super) fn begin(
+        &self,
+        uploads: &Uploads,
+        id: &str,
+        size: usize,
+        owner: &str,
+    ) -> Result<()> {
         upload_id(Some(id))?;
         validate_upload_size(size)?;
         let slot = self
@@ -182,7 +188,7 @@ impl Spools {
             if entries.contains_key(id) {
                 return Err("Upload is already in progress".into());
             }
-            let cancelled = uploads.start(id)?.ok_or("Upload cancelled")?;
+            let cancelled = uploads.start_owned(id, owner)?.ok_or("Upload cancelled")?;
             entries.insert(id.into(), entry.clone());
             cancelled
         };
@@ -303,6 +309,19 @@ impl Spools {
         };
         drop(removed);
     }
+    /// Ends the uploads one webview started, whether still receiving or
+    /// already processing: its reload or close. Sign-out uses `cancel_all`.
+    pub(crate) fn cancel_owned(&self, uploads: &Uploads, owner: &str) {
+        let removed: Vec<_> = {
+            let mut entries = self.lock();
+            uploads
+                .cancel_owned(owner)
+                .into_iter()
+                .filter_map(|id| entries.remove(&id))
+                .collect()
+        };
+        drop(removed);
+    }
     pub(crate) fn reap(&self, uploads: &Uploads) {
         let entries: Vec<_> = self
             .lock()
@@ -383,10 +402,10 @@ mod tests {
     fn simultaneous_files_have_exact_hashes_and_cleanup_holds_admission() {
         let (_parent, spools, uploads) = fixture();
         for id in ["a", "b", "c", "d"] {
-            spools.begin(&uploads, id, 3).unwrap();
+            spools.begin(&uploads, id, 3, "main").unwrap();
         }
-        assert!(spools.begin(&uploads, "extra", 3).is_err());
-        assert!(spools.begin(&uploads, "a", 3).is_err());
+        assert!(spools.begin(&uploads, "extra", 3, "main").is_err());
+        assert!(spools.begin(&uploads, "a", 3, "main").is_err());
         spools.append("a", 0, b"abc").unwrap();
         spools.append("b", 0, b"xyz").unwrap();
         let (a, _cancel) = spools.take("a").unwrap();
@@ -395,11 +414,11 @@ mod tests {
         assert_eq!(std::fs::read(a.source()).unwrap(), b"abc");
         assert_eq!(a.hash, hex::encode(Sha256::digest(b"abc")));
         assert_eq!(std::fs::read(b.source()).unwrap(), b"xyz");
-        assert!(spools.begin(&uploads, "extra", 3).is_err());
+        assert!(spools.begin(&uploads, "extra", 3, "main").is_err());
         drop(a);
         assert!(!path.exists());
         uploads.finish("a");
-        spools.begin(&uploads, "extra", 3).unwrap();
+        spools.begin(&uploads, "extra", 3, "main").unwrap();
     }
     #[test]
     fn cancellation_partial_and_invalid_chunks_remove_files() {
@@ -409,30 +428,30 @@ mod tests {
             ("empty", 0, b""),
             ("overflow", 0, b"four"),
         ] {
-            spools.begin(&uploads, id, 3).unwrap();
+            spools.begin(&uploads, id, 3, "main").unwrap();
             let path = spool_path(&spools, id);
             assert!(spools.append(id, offset, bytes).is_err());
             assert!(!path.exists());
             uploads.finish(id);
         }
-        spools.begin(&uploads, "partial", 3).unwrap();
+        spools.begin(&uploads, "partial", 3, "main").unwrap();
         let path = spool_path(&spools, "partial");
         spools.append("partial", 0, b"a").unwrap();
         assert!(spools.take("partial").is_err());
         assert!(!path.exists());
         uploads.finish("partial");
-        spools.begin(&uploads, "cancel", 3).unwrap();
+        spools.begin(&uploads, "cancel", 3, "main").unwrap();
         let path = spool_path(&spools, "cancel");
         spools.cancel(&uploads, "cancel");
         assert!(!path.exists());
         assert!(spools.append("cancel", 0, b"abc").is_err());
         uploads.cancel("before");
-        assert!(spools.begin(&uploads, "before", 3).is_err());
+        assert!(spools.begin(&uploads, "before", 3, "main").is_err());
     }
     #[test]
     fn idle_and_page_reload_release_receiving_and_running_work() {
         let (_parent, spools, uploads) = fixture();
-        spools.begin(&uploads, "idle", 3).unwrap();
+        spools.begin(&uploads, "idle", 3, "main").unwrap();
         let path = spool_path(&spools, "idle");
         receiving(&spools, "idle")
             .lock()
@@ -442,7 +461,7 @@ mod tests {
             .touched = Instant::now() - IDLE;
         spools.reap(&uploads);
         assert!(!path.exists());
-        spools.begin(&uploads, "running", 3).unwrap();
+        spools.begin(&uploads, "running", 3, "main").unwrap();
         spools.append("running", 0, b"abc").unwrap();
         let (running, mut cancel) = spools.take("running").unwrap();
         let path = running.directory.path().to_owned();
@@ -456,10 +475,28 @@ mod tests {
         assert!(!path.exists());
     }
     #[test]
+    fn a_webview_reload_ends_only_its_own_uploads() {
+        let (_parent, spools, uploads) = fixture();
+        spools.begin(&uploads, "main-receiving", 3, "main").unwrap();
+        spools.begin(&uploads, "side-receiving", 3, "side").unwrap();
+        spools.begin(&uploads, "side-running", 3, "side").unwrap();
+        spools.append("side-running", 0, b"abc").unwrap();
+        let (_running, mut side_cancel) = spools.take("side-running").unwrap();
+        // Main's reload leaves the side window's receiving and running uploads.
+        spools.cancel_owned(&uploads, "main");
+        assert!(spools.append("main-receiving", 0, b"abc").is_err());
+        spools.append("side-receiving", 0, b"abc").unwrap();
+        assert!(side_cancel.try_recv().is_err());
+        // The side window's own reload ends both.
+        spools.cancel_owned(&uploads, "side");
+        assert!(spools.take("side-receiving").is_err());
+        assert!(side_cancel.try_recv().is_ok());
+    }
+    #[test]
     fn busy_upload_does_not_hold_map_or_other_uploads_and_cancel_wins() {
         let (_parent, spools, uploads) = fixture();
-        spools.begin(&uploads, "busy", 3).unwrap();
-        spools.begin(&uploads, "other", 3).unwrap();
+        spools.begin(&uploads, "busy", 3, "main").unwrap();
+        spools.begin(&uploads, "other", 3, "main").unwrap();
         let busy = receiving(&spools, "busy");
         let path = spool_path(&spools, "busy");
         // Hold the exact mutex used across write_all. No timing/sleep required.
@@ -470,7 +507,7 @@ mod tests {
                     spools.append("other", 0, b"abc").unwrap();
                     let (other, _) = spools.take("other").unwrap();
                     assert_eq!(std::fs::read(other.source()).unwrap(), b"abc");
-                    spools.begin(&uploads, "new", 3).unwrap();
+                    spools.begin(&uploads, "new", 3, "main").unwrap();
                     spools.reap(&uploads);
                     spools.cancel(&uploads, "busy");
                     assert!(spools.entry("busy").is_err());
@@ -536,7 +573,7 @@ mod tests {
         let removal = std::fs::remove_dir_all(stale.path());
         let spools = Spools::new(Ok(parent.path().to_owned()));
         let uploads = Uploads::default();
-        let admission = spools.begin(&uploads, "new", 3);
+        let admission = spools.begin(&uploads, "new", 3, "main");
         // Release the fixture's restriction before assertions, even on failure.
         #[cfg(unix)]
         std::fs::set_permissions(&blocked, original).unwrap();
@@ -555,7 +592,7 @@ mod tests {
     fn deleted_storage_is_recreated_while_running() {
         let (parent, spools, uploads) = fixture();
         std::fs::remove_dir_all(parent.path()).unwrap();
-        spools.begin(&uploads, "after-wipe", 3).unwrap();
+        spools.begin(&uploads, "after-wipe", 3, "main").unwrap();
         spools.append("after-wipe", 0, b"abc").unwrap();
         let (spool, _) = spools.take("after-wipe").unwrap();
         assert_eq!(std::fs::read(spool.source()).unwrap(), b"abc");
@@ -575,7 +612,7 @@ mod tests {
         let spools = Spools::new(Ok(file));
         let uploads = Uploads::default();
         assert!(spools
-            .begin(&uploads, "failure", 3)
+            .begin(&uploads, "failure", 3, "main")
             .unwrap_err()
             .contains("temporary storage"));
         assert_eq!(spools.slots.available_permits(), SLOTS);
@@ -588,13 +625,13 @@ mod tests {
         std::fs::write(&storage, b"unavailable").unwrap();
         let spools = Spools::new(Ok(storage.clone()));
         let uploads = Uploads::default();
-        assert!(spools.begin(&uploads, "failed", 3).is_err());
+        assert!(spools.begin(&uploads, "failed", 3, "main").is_err());
         assert_eq!(spools.slots.available_permits(), SLOTS);
         assert!(uploads.lock().active.is_empty());
         std::fs::remove_file(&storage).unwrap();
         let live = root(&storage).unwrap();
         let live_path = live.directory.path().to_owned();
-        spools.begin(&uploads, "recovered", 3).unwrap();
+        spools.begin(&uploads, "recovered", 3, "main").unwrap();
         assert!(live_path.exists());
         spools.append("recovered", 0, b"abc").unwrap();
         let (spool, _) = spools.take("recovered").unwrap();
@@ -616,7 +653,7 @@ mod tests {
             let uploads_ref = &uploads;
             let begin = scope.spawn(move || {
                 started.send(()).unwrap();
-                spools_ref.begin(uploads_ref, "pending", 3)
+                spools_ref.begin(uploads_ref, "pending", 3, "main")
             });
             entering.recv().unwrap();
             // Hold root initialization until the cancellation has been recorded.
@@ -631,7 +668,7 @@ mod tests {
     }
     fn assert_write_failure_cleans_partial_file(file: impl FnOnce(&Path) -> File) {
         let (_parent, spools, uploads) = fixture();
-        spools.begin(&uploads, "failure", 3).unwrap();
+        spools.begin(&uploads, "failure", 3, "main").unwrap();
         spools.append("failure", 0, b"a").unwrap();
         let path = spool_path(&spools, "failure");
         receiving(&spools, "failure")
@@ -647,7 +684,7 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(spools.slots.available_permits(), SLOTS);
         uploads.cancel("failure");
-        spools.begin(&uploads, "retry", 3).unwrap();
+        spools.begin(&uploads, "retry", 3, "main").unwrap();
         spools.append("retry", 0, b"abc").unwrap();
         assert_eq!(
             std::fs::read(spools.take("retry").unwrap().0.source()).unwrap(),

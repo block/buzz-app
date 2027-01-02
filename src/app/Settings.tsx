@@ -188,6 +188,8 @@ import { ShortcutSettings } from "./ShortcutSettings";
 import { DeveloperSettings } from "./DeveloperSettings";
 import type { ShadowReportRegistry } from "../features/relay/activity-shadow";
 import { AgentSettings } from "./AgentSettings";
+import { OpenInMain } from "../features/popout/OpenInMain";
+import { secondaryWindow } from "../features/popout/second-window";
 import { pluginSection as replaceableSection } from "../features/agent-harness/sections";
 import type { SettingsCards } from "../features/settings/service";
 import { OwnedContribution } from "../plugins/OwnedContribution";
@@ -2878,14 +2880,21 @@ export function Settings({
           )}
         </div>
         <div hidden={selected !== "agents"}>
-          {visited.has("agents") && (
-            <MemoAgentSettings
-              agents={agents}
-              active={selected === "agents"}
-              sectionPlugins={getSectionPlugins}
-              navigation={selected === "agents" ? navigation : undefined}
-              onProvider={onProvider}
+          {visited.has("agents") && secondaryWindow ? (
+            <OpenInMain
+              title="Agent setup is in the main window"
+              target={{ version: 1, kind: "settings", section: "agents" }}
             />
+          ) : (
+            visited.has("agents") && (
+              <MemoAgentSettings
+                agents={agents}
+                active={selected === "agents"}
+                sectionPlugins={getSectionPlugins}
+                navigation={selected === "agents" ? navigation : undefined}
+                onProvider={onProvider}
+              />
+            )
           )}
         </div>
         {decisions && (

@@ -64,6 +64,7 @@ import { RecommendationCount } from "./RecommendationCount";
 import { PluginImport } from "./PluginImport";
 import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 import { pluginAccessIncreases } from "./PluginAccessReview";
+import { secondaryWindow } from "../features/popout/second-window";
 import { PluginMenu } from "./PluginMenu";
 
 /** An update the top bar offers, under its installed plugin's name. */
@@ -159,7 +160,9 @@ export function PluginUpdates({
     const unregisterUpdates = installRequests.registerUpdates(updates);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
-    const ready = () => document.visibilityState !== "hidden";
+    // Main checks for plugin updates; the side window shows what it finds.
+    const ready = () =>
+      !secondaryWindow && document.visibilityState !== "hidden";
     // A check that failed when the connection dropped is throttled like any
     // other, so the connection's return checks it again at once. The intent
     // lasts until a check can run: the window may be hidden. A check that

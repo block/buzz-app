@@ -2,7 +2,7 @@ import { useEffect, type ComponentProps } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
-import { ClockIcon } from "../../shared/design-system/icons/index";
+import { ClockIcon, LockIcon } from "../../shared/design-system/icons/index";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { SoloChatTitle } from "../../features/solo/SoloChatTitle";
 import { ChannelMemberAvatars } from "./ChannelMemberAvatars";
@@ -53,6 +53,7 @@ export function ChannelHeaderIdentity({
   name,
   detail,
   access,
+  private: isPrivate,
   ...props
 }: Omit<
   ComponentProps<typeof SurfaceButton>,
@@ -65,6 +66,8 @@ export function ChannelHeaderIdentity({
   detail?: string | undefined;
   /** From `memberAccess`, so the name matches the dialog it opens. */
   access: ReturnType<typeof memberAccess>;
+  /** Shows the lock the sidebar shows for a private channel. */
+  private?: boolean | undefined;
 }) {
   // A temporary conversation always shows a clock after its name, and its
   // hint says how long is left. The deadline follows live activity.
@@ -105,6 +108,7 @@ export function ChannelHeaderIdentity({
         />
       </span>
       <span className={styles.label}>
+        {isPrivate && <LockIcon size="1rem" aria-hidden="true" />}
         <span className={`${styles.name} text-body-sm`}>
           {access === soloAccess || access === soloReadOnlyAccess ? (
             <SoloChatTitle

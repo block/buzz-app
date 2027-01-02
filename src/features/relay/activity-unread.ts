@@ -2357,9 +2357,19 @@ function readMarks(
     messageIds: readonly string[],
   ) => {
     const sent = intents.timeline(channelId, messageIds);
+    const reminder = () => {
+      const row = relayRows.row({ kind: "channel", channelId });
+      return row?.kind === "solo" ? row.unreadFrom : undefined;
+    };
+    const clicked = reminder();
     const rowPreviews = captureRowPreviews(relayRows, sent);
     const readCapture = captureRead(false, [{ channelId }]);
     return async () => {
+      // Any original prefix can clear an earlier mark synced since the click.
+      if (reminder() !== clicked)
+        throw new Error(
+          "The unread message changed. Choose Mark as read again.",
+        );
       const result = await base.markTimelineRead(channelId, messageIds);
       send(sent, rowPreviews, readCapture);
       return result;

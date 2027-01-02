@@ -726,8 +726,10 @@ export class AgentSessions<S = unknown> {
         if (read && signal?.aborted) return this.late;
         if (!place && this.lines.has(key)) {
           place = this.join(key);
+          activity.queued?.();
           const left = await this.wait(place.ahead, place.stop, signal);
           if (left) return left;
+          activity.reached?.();
           continue;
         }
         // One that arrives while `exclusive` holds the conversation waits.
@@ -792,8 +794,10 @@ export class AgentSessions<S = unknown> {
         // run.
         if (live.session.busy && this.waits(live.session, turn)) {
           place ??= this.join(key);
+          activity.queued?.();
           const left = await this.wait(live.session.idle(), place.stop, signal);
           if (left) return left;
+          activity.reached?.();
           continue;
         }
         if (

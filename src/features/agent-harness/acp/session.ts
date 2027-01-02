@@ -145,6 +145,7 @@ export class AcpSession {
     waiter?: Waiter;
     delivered?: () => void;
     accepted?: () => void;
+    reached?: () => void;
   } & Turn)[] = [];
   /** The model the running turn runs on; empty is its provider's default. */
   private model = "";
@@ -303,9 +304,11 @@ export class AcpSession {
     if (this.steers(model, effort))
       void this.steer(text, activity, waiter, model, effort, kept, turn);
     else {
+      if (this.prompting || this.queue.length) activity.queued?.();
       this.queue.push({
         ...turn,
         text,
+        ...(activity.reached ? { reached: activity.reached } : {}),
         ...(activity.delivered ? { delivered: activity.delivered } : {}),
         ...(activity.accepted ? { accepted: activity.accepted } : {}),
         ...(activity.current ? { current: activity.current } : {}),
@@ -710,7 +713,9 @@ export class AcpSession {
           build,
           source = {},
           route,
+          reached,
         } = this.queue.shift() ?? { text: "" };
+        reached?.();
         // Built from what the harness has, so a failed turn's messages go again.
         const from = this.covered;
         let committed = from;

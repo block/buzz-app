@@ -6,7 +6,7 @@ import { adopt, carry, type Config, config, DEFAULT_CONFIG } from "./config";
 import { check, signIn } from "./harness";
 import { launchKey, modelCache, modelName, picks } from "./models";
 import { presetOf } from "./presets";
-import { AcpRuntime } from "./runtime";
+import { AcpRuntime, HANDOVER_MS } from "./runtime";
 import { syncedSettingsSchema, withSyncedSettings } from "./settings";
 import { createTabs } from "./tabs";
 
@@ -14,9 +14,6 @@ export const TYPE_ID = "acp";
 /** Why a protected agent of this type doesn't run. */
 export const PROTECTION_UNAVAILABLE =
   "Generic ACP agents can't enforce protection policies yet.";
-/** A turn's run returns once the harness has it, so this bounds only the
- * hand-over. */
-const HANDOVER_MS = 2 * 60_000;
 
 export const inject = ["agents", "host"];
 export const apply: PluginModule["apply"] = (ctx) => {

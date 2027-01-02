@@ -20,6 +20,7 @@ import {
   AgentSessions,
   type SessionsOptions,
 } from "../../features/agent-harness/acp/agent-sessions";
+import { handoverLimit } from "../../features/agent-harness/acp/handover";
 import { readTranscript } from "../../features/agent-harness/acp/transcript";
 import {
   readProject,
@@ -124,6 +125,9 @@ import type { Conversation } from "./tabs";
 /** No extension picks a model: the launch's args or env do. */
 const HARNESS_CHOICE = Object.freeze({ provider: "", model: "" });
 const LABEL = "ACP agent";
+/** A turn's run returns once the harness has it, so this bounds only the
+ * hand-over. */
+export const HANDOVER_MS = 2 * 60_000;
 /** What a failed turn says in the channel. The harness's own error can carry
  * anything, secrets included, so it stays in the turn's local activity. */
 const FAILED = "⚠️ I couldn't finish that. Details are in my activity.";
@@ -595,6 +599,7 @@ export class AcpRuntime {
     // Once its delivery has settled, a late build takes no notes: they could
     // be neither sent nor given back.
     let settled = false;
+    const handover = handoverLimit(signal, HANDOVER_MS);
     const done = entry.sessions.deliver(key, "", event.created_at, {
       // Built when it is sent, from what the session has definitely seen.
       build: async (from, pinned) => {
@@ -655,10 +660,12 @@ export class AcpRuntime {
           limited: cover(from, carried, event, true),
         };
       },
-      signal,
+      signal: handover.signal,
+      queued: handover.queued,
+      reached: handover.reached,
       // A wake its owner disabled or rearmed meanwhile, or a stopped
       // delivery, is not sent.
-      current: () => !signal.aborted && (!current || current()),
+      current: () => !handover.signal.aborted && (!current || current()),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       // A pick runs on its own level; a synced one is checked.
@@ -684,7 +691,11 @@ export class AcpRuntime {
           agent.restoreNotes?.(channel, notes, noteRoot);
         // Of the messages one turn answered, only one has its error. A
         // delivery cancelled by its own signal says nothing; it stays owed.
-        if (result.error !== undefined && !signal.aborted)
+        if (
+          result.error !== undefined &&
+          !handover.signal.aborted &&
+          (!current || current())
+        )
           return this.report(
             agent,
             channel,

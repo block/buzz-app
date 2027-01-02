@@ -89,6 +89,8 @@ const subscribe = () => () => {};
 
 const previewGap = 8;
 const noCallout = { WebkitTouchCallout: "none" } as const;
+const spotifyTrackLink =
+  /^https?:\/\/open\.spotify\.com\/(?:intl-[a-zA-Z0-9-]+\/)?track\/([a-zA-Z0-9]{22})\/?(?:[?#]|$)/;
 
 type MenuGesture = Pick<
   HTMLAttributes<HTMLElement>,
@@ -425,6 +427,15 @@ export function MessageLink({
     // already has a notice, so don't announce a pending read over it.
     if (opened || preview) setIntent(undefined);
   };
+  const openInBrowser = () => {
+    setNotice(undefined);
+    void invoke("plugin:opener|open_url", { url }).catch(() => {
+      setNotice({
+        text: "Couldn’t open the link in your browser.",
+        error: true,
+      });
+    });
+  };
   const navigation = {
     target: "_blank",
     rel: "noopener noreferrer",
@@ -442,23 +453,27 @@ export function MessageLink({
       // Tauri's automatic external-link opener skips primary-modified clicks.
       if (external && isPrimaryModifiedClick(event) && isTauri()) {
         event.preventDefault();
+        openInBrowser();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return;
+
+      const track = spotifyTrackLink.exec(url)?.[1];
+      if (
+        track &&
+        event.button === 0 &&
+        isTauri() &&
+        /Mac/i.test(navigator.platform)
+      ) {
+        event.preventDefault();
         setNotice(undefined);
-        void invoke("plugin:opener|open_url", { url }).catch(() => {
-          setNotice({
-            text: "Couldn’t open the link in your browser.",
-            error: true,
-          });
+        void invoke("open_spotify_track", { trackId: track }).catch(() => {
+          if (!onOpenLink(url)) openInBrowser();
         });
         return;
       }
-      if (
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        !event.altKey &&
-        onOpenLink(url)
-      )
-        event.preventDefault();
+      if (onOpenLink(url)) event.preventDefault();
     },
     onAuxClick: internal
       ? (event: MouseEvent<HTMLAnchorElement>) => {

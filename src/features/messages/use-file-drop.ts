@@ -1,7 +1,13 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
+import {
+  ownDrops,
+  revealHiddenFileDrops,
+  takesLinks,
+} from "./hidden-file-drops";
 
 /** An unclaimed file or link drop would navigate the webview to it, so the app rejects it. */
 export function useRejectUnclaimedDrops() {
+  useEffect(revealHiddenFileDrops, []);
   useEffect(() => {
     const reject = (event: DragEvent) => {
       const { target, dataTransfer } = event;
@@ -10,10 +16,9 @@ export function useRejectUnclaimedDrops() {
       if (!files && !dataTransfer.types.includes("text/uri-list")) return;
       // The browser itself accepts files into a file input and links into editable text.
       if (
-        target instanceof HTMLElement &&
-        (files
+        files
           ? target instanceof HTMLInputElement && target.type === "file"
-          : target.isContentEditable || target.matches(":read-write"))
+          : takesLinks(target)
       )
         return;
       if (!event.defaultPrevented) dataTransfer.dropEffect = "none";
@@ -110,6 +115,7 @@ export function useFileDrop(
         ),
       );
     };
+    const disown = ownDrops(zone);
     zone.addEventListener("dragenter", enter);
     zone.addEventListener("dragleave", leave);
     zone.addEventListener("dragover", over);
@@ -117,6 +123,7 @@ export function useFileDrop(
     window.addEventListener("drop", reset);
     window.addEventListener("dragend", reset);
     return () => {
+      disown();
       zone.removeEventListener("dragenter", enter);
       zone.removeEventListener("dragleave", leave);
       zone.removeEventListener("dragover", over);

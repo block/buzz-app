@@ -23916,6 +23916,7 @@ const hostedChannel = "22222222-2222-2222-2222-222222222222";
 async function toolCaller(
   options?: Parameters<typeof setup>[0],
   names = ["notes_add"],
+  namesFor?: (agent: { pubkey: string; community: string }) => string[],
 ) {
   const fixture = await setup(options);
   const { type, remote } = cloud();
@@ -23954,7 +23955,10 @@ async function toolCaller(
   );
   fixture.plugin.agents.register({
     ...type,
-    remote: { ...remote, tools: { names, publish } },
+    remote: {
+      ...remote,
+      tools: { names, publish, ...(namesFor ? { namesFor } : {}) },
+    },
   });
   await fixture.service.create({ type: "example/cloud", name: "Sky" });
   const call = vi.fn(
@@ -23980,11 +23984,13 @@ async function toolCaller(
     name: "notes_add",
     args: { text: "hi" },
   };
-  return { ...fixture, roster, rosterChanged, publish, call, request };
+  return { ...fixture, remote, roster, rosterChanged, publish, call, request };
 }
 
 it("runs a hosted agent's tool call as that agent in its provider's conversation", async () => {
   const { plugin, call, publish, request } = await toolCaller();
+  // A provider without per-agent names gives each agent its type's.
+  expect(plugin.agents.hostedToolNames(hostedKey)).toEqual(["notes_add"]);
   await expect(plugin.agents.callHostedTool(request)).resolves.toBe(
     `noted as ${hostedKey}`,
   );
@@ -24521,6 +24527,79 @@ it("refuses a provider's post that differs from the hosted tool's event", async 
   await expect(plugin.agents.callHostedTool(request)).rejects.toThrow(
     /different event/,
   );
+});
+
+it("checks a hosted tool call against the names its provider gives that agent", async () => {
+  const sibling = "d".repeat(64);
+  const eligible = new Set([hostedKey]);
+  const namesFor = vi.fn(({ pubkey }: { pubkey: string }) =>
+    eligible.has(pubkey) ? ["notes_add"] : [],
+  );
+  // The type-wide list names the tool, and must not stand in for an agent.
+  const { plugin, service, remote, roster, call, publish, request } =
+    await toolCaller(undefined, ["notes_add"], namesFor);
+  remote.provision.mockResolvedValueOnce({ pubkey: sibling });
+  await service.create({ type: "example/cloud", name: "Sea" });
+  roster.members.push(sibling);
+  expect(plugin.agents.hostedToolNames(hostedKey)).toEqual(["notes_add"]);
+  expect(namesFor).toHaveBeenLastCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+  });
+  expect(plugin.agents.hostedToolNames(sibling)).toEqual([]);
+  const live = new AbortController().signal;
+  await expect(plugin.agents.callHostedTool(request, live)).resolves.toBe(
+    `noted as ${hostedKey}`,
+  );
+  expect(() =>
+    plugin.agents.callHostedTool(
+      { ...request, id: "call-2", pubkey: sibling },
+      live,
+    ),
+  ).toThrow(/cannot call/);
+  // Buzz cannot see the answer change, so the provider must be able to end
+  // the call.
+  expect(() =>
+    plugin.agents.callHostedTool({ ...request, id: "call-2" }),
+  ).toThrow(/signal/);
+  expect(call).toHaveBeenCalledTimes(1);
+  const paused = (id: string, signal: AbortSignal) => {
+    const gate = deferred<void>();
+    call.mockImplementationOnce(async (client) => {
+      await gate.promise;
+      await client.publish({ kind: 9, content: "late", tags: [] });
+      return "posted";
+    });
+    const result = plugin.agents.callHostedTool({ ...request, id }, signal);
+    return { gate, result };
+  };
+  // The answer ends while a call runs: it posts nothing more.
+  const dropped = paused("call-3", live);
+  eligible.clear();
+  expect(plugin.agents.hostedToolNames(hostedKey)).toEqual([]);
+  expect(() =>
+    plugin.agents.callHostedTool({ ...request, id: "call-4" }, live),
+  ).toThrow(/cannot call/);
+  dropped.gate.resolve();
+  await expect(dropped.result).rejects.toThrow(/unavailable/);
+  // Taken away and given back while a call runs: the provider's signal ends
+  // the old call, and a new one runs.
+  eligible.add(hostedKey);
+  const grant = new AbortController();
+  const restored = paused("call-5", grant.signal);
+  eligible.clear();
+  grant.abort();
+  eligible.add(hostedKey);
+  restored.gate.resolve();
+  await expect(restored.result).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+  await expect(
+    plugin.agents.callHostedTool({ ...request, id: "call-6" }, live),
+  ).resolves.toBe(`noted as ${hostedKey}`);
+  // A local agent, or one nobody has, has none.
+  await service.create({ type: "example/echo", name: "Echo" });
+  expect(plugin.agents.hostedToolNames(bot)).toEqual([]);
+  expect(plugin.agents.hostedToolNames("f".repeat(64))).toEqual([]);
 });
 
 it("refuses a hosted tool call outside what its provider, tool and channel allow", async () => {

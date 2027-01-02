@@ -7,6 +7,7 @@ import {
 import orgListed from "../../bundled/org.json";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import {
+  isLinkDraft,
   parseGitPluginSource,
   parseUrlPluginSource,
   parseOpenTarget,
@@ -41,7 +42,32 @@ type BuzzLink =
       channelId: string;
       messageId?: string;
       threadRootId?: string;
+      /** Plain text for the opened composer when it is empty; never sent. */
+      draft?: string;
     };
+
+/** The first value of query parameter `name`, decoded strictly.
+ * `URLSearchParams` turns a malformed escape or truncated UTF-8 into U+FFFD,
+ * so a broken value would pass validation as different text. This reads the
+ * raw query and throws `URIError` on such a value, which the caller rejects.
+ * Names are matched after decoding, as `URLSearchParams` matches them; a name
+ * that does not decode cannot be `name` and is skipped. */
+function strictQueryValue(url: URL, name: string): string | null {
+  const decode = (part: string) => decodeURIComponent(part.replace(/\+/g, " "));
+  for (const pair of url.search.slice(1).split("&")) {
+    const at = pair.indexOf("=");
+    const rawName = at === -1 ? pair : pair.slice(0, at);
+    let decodedName: string;
+    try {
+      decodedName = decode(rawName);
+    } catch {
+      continue;
+    }
+    if (decodedName === name)
+      return decode(at === -1 ? "" : pair.slice(at + 1));
+  }
+  return null;
+}
 
 const OPEN_PREFIX = "/open/";
 
@@ -411,7 +437,7 @@ export function parseBuzzLink(
       return null;
     // A duplicated known key is ambiguous and still rejects.
     if (
-      ["channel", "id", "thread"].some(
+      ["channel", "id", "thread", "draft"].some(
         (key) => url.searchParams.getAll(key).length > 1,
       )
     )
@@ -419,10 +445,14 @@ export function parseBuzzLink(
     const channelId = url.searchParams.get("channel") ?? "";
     const messageId = url.searchParams.get("id") ?? "";
     const threadRootId = url.searchParams.get("thread");
+    // Line breaks arrive as LF, CRLF or CR; the composer keeps LF.
+    const draft =
+      strictQueryValue(url, "draft")?.replace(/\r\n?/g, "\n") ?? null;
     if (
       !channelPattern.test(channelId) ||
       !eventPattern.test(messageId) ||
-      (threadRootId !== null && !eventPattern.test(threadRootId))
+      (threadRootId !== null && !eventPattern.test(threadRootId)) ||
+      (draft !== null && !isLinkDraft(draft))
     )
       return null;
     return {
@@ -430,6 +460,7 @@ export function parseBuzzLink(
       channelId,
       messageId: messageId.toLowerCase(),
       ...(threadRootId ? { threadRootId: threadRootId.toLowerCase() } : {}),
+      ...(draft !== null ? { draft } : {}),
     };
   } catch {
     return null;

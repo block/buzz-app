@@ -6,6 +6,7 @@ import {
 } from "../../bundled/docs/links";
 import { workingRoute } from "../../bundled/docs/working-route";
 import { relayOrigin } from "../communities/destination";
+import { invisibleCharacter } from "../../shared/visible-text";
 
 export type JsonValue =
   | null
@@ -129,6 +130,9 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
           rootId?: string;
           channelId?: string;
         }>;
+        /** A link's plain text for the opened composer, used only while that
+         * composer holds no draft and never sent. The page retires it. */
+        draft?: string;
         /** The thread read inline over this conversation's composer: its
          * root. Presentation only; at most one per conversation. */
         inline?: string;
@@ -165,6 +169,18 @@ const gitCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const MAX_PARAMS = 16;
 const MAX_PARAM_LENGTH = 1024;
 const invalid = () => new Error("Invalid or unsupported navigation target");
+const MAX_LINK_DRAFT = 2000;
+/** A link draft: plain text of 1-2,000 UTF-16 code units that a reader can
+ * see in full. Tabs, line breaks and emoji joiners are allowed; controls and
+ * invisible or formatting characters are not, so the reply box never holds
+ * text they can't read before they send it. */
+export function isLinkDraft(value: string) {
+  return (
+    value.length <= MAX_LINK_DRAFT &&
+    invisibleCharacter(value, true) === undefined &&
+    value.trim() !== ""
+  );
+}
 function record(value: unknown): Record<string, unknown> {
   if (
     !value ||
@@ -525,12 +541,21 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           "panel",
           "forward",
           "detail",
+          "draft",
           "inline",
           "inlineMessage",
           "inlineReveal",
           "inlineChannel",
           "layer",
         ]);
+        // A draft belongs to the thread of the message the link names.
+        if (
+          value.draft !== undefined &&
+          (typeof value.draft !== "string" ||
+            !isLinkDraft(value.draft) ||
+            value.messageId === undefined)
+        )
+          throw invalid();
         if (
           (value.threadRootId !== undefined ||
             value.messageLink !== undefined) &&
@@ -638,6 +663,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             ? { forward: text(value.forward, hex).toLowerCase() }
             : {}),
           ...(detail ? { detail } : {}),
+          ...(value.draft !== undefined ? { draft: value.draft } : {}),
           ...(value.inline !== undefined
             ? { inline: text(value.inline, hex).toLowerCase() }
             : {}),

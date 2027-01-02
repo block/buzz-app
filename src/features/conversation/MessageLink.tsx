@@ -672,8 +672,10 @@ export function MessageLink({
                     // The host records the focused link as the tab's return target.
                     if (trigger.current?.isConnected)
                       trigger.current.focus({ preventScroll: true });
-                    // A workspace that cannot show the thread opens it as a click would.
+                    // A workspace that cannot show the thread opens it as a click
+                    // would, and so does a link's draft, which a tab can't carry.
                     if (
+                      destination?.draft === undefined &&
                       openThreadTab?.(
                         thread.channelId,
                         thread.messageId,

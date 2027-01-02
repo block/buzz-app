@@ -368,6 +368,9 @@ export type HostProcess = Readonly<{
   ): Promise<string | undefined>;
   /** The exit code once it exits; null when a signal ended it. */
   exited: Promise<number | null>;
+  /** Codex's app-server only: the API key it signs in with once started,
+   * kept only in its memory. */
+  apiKey?: string;
 }>;
 /** UTF-16 units per process write: at most 3 UTF-8 bytes each, so a piece
  * stays under the host's 1 MiB write limit. */
@@ -473,6 +476,12 @@ export type HostRepositoryFolder = Readonly<{
   displayPath: string;
 }>;
 export interface Host {
+  /** Set by buzz-agent-host, which runs bundled harnesses without the
+   * desktop app. */
+  readonly headless?: true;
+  /** buzz-agent-host only: the OpenAI API key Codex signs in with when it has
+   * no saved login, held in memory, never written. */
+  codexApiKey?(): string | undefined;
   externalMcpPairing?(
     operation: "get" | "resume" | "revoke",
     request?: McpAuthorization,
@@ -2113,10 +2122,16 @@ function mcpError(id: unknown, error: unknown) {
   };
 }
 
+/** The writes a non-desktop host such as buzz-agent-host gives its bundled
+ * plugins, by host. */
+const otherFileWrites = new WeakMap<Host, HostFileWrites>();
+export function provideBundledFileWrites(host: Host, writes: HostFileWrites) {
+  otherFileWrites.set(host, writes);
+}
 /** `host`'s file writes, for a bundled plugin: the host refuses them to any
  * other. */
 export function bundledFileWrites(host: Host): HostFileWrites | undefined {
-  if (!(host instanceof HostService)) return undefined;
+  if (!(host instanceof HostService)) return otherFileWrites.get(host);
   return {
     writeFile: host.writeFile.bind(host),
     copyFile: host.copyFile.bind(host),

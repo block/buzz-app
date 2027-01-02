@@ -82,6 +82,8 @@ import {
   forgetDefaultAgent,
 } from "../solo/default-agent";
 import { AgentConfigStore, type Subject } from "./agent-config";
+import { attentionOnRelay } from "../../headless/attention-storage";
+import type { ConfigBinding } from "./types";
 import { artifactTemplate } from "./agent-config-artifacts";
 import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
@@ -6294,6 +6296,95 @@ describe("a type without synced settings", () => {
     records[bot] = { ...records[bot], config: undefined };
     await f.service.remove(bot);
     expect(f.service.find(bot)).toBeUndefined();
+  });
+
+  it("starts a paired host agent with instructions, then with its first settings revision", async () => {
+    const storage = memoryStorage();
+    await attentionOnRelay(storage as never, [bot], {
+      supported_extensions: ["nip-cl", "nip-ar"],
+      artifacts: {
+        version: 1,
+        revision_kind: 45010,
+        modes: ["head"],
+        sync: { version: 1, max_events: 500 },
+      },
+    });
+    const instructions = {
+      ...subject,
+      type: "buzz.agent.instructions" as const,
+    };
+    let binding: ConfigBinding = {
+      instructions: { mode: "synced", subject: instructions },
+    };
+    const f = await setup({
+      storage,
+      identities: [
+        {
+          pubkey: bot,
+          relay: "wss://relay.example.test",
+          owner: viewer,
+          type: "example/echo",
+          name: "Echo",
+          deleted: false,
+        },
+      ],
+      binding: () => binding,
+    });
+    fixtures.push(f);
+    const { configStore } = internals(f.service);
+    const head = (content: object) =>
+      finalizeEvent(
+        {
+          kind: 45010,
+          created_at: 1,
+          content: JSON.stringify(content),
+          tags: [["op", "create"]],
+        },
+        generateSecretKey(),
+      ) as RelayEvent;
+    const desktop = head({ version: 1, text: "desktop instructions" });
+    configStore.applyRead(instructions, configStore.capture(instructions), {
+      kind: "head",
+      event: desktop,
+    });
+    const mention = (id: string) =>
+      f.emit({
+        events: [
+          event(id, {
+            pubkey: viewer,
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+        channelId: channel,
+      });
+    mention("1");
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    expect(f.run.mock.calls[0]?.[0]).toMatchObject({
+      config: { instructions: "desktop instructions" },
+      revisions: [desktop.id],
+    });
+    // Its first settings revision comes, as the host's reader binds it.
+    binding = { ...binding, settings: { mode: "synced", subject } };
+    const settings = head({
+      version: 1,
+      agentType: "example/echo",
+      settings: {},
+    });
+    configStore.applyRead(subject, configStore.capture(subject), {
+      kind: "head",
+      event: settings,
+    });
+    mention("2");
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(f.run.mock.calls[1]?.[0]).toMatchObject({
+      config: { instructions: "desktop instructions" },
+    });
+    expect(f.run.mock.calls[1]?.[0].revisions).toEqual(
+      expect.arrayContaining([desktop.id, settings.id]),
+    );
   });
 
   it.each(["local", "migrating"] as const)(
@@ -40291,4 +40382,31 @@ it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant",
   expect(byKey.get("example.granted/custom")?.agentEnv).toBe(true);
   expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
+});
+
+it("test_a_headless_host_adopts_a_late_agents_saved_relay_attention_but_keeps_its_own_records", async () => {
+  const storage = memoryStorage() as AgentStore;
+  const record = (pubkey: string) =>
+    JSON.stringify({
+      pubkey,
+      attention: {},
+      config: {},
+      attentionStorage: "relay",
+    });
+  await storage.set(
+    `buzz.agent.v1:${bot}`,
+    JSON.stringify({ pubkey: bot, attention: {}, config: {} }),
+  );
+  const f = await setup({ storage });
+  const late = "e".repeat(64);
+  await storage.set(`buzz.agent.v1:${late}`, record(late));
+  await storage.set(`buzz.agent.v1:${bot}`, record(bot));
+  const held = internals(f.service).records[bot];
+  f.service.headlessConfig().adopt([late, bot]);
+  const records = internals(f.service).records as Record<
+    string,
+    { attentionStorage?: string }
+  >;
+  expect(records[late]?.attentionStorage).toBe("relay");
+  expect(records[bot]).toBe(held);
 });

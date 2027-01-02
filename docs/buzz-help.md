@@ -834,9 +834,11 @@ if that desktop app is up and running.
   the goose extensions switched on for it change, since goose keeps a session's servers as it
   started them. A change to only a goose extension's working folder doesn't
   start a new session.
-- Each harness reads its own variable names: Codex uses its own sign-in, not
-  `OPENAI_API_KEY`, and a credential under a different name can still outrank
-  the one an agent's list sets.
+- Each harness reads its own variable names: in the app Codex uses its own
+  sign-in, not `OPENAI_API_KEY`, and a credential under a different name can
+  still outrank the one an agent's list sets. On a self-hosted server, Codex
+  signs in from the server's `OPENAI_API_KEY` each time it starts, without
+  saving the key; a `codex login` on the server takes precedence.
 - **Cyber access.** A Goose agent on an OpenAI key enrolled in Daybreak sets
   `OPENAI_DAYBREAK=true` in its environment variables, then uses **Restart
   agent**. Goose picks the right access program from the model. Models the

@@ -259,6 +259,8 @@ export class AcpRuntime {
   >();
   private readonly lists = new Map<string, readonly Conversation[]>();
   private generations = 0;
+  /** Tells when an agent's connection may have changed (`Agents.subscribe`). */
+  changes: (listener: () => void) => () => void = () => () => {};
   private readonly retiring = new Map<string, Promise<void>>();
 
   constructor(
@@ -488,7 +490,7 @@ export class AcpRuntime {
       const ready = workflowMarked(trigger.event, agent.owner);
       const reads = ready
         ? await readyAgentReads(
-            this.relay(agent.key),
+            { current: () => this.relay(agent.key), subscribe: this.changes },
             agent,
             signal,
             channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
@@ -523,7 +525,7 @@ export class AcpRuntime {
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
     const reads = await readyAgentReads(
-      this.relay(agent.key),
+      { current: () => this.relay(agent.key), subscribe: this.changes },
       agent,
       signal,
       channel,

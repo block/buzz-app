@@ -84,6 +84,7 @@ import {
   importedTeamId as syncedTeamId,
 } from "./config-channels";
 import {
+  type SyncedTeam,
   SyncedTeams,
   teamArtifact,
   teamBody,
@@ -713,10 +714,13 @@ type OwnConnection = Pick<Binding, "attending" | "controlling"> & {
   scope: string;
   /** When its listener started; a same-scope replacement keeps it. */
   start: number;
+  /** Where its mention catch-up starts, when before `start`. */
+  mentionStart?: number | undefined;
   /** Aborts when the connection closes. */
   controller: AbortController;
   close: () => void;
   stop: () => void;
+  attentionSupported?: boolean | undefined;
 };
 /** A community the viewer has an agent in, and its session while live. */
 type Bound = {
@@ -860,6 +864,12 @@ type OwnLive = Readonly<{
   session: RelaySession;
   relay: RelayData;
   memoryListing?: AgentReads["memoryListing"];
+  /** False when the relay lacks NIP-AP attention support, though it may
+   * still sync config: its attention then neither syncs nor saves there. */
+  attentionSupported?: boolean;
+  /** Catch up on mentions from where this agent's connection listened
+   * before the program restarted, checked against its saved checkpoint. */
+  recoverMentions?: true;
 }>;
 type OwnAgent = Pick<Member, "key" | "owner" | "pubkey">;
 let bindOwn: (
@@ -896,6 +906,8 @@ export function agentRestartControls(service: AgentsService) {
   return {
     hasPendingWork: () => runners.hasPendingWork(),
     holdStarts: () => runners.holdStarts(),
+    /** As the host stops; with `keep`, its turns resume at its next start. */
+    stopping: (keep: boolean) => runners.stopping(keep),
     holdForRestart: () => prepareAgentRestart(service),
     /** For a restart a person chose, which holds no agent and so never waits. */
     restartMark: restartMarkOf(service),
@@ -1235,6 +1247,18 @@ export class AgentsService extends Service implements Agents {
 
   private readonly protection: AgentProtectionService;
   private readonly mentionListeners: MentionListeners;
+  /** Where each agent's own connection last listened from, for a host that
+   * restarts; made only when one asks to recover its mentions. */
+  #ownListeners: MentionListeners | undefined;
+  private ownListeners() {
+    this.#ownListeners ??= new MentionListeners(
+      this.storage,
+      true,
+      "buzz.agents.own-mention-listeners.v1",
+      "buzz.agents.own-restart-listeners.v1",
+    );
+    return this.#ownListeners;
+  }
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
@@ -1467,7 +1491,7 @@ export class AgentsService extends Service implements Agents {
         const reloading = this.reloading(agent.key);
         if (reloading)
           await readyAgentReads(
-            this.relay(agent.key),
+            { current: () => this.relay(agent.key), subscribe: this.subscribe },
             agent,
             AbortSignal.any([signal, AbortSignal.timeout(RELOAD_WAIT_MS)]),
           ).catch(() => {});
@@ -2675,6 +2699,7 @@ export class AgentsService extends Service implements Agents {
       {
         ownModels: this.ownModels,
         relay: (key) => this.relay(key),
+        subscribe: this.subscribe,
         channelOf: (target, event) => this.channelOf(target, event),
         sessionPlace: (target, targetType, targetPlace) =>
           this.sessionPlace(target, targetType, targetPlace),
@@ -8983,7 +9008,7 @@ export class AgentsService extends Service implements Agents {
             // applied again when the minute ends: a write another member
             // undid meanwhile stops showing and running here.
             const entry = relay.attention;
-            setTimeout(() => {
+            const timer = setTimeout(() => {
               if (this.relayAttention.get(key)?.relay !== entry) return;
               const written = this.attentionWritten.get(key);
               // Its minute is over, even when the timer fires a little early;
@@ -9000,6 +9025,8 @@ export class AgentsService extends Service implements Agents {
                   console.warn(`Agent ${key} attention not applied`, error),
                 );
             }, WRITTEN_MS);
+            // It never keeps a stopping host alive.
+            if (typeof timer === "object") timer.unref?.();
           }
         }
         // As saved, which may keep what another copy saved since.
@@ -9479,7 +9506,12 @@ export class AgentsService extends Service implements Agents {
             agentSubject(identity.pubkey),
             signal,
           ),
-        artifactSync: session.artifactSync,
+        artifactSync:
+          session.artifactSync &&
+          !(
+            "attentionSupported" in binding &&
+            binding.attentionSupported === false
+          ),
         sync: (filter) => session.artifacts.sync(filter),
         follow: (channel, changed, revoked) =>
           session.artifacts.follow([channel], changed, () => revoked()),
@@ -9788,6 +9820,33 @@ export class AgentsService extends Service implements Agents {
       ...(identity.deleting && { deleting: true }),
     });
   }
+  /** What buzz-agent-host's per-agent config readers fill: the synced
+   * copies, each agent's config home, and the teams they found. */
+  headlessConfig() {
+    return {
+      store: this.configStore,
+      home: (agent: Pick<Agent, "pubkey" | "relay">) => this.configHome(agent),
+      /** Takes up the saved records of agents paired since it started, as
+       * their attention's storage; never one it already holds. */
+      adopt: (pubkeys: readonly string[]) => {
+        const saved = readRecords(this.storage);
+        for (const pubkey of pubkeys) {
+          const record = saved[pubkey];
+          if (record && !this.records[pubkey])
+            this.records = { ...this.records, [pubkey]: record };
+        }
+      },
+      setTeams: (
+        owner: string,
+        community: string,
+        teams: readonly SyncedTeam[],
+      ) => {
+        this.syncedTeams.set(owner, community, teams);
+        this.teamsChanged();
+        this.update();
+      },
+    };
+  }
   /** What the agent starts with: its row, with each synced side's confirmed
    * copy over it. */
   /** The community whose config channel holds the agent's config: its home,
@@ -10013,11 +10072,29 @@ export class AgentsService extends Service implements Agents {
     const previous = own.get(agent.key);
     // Like an owner reload, a replacement listens from where the replaced
     // connection did, so replay and catch-up keep what was posted between.
-    const start =
-      previous?.scope === live.scope
-        ? previous.start
-        : Math.floor(Date.now() / 1000);
-    const connection: Connection = { epoch: 0, start };
+    const replacing = previous?.scope === live.scope;
+    const start = replacing ? previous.start : Math.floor(Date.now() / 1000);
+    // As an owner reload does, a restart answers what was posted while it
+    // was down from the saved checkpoint; live replay still starts now.
+    const mentionStart = replacing
+      ? previous.mentionStart
+      : live.recoverMentions &&
+        this.ownListeners().recover(agent.key, agent.pubkey, live.scope, start);
+    if (live.recoverMentions)
+      this.ownListeners().remember(agent.key, {
+        viewer: agent.pubkey,
+        scope: live.scope,
+        start: mentionStart ?? start,
+      });
+    const connection: Connection = {
+      epoch: 0,
+      start,
+      ...(mentionStart !== undefined && {
+        mentionStart,
+        rosterFirst: true as const,
+      }),
+      ...(live.recoverMentions && { recoversMentions: true as const }),
+    };
     const community = {
       origin: live.origin,
       scope: live.scope,
@@ -10062,8 +10139,10 @@ export class AgentsService extends Service implements Agents {
     const entry: OwnConnection = {
       binding,
       session: live.session,
+      attentionSupported: live.attentionSupported,
       scope: live.scope,
       start,
+      mentionStart,
       controller: community.controller,
       close,
       stop: () => {
@@ -11200,6 +11279,11 @@ export class AgentsService extends Service implements Agents {
   ): boolean | undefined {
     const summary = this.channelOf(agent, event);
     if (summary?.cached) return undefined;
+    // Nor does a channel not listed yet while discovery is still running.
+    if (!summary) {
+      const listing = this.connectionOf(agent)?.session.channels.list().status;
+      if (listing === "idle" || listing === "loading") return undefined;
+    }
     return hasMember(summary?.members, agent.pubkey);
   }
   /** Whether the agent may read the event's channel: it is in it, or the

@@ -1,3 +1,4 @@
+import type { AgentModel } from "./agent-models";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type {
@@ -918,6 +919,8 @@ export type TurnPlace = Readonly<
   { channel: string } & ({ topLevel: true } | { root: string })
 >;
 
+/** What a stopping host does with a mention it cut off. */
+export type HostStop = "resume" | "warn";
 export type Delivery<Config = unknown> = Readonly<{
   trigger: Trigger;
   session?: AgentSessionAssociation;
@@ -991,6 +994,12 @@ export type Delivery<Config = unknown> = Readonly<{
    * harness lost its own connection); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
+  /** Asked when the harness would report this mention's turn failed, or as
+   * it is retired: whether the stopping host cut it off. "resume": it is kept
+   * to resume at the host's next start, so nothing is posted; "warn": it
+   * isn't, so the harness posts `HOST_STOPPED_REPORT` instead of its error.
+   * Undefined in any other case, such as the owner's Stop. */
+  hostStop?(): HostStop | undefined;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
   step?(tool: string, target?: string, origin?: StepOrigin): void;
@@ -1300,6 +1309,9 @@ export type AgentType<Config = unknown> = {
    * `picked` is the ID a message being delivered asks for: wait for it, even
    * where the list would otherwise be `incomplete`. */
   models?(agent: Agent<Config>, picked?: string): Models | Promise<Models>;
+  /** The models this host can run for the type, published to each agent's
+   * config channel so the owner's app can suggest them. */
+  hostModels?(): Promise<readonly AgentModel[]>;
   /** Offers immediate controls for the agent's session scope: under `channel`
    * a channel's top-level message joins the channel's one session, and under
    * `thread` it starts a thread of its own, with no session to act on. A DM or

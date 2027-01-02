@@ -37,6 +37,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     agents.storage,
     agents.conversationReads,
   );
+  runtime.changes = (listener) => agents.subscribe(listener);
   const sync = () => {
     const snapshot = agents.snapshot();
     if (snapshot.status === "loading") return;

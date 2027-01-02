@@ -230,6 +230,56 @@ describe("on macOS and Linux", () => {
     });
   });
 
+  const NO_SNAPSHOTS = [
+    "-c",
+    "features.shell_snapshot=false",
+    "-c",
+    "features.shell_snapshot_v2=false",
+  ];
+
+  it("signs an app-server in with the host's API key in memory only, unless Codex has a saved login", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher({
+      ...fake.host,
+      apiKey: () => "sk-test",
+    });
+    const started = await launcher.spawn("app-server");
+    expect(started.apiKey).toBe("sk-test");
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      "-c",
+      'cli_auth_credentials_store="ephemeral"',
+      ...NO_SNAPSHOTS,
+      "app-server",
+    ]);
+    expect(JSON.stringify(fake.spawned)).not.toContain("sk-test");
+    fake.put(`${SHARED}/auth.json`, "{}");
+    const saved = await launcher.spawn("app-server");
+    expect(saved.apiKey).toBeUndefined();
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      ...NO_SNAPSHOTS,
+      "app-server",
+    ]);
+  });
+
+  it("keeps a server's shell snapshots, and the keys in them, off disk even without a key", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher({
+      ...fake.host,
+      apiKey: () => undefined,
+    });
+    await launcher.spawn("app-server");
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      ...NO_SNAPSHOTS,
+      "app-server",
+    ]);
+  });
+
   it("starts the release it is given, and the one now in use when its own was pruned", async () => {
     const fake = fakeHost();
     const launcher = new CodexLauncher(fake.host);

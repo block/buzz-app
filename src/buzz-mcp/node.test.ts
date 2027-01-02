@@ -619,3 +619,39 @@ it("bounds agent artifact saves by content and the advertised frame", async () =
   expect(stored).toHaveLength(2);
   clock.mockRestore();
 });
+
+it("test_git_auth_signs_a_get_for_the_repository_with_the_owner_tag", async () => {
+  const auth = await client().gitAuth?.(owner.pubkey, "hive");
+  expect(auth?.url).toBe(`https://relay.test/git/${owner.pubkey}/hive.git`);
+  const event = JSON.parse(
+    Buffer.from(
+      auth?.header.replace("Authorization: Nostr ", "") ?? "",
+      "base64",
+    ).toString(),
+  );
+  expect(event).toMatchObject({ kind: 27235, pubkey: agent.pubkey });
+  expect(event.tags).toEqual([
+    ["u", auth?.url],
+    ["method", "GET"],
+    ["auth", owner.pubkey, "", "0".repeat(128)],
+  ]);
+  await expect(client().gitAuth?.(owner.pubkey, "../x")).rejects.toThrow(
+    "Invalid repository",
+  );
+});
+
+it("test_an_artifact_event_carries_no_ms_tag", async () => {
+  const buzz = client();
+  const tags = [
+    ["h", "c"],
+    ["d", "watch"],
+    ["ms", "5"],
+  ];
+  await buzz.publish({ kind: 45010, content: "", tags });
+  await buzz.publish({ kind: 9, content: "hi", tags: [["h", "c"]] });
+  const names = stored.map((event) =>
+    (event as { tags: string[][] }).tags.map(([name]) => name),
+  );
+  expect(names[0]).not.toContain("ms");
+  expect(names[1]).toContain("ms");
+});

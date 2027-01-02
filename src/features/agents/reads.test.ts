@@ -114,6 +114,36 @@ describe("readyAgentReads", () => {
     expect(c.listeners.size).toBe(0);
   });
 
+  it("follows the agent's connection when it is replaced during discovery", async () => {
+    const old = community(ready(session([], "loading")));
+    const replacement = session();
+    const next = community(ready(replacement));
+    let relay = old.relay;
+    const swaps = new Set<() => void>();
+    const reads = readyAgentReads(
+      {
+        current: () => relay,
+        subscribe: (listener) => {
+          swaps.add(listener);
+          return () => void swaps.delete(listener);
+        },
+      },
+      agent,
+      new AbortController().signal,
+    );
+    const settled = vi.fn();
+    void reads.then(settled, settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    // Only the service hears the swap; the old connection stays silent.
+    relay = next.relay;
+    for (const listener of [...swaps]) listener();
+    expect((await reads).connection).toBe(replacement);
+    expect(old.listeners.size).toBe(0);
+    expect(next.listeners.size).toBe(0);
+    expect(swaps.size).toBe(0);
+  });
+
   it("resolves a DM only the agent can read through the agent's current reads", async () => {
     const c = community(ready(session()));
     const stale = {

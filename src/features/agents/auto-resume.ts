@@ -22,6 +22,17 @@ export const autoResumes = (storage: AgentStore) =>
 export const setAutoResumes = (storage: AgentStore, on: boolean) =>
   storage.set(AUTO_RESUME_KEY, on ? "on" : null);
 
+/** Saves a host's `BUZZ_AGENT_HOST_AUTO_RESUME`: on only for `1`, and unset
+ * turns an earlier opt-in off again. Gives whether it is on. */
+export async function syncHostAutoResumes(
+  storage: AgentStore,
+  value: string | undefined,
+) {
+  const on = value === "1";
+  if (autoResumes(storage) !== on) await setAutoResumes(storage, on);
+  return on;
+}
+
 /** Whether the owner chose it, as saved now, also by another program
  * sharing agent storage. */
 export const readAutoResumes = async (storage: AgentStore) =>

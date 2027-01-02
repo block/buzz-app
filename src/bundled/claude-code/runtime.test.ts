@@ -1,4 +1,5 @@
 import { claudeConfigRead, claudeSnapshot } from "./inherited";
+import { HOST_STOPPED_REPORT } from "../../features/agents/failure-words";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
 import { matchFilters } from "nostr-tools/filter";
@@ -7851,4 +7852,162 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
   await turn;
   await flush(10);
   expect(f.claudes().some((process) => process.prompts.length)).toBe(true);
+});
+
+it("says a stopping host cut a turn off once where it replies, nothing when it resumes, and the failure otherwise", async () => {
+  const root = message("1", "a thread");
+  const mention = (id: string) =>
+    message(id, "@Claude look", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  for (const stopped of [undefined, "resume", "warn"] as const) {
+    const [first, second] = [mention("2"), mention("3")];
+    const f = setup([root, first, second], { hold: true });
+    for (const event of [first, second])
+      await f.deliver({ type: "mention", event }, { hostStop: () => stopped });
+    await flush(10);
+    for (const process of f.claudes())
+      if (process.prompts.length) process.exit(143);
+    await flush(20);
+    const posted = f.published
+      .filter(({ kind }) => kind === 9)
+      .map(({ content }) => content);
+    // Both mentions fail: one warning for the thread.
+    if (stopped === "warn") expect(posted).toEqual([HOST_STOPPED_REPORT]);
+    else if (stopped === "resume") expect(posted).toEqual([]);
+    else expect(posted[0]).toContain("I couldn't finish that: ");
+  }
+});
+
+it.each([
+  [true, 1],
+  [false, 2],
+] as const)(
+  "warns only threads a shared turn has not given a final reply (final %s)",
+  async (final, warnings) => {
+    const [one, two] = [message("1", "First"), message("2", "Second")];
+    const reply = (id: string, root: { id: string }) =>
+      message(id, "@Claude look", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+    const [a, b] = [reply("3", one), reply("4", two)];
+    const f = setup([one, two, a, b], { hold: true });
+    f.agent.query.mockImplementation(async () => [one]);
+    const config = { ...DEFAULT_CONFIG, scope: "channel" as const };
+    for (const event of [a, b])
+      await f.deliver(
+        { type: "mention", event },
+        { config, hostStop: () => "warn" },
+      );
+    await flush(10);
+    const claude = f.claudes().find((process) => process.prompts.length);
+    const sent = (await mcp(claude, 1, "tools/call", {
+      name: "send",
+      arguments: { text: "Done", audience: "everyone", final, reply: one.id },
+    })) as { isError?: boolean } | undefined;
+    expect(sent?.isError).not.toBe(true);
+    const before = f.published.length;
+    for (const process of f.claudes())
+      if (process.prompts.length) process.exit(143);
+    await flush(20);
+    const warned = f.published.slice(before);
+    expect(warned.map(({ content }) => content)).toEqual(
+      Array(warnings).fill(HOST_STOPPED_REPORT),
+    );
+    expect(
+      warned.map(({ tags }) => tags.find(([name]) => name === "e")?.[1]),
+    ).toEqual(final ? [two.id] : [one.id, two.id]);
+  },
+);
+
+it("warns an agent whose thread another agent of its type answered", async () => {
+  const thread = message("1", "A thread");
+  const mention = message("2", "@Claude look", {
+    tags: [
+      ["h", channel],
+      ["e", thread.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const f = setup([thread, mention], { hold: true });
+  f.agent.query.mockImplementation(async () => [thread]);
+  const other = "d".repeat(64);
+  // Each agent posts as itself, so a warning shows whose it is.
+  const spies = Object.fromEntries(
+    [self, other].map((key) => [
+      key,
+      vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+        f.agent.publish(event),
+      ),
+    ]),
+  );
+  for (const key of [self, other])
+    await f.deliver(
+      { type: "mention", event: mention },
+      {
+        agent: {
+          ...f.agent,
+          key,
+          pubkey: key,
+          publish: spies[key],
+        } as unknown as Delivery["agent"],
+        hostStop: () => "warn",
+      },
+    );
+  await flush(10);
+  const [answering] = f.claudes().filter((process) => process.prompts.length);
+  const sent = (await mcp(answering, 1, "tools/call", {
+    name: "send",
+    arguments: { text: "Done", audience: "everyone", final: true },
+  })) as { isError?: boolean } | undefined;
+  expect(sent?.isError).not.toBe(true);
+  const before = {
+    [self]: spies[self]?.mock.calls.length ?? 0,
+    [other]: spies[other]?.mock.calls.length ?? 0,
+  };
+  for (const process of f.claudes())
+    if (process.prompts.length) process.exit(143);
+  await flush(20);
+  const posts = (key: string) =>
+    spies[key]?.mock.calls.slice(before[key]).map(([event]) => event.content);
+  // The first agent answered; only the second says the host stopped.
+  expect(posts(self)).toEqual([]);
+  expect(posts(other)).toEqual([HOST_STOPPED_REPORT]);
+});
+
+it("knows a routed mention answered by its final reply in the routed thread", async () => {
+  const root = "1".repeat(64);
+  const parent = "2".repeat(64);
+  const mention = message("3", "@Claude look", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const f = setup([mention], { hold: true });
+  await f.deliver(
+    { type: "mention", event: mention },
+    {
+      hostStop: () => "warn",
+      routeConversation: async () => ({ root, parent }),
+    },
+  );
+  await flush(10);
+  const claude = f.claudes().find((process) => process.prompts.length);
+  await send(claude, "final", { text: "Done", final: true });
+  expect(
+    f.published.find(({ content }) => content === "Done")?.tags,
+  ).toContainEqual(["e", parent, "", "reply"]);
+  const before = f.published.length;
+  claude?.exit(143);
+  await flush(20);
+  expect(f.published.slice(before)).toEqual([]);
 });

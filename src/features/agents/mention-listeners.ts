@@ -14,29 +14,31 @@ export class MentionListeners {
   constructor(
     private readonly storage: AgentStore,
     private readonly recovering: boolean | undefined,
+    private readonly key = KEY,
+    private readonly restartKey = RESTART_KEY,
   ) {
-    const restart = storage.get(RESTART_KEY);
+    const restart = storage.get(restartKey);
     const restarted = positions(restart);
     this.restarting = Object.keys(restarted).length > 0;
     this.previous = {
       ...restarted,
-      ...(recovering ? positions(storage.get(KEY)) : {}),
+      ...(recovering ? positions(storage.get(key)) : {}),
     };
     this.listening = { ...this.previous };
     if (restart !== null)
       void this.cancelRestart().catch((error) => {
         console.warn("Agent restart listener record was not cleared", error);
       });
-    if (recovering === false && storage.get(KEY) !== null) this.save();
+    if (recovering === false && storage.get(key) !== null) this.save();
   }
 
   /** Saves the listening boundary before the app asks the host to quit. */
   prepareRestart() {
-    return this.storage.set(RESTART_KEY, JSON.stringify(this.listening));
+    return this.storage.set(this.restartKey, JSON.stringify(this.listening));
   }
 
   cancelRestart() {
-    return this.storage.set(RESTART_KEY, null);
+    return this.storage.set(this.restartKey, null);
   }
 
   recover(origin: string, viewer: string, scope: string, now: number) {
@@ -77,7 +79,7 @@ export class MentionListeners {
     const value = Object.keys(this.listening).length
       ? JSON.stringify(this.listening)
       : null;
-    void this.storage.set(KEY, value).catch((error) => {
+    void this.storage.set(this.key, value).catch((error) => {
       console.warn("Agent mention listener start was not saved", error);
     });
   }

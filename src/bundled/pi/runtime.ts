@@ -21,6 +21,7 @@ import {
 // (`runOnce`), in a one-off conversation. Pi acts in Buzz with the in-process
 // Buzz tools, signed by the agent's native-held key. The runtime reports a
 // turn that fails; what Pi writes without `send` stays in local activity.
+import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import {
@@ -60,7 +61,10 @@ import {
 } from "../../features/agents/owner-attestation";
 import { compactAt } from "../../features/agents/compact-at";
 import { MODEL_TAG } from "../../features/relay/messages";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import {
   conversationFolder,
@@ -176,6 +180,9 @@ export const config = (value: unknown): Config => ({
   scope: sessionScope((value as Partial<Config> | undefined)?.scope),
 });
 
+/** A resumed turn's note: its interrupted tool call may have taken effect. */
+const RESUMED_TOOLS_PROMPT = `${RESUMED_PROMPT} A tool call that was running when it stopped may already have taken effect: check before you repeat it.`;
+
 /** How long an adopted run's mention is looked for. */
 const READ_MS = 10_000;
 /** Starts a plugin wake's request, which no relay event's id does, so a run
@@ -244,6 +251,11 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   published?: () => void;
   /** Its destination got a final reply in a run spanning destinations. */
   answered?: boolean;
+  /** The conversation Pi placed it in, so a final reply there covers it even
+   * after a later request took its destination. */
+  placed?: number;
+  /** Whether the stopping host cut its mention off (`Delivery.hostStop`). */
+  hostStop?: Delivery["hostStop"];
   /** Its prompt, built when Pi is ready to submit it: with the instructions
    * a new run takes, unless it `steers` the conversation's run. */
   prompt?: (
@@ -352,7 +364,7 @@ export class PiRuntime {
   constructor(
     private readonly host: Pick<
       Host,
-      "spawn" | "readFile" | "resolveDirectory"
+      "spawn" | "readFile" | "resolveDirectory" | "headless"
     >,
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
@@ -449,11 +461,26 @@ export class PiRuntime {
     const entry = this.agents.get(pubkey);
     if (entry) {
       entry.closed = true;
+      this.reportHostStop(entry);
     }
     this.agents.delete(pubkey);
     this.mcpSent.delete(pubkey);
     clearMcpFailures(pubkeyOf(pubkey));
     await this.pi.retire(pubkey);
+  }
+
+  /** Says, once where each would reply, that the stopping host dropped the
+   * mentions it won't resume and Pi had not answered. Posted before Pi
+   * closes, which a slow close cannot hold up. */
+  private reportHostStop(entry: Entry) {
+    const owed = new Map<string, Where>();
+    for (const { where, answered, hostStop } of entry.receipts.values())
+      if (where && !answered && hostStop?.() === "warn")
+        owed.set(`${where.channel}/${where.topLevel ? "" : where.root}`, where);
+    const { handle } = entry;
+    if (handle)
+      for (const where of owed.values())
+        void this.report(handle, where, "", HOST_STOPPED_REPORT);
   }
 
   /** Brings the runtime in line with this type's agents. A removed one's
@@ -841,6 +868,7 @@ export class PiRuntime {
       interruptible,
       gateway,
       gatewayFallback,
+      hostStop,
     } = delivery;
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
     if (
@@ -945,7 +973,18 @@ export class PiRuntime {
             ),
           )
         : prior && (same ? prior.handed : prior.settled);
-    const request = wake?.type === "plugin" ? `${WAKE}${wake.id}` : event.id;
+    // Only buzz-agent-host resumes; the app's Pi continues the run it left,
+    // as when the owner resumes it after a failed harness switch.
+    const resumed =
+      !!this.host.headless && trigger.type === "mention" && !!trigger.resumed;
+    // A resumed mention is a new Pi submission: Pi answers a request ID it
+    // already has, even a dropped one, with that submission.
+    const request =
+      wake?.type === "plugin"
+        ? `${WAKE}${wake.id}`
+        : resumed
+          ? `resume/${event.id}/${crypto.randomUUID()}`
+          : event.id;
     let submitted: Delivered | false | undefined;
     let submitting = false;
     let stopping: Promise<void> | undefined;
@@ -1031,14 +1070,16 @@ export class PiRuntime {
           canvas,
           () => !interrupted && (!current || current()),
           sections,
+          resumed,
         );
         acceptProject = built.acceptProject;
-        return turnPrompt({
+        const text = turnPrompt({
           ...built,
           agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
+        return resumed ? `${text}\n\n${RESUMED_TOOLS_PROMPT}` : text;
       };
       // A conversation's tools default to its thread; a conversation shared
       // by several threads is told which to reply in instead.
@@ -1053,6 +1094,7 @@ export class PiRuntime {
         scope: topLevel ? channel : root,
         where,
         solo,
+        ...(hostStop ? { hostStop } : {}),
         prompt: async (steers = false) => {
           // Read once Pi is ready to submit, past any wait: a new run takes
           // the section choices current now, for its instructions and its
@@ -1173,6 +1215,8 @@ export class PiRuntime {
         this.notify();
     });
     const handed = handoff.done;
+    /** Its run finished, so a close that follows cut nothing off. */
+    let finished = false;
     const settled = handed
       .then(async (): Promise<TurnResult & { stopped?: true }> => {
         // Interrupted before Pi had it, it says nothing.
@@ -1187,7 +1231,10 @@ export class PiRuntime {
           saveReply ? request : undefined,
         );
         // An answer Pi wrote without `send` stays in local activity.
-        if (waited.status === "done") return { ok: true };
+        if (waited.status === "done") {
+          finished = true;
+          return { ok: true };
+        }
         // A turn the owner stopped, or a removed agent's, says nothing more.
         // A run that finished before the stop took effect is done, above.
         if (waited.status === "closed") return { ok: true };
@@ -1201,10 +1248,12 @@ export class PiRuntime {
           error: errorText(error),
         }),
       )
-      .then((result) => {
+      .then((result): TurnResult & { interrupted?: true } => {
         this.forget(entry, request);
-        // A removed agent's turn continues when it is back.
-        return entry.closed ? { ok: true } : result;
+        // A removed agent's turn continues when it is back; a stopping host
+        // keeps it to resume.
+        if (!entry.closed) return result;
+        return finished ? { ok: true } : { ok: true, interrupted: true };
       });
     let foregroundDone = false;
     void settled.then(() => {
@@ -1443,6 +1492,10 @@ export class PiRuntime {
     const receipts = [
       ...(entry?.active.get(call.conversation)?.values() ?? []),
     ];
+    /** Those placed there as it began, which a final reply covers. */
+    const placed = [...(entry?.receipts.values() ?? [])].filter(
+      (receipt) => receipt.placed === call.conversation,
+    );
     const client = () =>
       entry?.handle &&
       appClient(entry.handle, {
@@ -1508,6 +1561,10 @@ export class PiRuntime {
         receipt.answered = true;
         receipt.published?.();
       }
+      // Earlier requests it replaced there were answered by it too.
+      if (final)
+        for (const receipt of placed)
+          if (!where || receipt.scope === where) receipt.answered = true;
       const ended = final && receipts.every(({ answered }) => answered);
       return {
         content: content(reply),
@@ -1534,6 +1591,7 @@ export class PiRuntime {
     if (event.type === "placed") {
       const receipt = entry.receipts.get(event.request);
       if (!receipt) return;
+      receipt.placed = event.conversation;
       active ??= new Map();
       entry.active.set(event.conversation, active);
       const before = active.get(receipt.scope);
@@ -1669,6 +1727,16 @@ export class PiRuntime {
           : [],
       ),
     );
+    // The conversations a request this app still runs has unfinished work in.
+    const live = new Set(
+      unfinished.flatMap(({ conversation, request }) =>
+        request === current ||
+        entry.receipts.has(request) ||
+        entry.standalone.has(request)
+          ? [conversation]
+          : [],
+      ),
+    );
     for (const {
       submission,
       conversation,
@@ -1685,6 +1753,19 @@ export class PiRuntime {
         entry.standalone.has(request)
       )
         continue;
+      // buzz-agent-host decides what an interruption resumes, with its own
+      // opt-in and checks, so none of Pi's runs continues by itself there.
+      // A dropped run that Pi had placed is only marked: the conversation is
+      // aborted too, or the next input there would steer it and never run.
+      // A conversation with a live request keeps its shared run, as a child
+      // that stopped mid-run left it.
+      if (this.host.headless) {
+        if (!live.has(conversation)) {
+          dropped.push({ submission, conversation });
+          aborted.add(conversation);
+        }
+        continue;
+      }
       // Plugin and destinationless community wakes end with the app unless their
       // conversation has a continued request, which ending it would end or
       // leave queued untaken. Then it goes on, and nothing is reported for
@@ -2028,11 +2109,12 @@ export class PiRuntime {
     agent: AgentHandle,
     { channel, root, topLevel }: Where,
     error: string,
+    content = `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
   ) {
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
+        content,
         tags: [
           ...replyTags(channel, topLevel ? undefined : root),
           ["p", agent.owner],
@@ -2080,6 +2162,8 @@ export class PiRuntime {
     /** The section choices its Canvas is read with: the current ones unless
      * given. */
     sections = this.agents.get(agent.key)?.handle?.promptSections?.(channelId),
+    /** Given again after a restart: its conversation is read whole. */
+    resumed = false,
   ) {
     const reads = this.reads(agent.key);
     const summary = await reads?.channel(channelId);
@@ -2096,7 +2180,12 @@ export class PiRuntime {
         channelId,
         channel: summary,
         topLevel,
-        unseen: unseenAfter(key === COMMUNITY_SESSION ? 0 : seen, agent.pubkey),
+        resumed,
+        // Its run never saw the thread since, its own replies included.
+        unseen: unseenAfter(
+          key === COMMUNITY_SESSION || resumed ? 0 : seen,
+          agent.pubkey,
+        ),
       }),
       solo
         ? readProject(

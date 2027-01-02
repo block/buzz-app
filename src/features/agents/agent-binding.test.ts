@@ -7,7 +7,12 @@ import type { AttentionValue } from "./attention";
 import { attentionD, revision } from "./attention-relay";
 import type { AgentReads, MemoryListing } from "./reads";
 import { ownerReads, readyAgentReads } from "./reads";
-import { connectAgent } from "./service";
+import { attentionSupported } from "../../headless/attention-storage";
+import { setAutoResumes } from "./auto-resume";
+import { INTERRUPTED_PREFIX } from "./interrupted";
+import { MENTIONS, readCheckpoints, streamKey } from "./catch-up";
+import { agentRestartControls, connectAgent } from "./service";
+import type { Delivery, HostStop } from "./types";
 import { setup } from "./service-setup";
 import {
   bot,
@@ -22,8 +27,23 @@ import {
 import { flatChannel, soloChat } from "./solo-chat";
 import type { AgentStore } from "./state";
 import { memoryStorage } from "./test-fakes";
+import { fileStore } from "../../headless/file-store";
+import { copyFile, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RelayData } from "../relay/service";
 import type { RelayEvent } from "../relay/events";
+
+// Events a test marks as the relay signed them, as catch-up keeps only those.
+const proven = vi.hoisted(() => new WeakSet<object>());
+vi.mock("../relay/events", async (original) => {
+  const actual = await original<typeof import("../relay/events")>();
+  return {
+    ...actual,
+    hasEventProof: (event: object) =>
+      proven.has(event) || actual.hasEventProof(event as never),
+  };
+});
 
 const origin = "https://relay.example.test";
 const agents = [bot, sibling].map((pubkey, index) => ({
@@ -545,6 +565,108 @@ it("loads attention stored on the relay through its own connection, and runs its
   expect(signed).not.toHaveBeenCalled();
 });
 
+/** A relay's NIP-11 attention support, as the host reads it at startup. */
+const support = (sync: Record<string, unknown>, modes = ["head"]) =>
+  attentionSupported({
+    supported_extensions: ["nip-cl", "nip-ar"],
+    artifacts: {
+      version: 1,
+      revision_kind: 45010,
+      modes,
+      sync: { version: 1, max_events: 500, ...sync },
+    },
+  });
+it.each([
+  ["a sync limit of 499", support({ max_events: 499 }), false],
+  ["no head reads", support({}, ["latest"]), false],
+  ["full support", support({}), true],
+])(
+  "an already synced agent on a relay with %s syncs and reads for its writes only with support",
+  async (_, attentionSupported, synced) => {
+    const storage = memoryStorage() as AgentStore;
+    await storage.set(
+      `buzz.agent.v1:${bot}`,
+      JSON.stringify({
+        pubkey: bot,
+        attention: {},
+        config: { reply: "ok" },
+        attentionStorage: "relay",
+        attentionEnabled: true,
+      }),
+    );
+    const f = await setup({
+      storage,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    });
+    await vi.waitFor(() =>
+      expect(f.service.snapshot().running).toHaveLength(1),
+    );
+    const mine = own(bot);
+    const findLabeled = vi.fn(async () => [
+      {
+        id: "5e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b",
+        name: "Attention",
+        channelType: "system",
+        visibility: "private",
+        creator: viewer,
+        labels: ["agent-attention", bot],
+        members: [viewer, bot],
+      },
+    ]);
+    Object.assign(mine.session.channels, { findLabeled });
+    const sync = vi.fn(() => ({
+      snapshot: () => ({ status: "live", events: [] }),
+      subscribe: () => () => {},
+      dispose: () => {},
+    }));
+    // Config can still sync on it; only attention may be unsupported.
+    Object.assign(mine.session, {
+      configArtifactWriter: { kinds: [45010], sign: vi.fn(), publish: vi.fn() },
+      relayAuthor: getPublicKey(generateSecretKey()),
+      snapshotRead: async () => [],
+      artifactSync: true,
+      artifacts: { follow: () => () => {}, sync },
+    });
+    connectAgent(
+      f.service,
+      { key: bot, owner: viewer, pubkey: bot },
+      { ...mine, attentionSupported },
+    );
+    // An agent's own write first reads its set fresh (Writing attention).
+    const write = () =>
+      (
+        f.service as unknown as {
+          change(
+            key: string,
+            apply: (saved: unknown) => unknown,
+            saved: undefined,
+            writer: "agent",
+            checked: true,
+          ): Promise<unknown>;
+        }
+      ).change(bot, (saved) => saved, undefined, "agent", true);
+    if (synced) {
+      await vi.waitFor(() =>
+        expect(f.service.find(bot)?.attentionProblem).toBeUndefined(),
+      );
+      const reads = sync.mock.calls.length;
+      await write();
+      expect(sync.mock.calls.length).toBeGreaterThan(reads);
+    } else {
+      await vi.waitFor(() =>
+        expect(f.service.find(bot)?.attentionProblem).toBe(
+          "This community can't store attention",
+        ),
+      );
+      await expect(write()).rejects.toThrow(
+        "This community can't store attention",
+      );
+      expect(findLabeled).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("is no method a plugin scope can reach on the agents service", async () => {
   const f = await setup({
     identities: agents.slice(0, 1).map((a) => ({ ...a })),
@@ -790,4 +912,492 @@ it("ends an operation on an agent's own connection once its owner can't read the
     mine.fake.socket("connected");
   });
   await expect(call).rejects.toThrow();
+});
+
+/** Runs the agent on a host that answers A live and stops within A's second,
+ * then on one started again over the same saved state once B was posted,
+ * with history read before or after the relay replays both. */
+async function restarted(
+  recoverMentions: boolean,
+  historyFirst: boolean,
+  rosterHeld = false,
+) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const storage = memoryStorage() as AgentStore;
+    const agent = { key: bot, owner: viewer, pubkey: bot };
+    const live = (fake: ReturnType<typeof own>) => ({
+      ...fake,
+      ...(recoverMentions && { recoverMentions: true as const }),
+    });
+    const ids = (run: { mock: { calls: readonly { trigger: unknown }[][] } }) =>
+      run.mock.calls.map(([job]) => {
+        const trigger = job?.trigger as { type: string; event: RelayEvent };
+        return trigger.type === "mention"
+          ? trigger.event.id.replace(/0+$/, "")
+          : trigger.type;
+      });
+    const posted = (id: string, created_at: number) => {
+      const item = event(id, {
+        pubkey: viewer,
+        created_at,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      });
+      proven.add(item);
+      return item;
+    };
+    const begin = Math.floor(Date.now() / 1000);
+    const first = await setup({
+      storage,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    });
+    await vi.waitFor(() =>
+      expect(first.service.snapshot().running).toHaveLength(1),
+    );
+    const before = own(bot);
+    connectAgent(first.service, agent, live(before));
+    // A comes 20 seconds into its run, and it stops within A's second, so
+    // only A's saved ID, not the checkpoint's time, keeps it from a rerun.
+    const stop = begin + 20;
+    vi.setSystemTime(stop * 1000);
+    const a = posted("a", stop);
+    before.fake.emit({ events: [a] });
+    await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
+    await first.ctx.fiber.dispose();
+    // B is posted while it is down; it starts again 30 seconds later.
+    const b = posted("b", stop + 10);
+    vi.setSystemTime((stop + 30) * 1000);
+    const second = await setup({
+      storage,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+      // Plugins still starting, as on the host before it connects its agents.
+      starting: true,
+      attention: false,
+    });
+    await vi.waitFor(() =>
+      expect(second.service.snapshot().running).toHaveLength(1),
+    );
+    const after = own(bot);
+    after.fake.history.push(a, b);
+    second.settleStartup();
+    after.fake.holdRoster(rosterHeld);
+    connectAgent(second.service, agent, live(after));
+    if (rosterHeld) {
+      // C is answered live while the roster loads; B waits for it, not for
+      // a retry, as the clock stays put.
+      after.fake.emit({ events: [posted("c", stop + 30)] });
+      await vi.waitFor(() => expect(ids(second.run)).toEqual(["c"]));
+      for (let i = 0; i < 5; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(ids(second.run)).toEqual(["c"]);
+      after.fake.holdRoster(false);
+    }
+    if (historyFirst && recoverMentions)
+      await vi.waitFor(() => expect(ids(second.run)).toContain("b"));
+    after.fake.emit({ events: [a, b], replay: true });
+    for (let i = 0; i < 10; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    return [...ids(first.run), ...ids(second.run)];
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it.each(["history first", "replay first"])(
+  "answers a mention posted while its host was down once, and none it answered (%s)",
+  async (order) => {
+    expect(await restarted(true, order === "history first")).toEqual([
+      "a",
+      "b",
+    ]);
+  },
+);
+
+it("starts an agent's own connection from now unless it recovers mentions", async () => {
+  expect(await restarted(false, true)).toEqual(["a"]);
+});
+
+it("answers a missed mention once the roster loads, not on a retry", async () => {
+  expect(await restarted(true, true, true)).toEqual(["a", "c", "b"]);
+});
+
+type Ending =
+  | "kept"
+  | "kept twice"
+  | "forgotten"
+  | "finished in grace"
+  | "cut off in grace"
+  | "failed in grace"
+  | "stopped in grace"
+  | "crashed"
+  | "stopped, crashed";
+
+/** A host resuming without asking, on a state file, runs A while B waits,
+ * then ends as `ending` says and starts again on the same file. Its relay
+ * then replays A beside C, unseen, from the very second the new listener
+ * starts at. Gives what the last start ran. `earlier` is how long before
+ * A's second the first start was. With `replayFirst`, the first start
+ * reads its second before A arrives, and the replay comes before the
+ * restarted listener registers, with C already in history. */
+let restarts = 0;
+/** What A's `hostStop` said while its host still ran (`running`), once
+ * its stopping host had disconnected it (`stopping`), and when a resumed A
+ * was stopped again (`again`). */
+let keptAnswers: Partial<
+  Record<"running" | "stopping" | "again", HostStop | undefined>
+> = {};
+async function restartedHost(
+  ending: Ending,
+  resumes = true,
+  resumesAfter = resumes,
+  earlier = 10_000,
+  replayFirst = false,
+) {
+  // The last millisecond of a second, so any clock left to run crosses it.
+  const now = Math.floor(Date.now() / 1000) * 1000 + 999;
+  // Ten seconds earlier, the first start saves A as heard past its
+  // checkpoint; started in A's own second, it must too. The clock then stays
+  // in A's second, so later listeners begin in the second A and C were posted.
+  vi.useFakeTimers({ toFake: ["Date"], now: now - earlier });
+  const path = join(await mkdtemp(join(tmpdir(), "host-")), "state.json");
+  await setAutoResumes(fileStore(path), resumes);
+  const agent = { key: bot, owner: viewer, pubkey: bot };
+  const live = (fake: ReturnType<typeof own>) => ({
+    ...fake,
+    recoverMentions: true as const,
+  });
+  const ids = (run: { mock: { calls: readonly { trigger: unknown }[][] } }) =>
+    run.mock.calls.map(([job]) => {
+      const trigger = job?.trigger as { type: string; event: RelayEvent };
+      return trigger.event.id.slice(1).replace(/0+$/, "");
+    });
+  const posted = (id: string) => {
+    // Each restart's mentions are its own, as other tests' runs may linger.
+    const item = event(`${(++restarts).toString(16).slice(-1)}${id}`, {
+      pubkey: viewer,
+      created_at: Math.floor(now / 1000),
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    });
+    proven.add(item);
+    return item;
+  };
+  const settle = async () => {
+    for (let i = 0; i < 5; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  let finish: (result?: unknown) => void = () => {};
+  keptAnswers = {};
+  let current: Pick<Delivery, "hostStop"> | undefined;
+  const hold = (run: Awaited<ReturnType<typeof setup>>["run"]) =>
+    run.mockImplementation((delivery) => {
+      delivery.interruptible?.(async () => {});
+      current = delivery;
+      // Its result reaches the runner as a harness reports one.
+      const done = new Promise<unknown>((resolve) => (finish = resolve));
+      delivery.workingUntil?.(done);
+      return done.then(() => {});
+    });
+  /** Starts again on `file`, its relay holding `history`. */
+  const restart = async (
+    file: string,
+    history: RelayEvent[],
+    held = false,
+    early?: RelayEvent[],
+  ) => {
+    // `vi.waitFor` moves the faked clock; the listener starts in A's second.
+    vi.setSystemTime(now);
+    const next = await setup({
+      storage: fileStore(file),
+      resumes: true,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+      attention: false,
+      headless: true,
+    });
+    if (held) hold(next.run);
+    const mine = own(bot);
+    mine.fake.history.push(...history);
+    vi.setSystemTime(now);
+    if (early) mine.fake.emit({ events: early, replay: true });
+    const disconnect = connectAgent(next.service, agent, live(mine));
+    expect(next.service.snapshot().running).toHaveLength(1);
+    await settle();
+    return { ...next, mine, disconnect };
+  };
+  const first = await setup({
+    storage: fileStore(path),
+    resumes: true,
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    attention: false,
+    headless: true,
+  });
+  hold(first.run);
+  // Setup's checks moved the faked clock; the stream starts from here.
+  vi.setSystemTime(now - earlier);
+  const before = own(bot);
+  const disconnect = connectAgent(first.service, agent, live(before));
+  expect(first.service.snapshot().running).toHaveLength(1);
+  vi.setSystemTime(now);
+  // Its first read of mentions ends before A comes.
+  if (replayFirst) {
+    before.fake.live({ status: "connected" });
+    await settle();
+  }
+  const a = posted("a");
+  const b = posted("b");
+  const c = posted("c");
+  before.fake.emit({ events: [a] });
+  await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
+  before.fake.emit({ events: [b] });
+  await settle();
+  expect(ids(first.run)).toEqual(["a"]);
+  let restartPath = path;
+  if (ending === "crashed") {
+    // The file as a crash leaves it, with A and B saved.
+    restartPath = `${path}.crashed`;
+    await copyFile(path, restartPath);
+    await first.ctx.fiber.dispose();
+  } else if (ending === "stopped, crashed") {
+    const [work] = first.activity.reader.work();
+    if (work) await first.activity.reader.interrupt?.(work);
+    // The file as the crash leaves it, the moment Stop answered.
+    restartPath = `${path}.crashed`;
+    await copyFile(path, restartPath);
+    if (replayFirst)
+      expect(
+        readCheckpoints(fileStore(restartPath))[streamKey(bot, MENTIONS)],
+      ).toMatchObject({
+        through: Math.floor(now / 1000) - 1,
+        read: Math.floor(now / 1000),
+      });
+    // What the crashed copy does after that never reaches the copied file.
+    await first.ctx.fiber.dispose();
+  } else {
+    // As the host does, it keeps them only with auto-resume on.
+    if (ending !== "forgotten")
+      agentRestartControls(first.service).stopping(
+        resumes || ending !== "failed in grace",
+      );
+    // A failure now, before the host retires it, is a real one.
+    keptAnswers.running = current?.hostStop?.();
+    if (ending === "finished in grace") {
+      // Its connection is gone before A finishes.
+      disconnect();
+      finish();
+      await settle();
+    }
+    if (ending === "cut off in grace") {
+      // Its harness ends A as the stopping host retires it, as Pi does,
+      // before the runner stops.
+      disconnect();
+      finish({ ok: true, interrupted: true });
+      await settle();
+    }
+    if (ending === "failed in grace") {
+      // Its harness reports A failed in the grace, as Claude Code and goose
+      // do, asking first whether the stopping host keeps it.
+      disconnect();
+      keptAnswers.stopping = current?.hostStop?.();
+      finish({ ok: false, error: "The session was closed" });
+      await settle();
+    }
+    if (ending === "stopped in grace") {
+      // Its owner stops A as the host stops; its harness then reports it
+      // failed, asking whether the host cut it off.
+      const [work] = first.activity.reader.work();
+      if (work) await first.activity.reader.interrupt?.(work);
+      disconnect();
+      keptAnswers.stopping = current?.hostStop?.();
+      finish({ ok: false, error: "The session was closed" });
+      await settle();
+    }
+    await first.ctx.fiber.dispose();
+  }
+  // The operator unset the variable before this start.
+  if (resumesAfter !== resumes)
+    await setAutoResumes(fileStore(restartPath), resumesAfter);
+  let last: Awaited<ReturnType<typeof restart>>;
+  if (ending === "kept twice") {
+    // It resumes A, held again, while C arrives; then it stops again.
+    const second = await restart(restartPath, [a, b], true);
+    await vi.waitFor(() => expect(ids(second.run)).toContain("a"));
+    second.mine.fake.emit({ events: [c] });
+    await settle();
+    agentRestartControls(second.service).stopping(true);
+    // A, still running, is interrupted again.
+    second.disconnect();
+    keptAnswers.again = current?.hostStop?.();
+    await settle();
+    await second.ctx.fiber.dispose();
+    last = await restart(restartPath, [a, b, c]);
+  } else if (replayFirst)
+    last = await restart(restartPath, [a, b, c], false, [a, c]);
+  else last = await restart(restartPath, [a, b]);
+  // Replayed once beside C, unseen; A gets every chance to run again.
+  if (!replayFirst) last.mine.fake.emit({ events: [a, c], replay: true });
+  await vi.waitFor(() => expect(ids(last.run)).toContain("c")).catch(() => {});
+  await settle();
+  vi.useRealTimers();
+  return ids(last.run).sort();
+}
+
+it("fails a Stop whose saved state could not be written, after cancelling", async () => {
+  const saved = memoryStorage() as AgentStore;
+  await setAutoResumes(saved, true);
+  let failing = false;
+  const storage: AgentStore = {
+    ...saved,
+    set: async (key: string, value: string | null) => {
+      if (failing && key.startsWith(INTERRUPTED_PREFIX))
+        throw new Error("disk full");
+      return saved.set(key, value);
+    },
+  };
+  const f = await setup({
+    storage,
+    resumes: true,
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  const cancel = vi.fn(async () => {});
+  f.run.mockImplementation((delivery) => {
+    delivery.interruptible?.(cancel);
+    return new Promise<void>(() => {});
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
+  mine.fake.emit(mention("active"));
+  await vi.waitFor(() =>
+    expect(f.activity.reader.work()[0]?.stoppable).toBe(true),
+  );
+  failing = true;
+  const [work] = f.activity.reader.work();
+  await expect(
+    work ? f.activity.reader.interrupt?.(work) : undefined,
+  ).rejects.toThrow("disk full");
+  expect(cancel).toHaveBeenCalled();
+  await f.ctx.fiber.dispose();
+});
+
+it("resumes a host's running and waiting mentions after it stops, when kept", async () => {
+  expect(await restartedHost("kept")).toEqual(["a", "b", "c"]);
+});
+
+it("tells a harness whether its stopping host keeps a mention it cut off", async () => {
+  expect(await restartedHost("failed in grace")).toEqual(["a", "b", "c"]);
+  expect(keptAnswers).toMatchObject({ running: undefined, stopping: "resume" });
+  // Auto-resume off: nothing is kept, so its failure posts.
+  expect(await restartedHost("failed in grace", false)).toEqual(["c"]);
+  expect(keptAnswers.stopping).toBe("warn");
+  // Nor once auto-resume is on again: the host said to send them again.
+  expect(await restartedHost("failed in grace", false, true)).toEqual(["c"]);
+  // A crash said nothing, so they resume once it is on.
+  expect(await restartedHost("crashed", false, true)).toEqual(["a", "b", "c"]);
+  // Resumed once and stopped again, it isn't resumed a second time.
+  await restartedHost("kept twice");
+  expect(keptAnswers.again).toBe("warn");
+  // Not one its owner stopped.
+  expect(await restartedHost("stopped in grace")).not.toContain("a");
+  expect(keptAnswers).toMatchObject({
+    running: undefined,
+    stopping: undefined,
+  });
+});
+
+it("forgets a host's stopped mentions unless it keeps them", async () => {
+  expect(await restartedHost("forgotten")).toEqual(["c"]);
+});
+
+it("does not resume a mention that finished in the shutdown grace", async () => {
+  expect(await restartedHost("finished in grace")).toEqual(["b", "c"]);
+});
+
+it("resumes a mention its harness says the stopping host cut off in the grace", async () => {
+  expect(await restartedHost("cut off in grace")).toEqual(["a", "b", "c"]);
+});
+
+it("never resumes or replays a mention stopped before a crash", async () => {
+  expect(await restartedHost("stopped, crashed")).toEqual(["b", "c"]);
+});
+
+it("resumes nothing kept once the host turns auto-resume off", async () => {
+  expect(await restartedHost("kept", true, false)).toEqual(["c"]);
+});
+
+it("skips a stopped mention but runs an unseen one from the first start's second", async () => {
+  expect(await restartedHost("stopped, crashed", true, true, 0)).toEqual([
+    "b",
+    "c",
+  ]);
+});
+
+it("runs an unseen first-second mention replayed before the restarted host listens", async () => {
+  expect(await restartedHost("stopped, crashed", true, true, 0, true)).toEqual([
+    "b",
+    "c",
+  ]);
+});
+
+it("asks instead of resuming mentions a resumed host stops again", async () => {
+  expect(await restartedHost("kept twice")).toEqual(["c"]);
+});
+
+it("replays only unheard mentions from the saved second without auto-resume", async () => {
+  expect(await restartedHost("forgotten", false)).toEqual(["c"]);
+});
+
+it("keeps a held watched event when its connection is replaced during discovery", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const agent = { key: bot, owner: viewer, pubkey: bot };
+  const mine = own(bot);
+  connectAgent(f.service, agent, mine);
+  await f.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/room": {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: [channel],
+        kinds: [9],
+      },
+    },
+  });
+  await vi.waitFor(() =>
+    expect([...mine.fake.attended].flat()).toContain(channel),
+  );
+  // Its roster is known only from disk, so the event waits for the relay.
+  mine.fake.cache(channel);
+  mine.fake.emit({
+    events: [
+      event("held", {
+        pubkey: viewer,
+        created_at: Math.floor(Date.now() / 1000) + 1,
+      }),
+    ],
+  });
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).not.toHaveBeenCalled();
+  // The replacement has not listed the channel yet.
+  const next = own(bot);
+  next.fake.forget(channel);
+  next.fake.listing("loading");
+  connectAgent(f.service, agent, next);
+  next.fake.listing("loading");
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).not.toHaveBeenCalled();
+  next.fake.confirm(channel, [viewer, bot]);
+  next.fake.listing("ready");
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
 });

@@ -33,6 +33,8 @@ import { chatgptWorkspace } from "./steps";
 /** The host commands Codex's home and launch use. */
 export type LauncherHost = Readonly<{
   spawn: Spawn;
+  /** The API key an app-server signs in with when there's no saved login. */
+  apiKey?(): string | undefined;
   managed: HostManaged;
   windows: boolean;
   privateFolder(name: string): Promise<string>;
@@ -374,14 +376,44 @@ export class CodexLauncher {
       return this.host.spawn(id, options);
     const { home } = await this.prepare();
     const sqlite = ["-c", `sqlite_home=${home}`];
-    return this.watch(
+    if (id === "codex")
+      return this.watch(await this.codex(home, sqlite, options));
+    const apiKey = await this.apiKeyLogin(home);
+    const process = this.watch(
       await this.codex(
         home,
-        id === "codex" ? sqlite : [...sqlite, "app-server"],
+        [
+          ...sqlite,
+          // In memory only: the key is never written to Codex's home.
+          ...(apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []),
+          // A server's shell snapshots would save its environment, provider
+          // keys included, to disk.
+          ...(this.host.apiKey
+            ? [
+                "-c",
+                "features.shell_snapshot=false",
+                "-c",
+                "features.shell_snapshot_v2=false",
+              ]
+            : []),
+          "app-server",
+        ],
         options,
       ),
     );
+    return apiKey ? { ...process, apiKey } : process;
   };
+
+  /** The host's API key, unless Codex has a saved login, which always wins;
+   * a login that can't be checked counts as saved. */
+  private async apiKeyLogin(home: string) {
+    const apiKey = this.host.apiKey?.();
+    if (!apiKey) return undefined;
+    const saved = await this.files
+      .stat(join(home, "auth.json"))
+      .catch(() => "unknown");
+    return saved === null ? apiKey : undefined;
+  }
 
   /** Buzz's Codex home, made ready. */
   async home() {
@@ -650,6 +682,7 @@ export function codexLauncher(
   return new CodexLauncher({
     ...writes,
     spawn: bind(spawn),
+    ...(host.codexApiKey && { apiKey: bind(host.codexApiKey) }),
     managed,
     windows: /Win/i.test(navigator.platform),
     privateFolder: bind(privateFolder),

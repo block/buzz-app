@@ -24,8 +24,9 @@ const HANDOVER_MS = 2 * 60_000;
 
 export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start the Pi host; no unusable type elsewhere.
-  if (!isTauri()) return;
+  // Only the desktop app or buzz-agent-host can start the Pi host; no
+  // unusable type elsewhere.
+  if (!isTauri() && !ctx.host.headless) return;
   const { agents, host } = ctx;
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.pi"}/${TYPE_ID}`;
   const runtime = new PiRuntime(
@@ -60,7 +61,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     upstreamFor(HARNESS) ? GATEWAY_SEAM : undefined,
     (agent, signal, channelId, what) =>
       readyAgentReads(
-        agents.relay(agent.key),
+        {
+          current: () => agents.relay(agent.key),
+          subscribe: (listener) => agents.subscribe(listener),
+        },
         agent,
         signal,
         channelId,
@@ -122,6 +126,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   agents.register<Config>({
     supportsGuardedWake: true,
     id: TYPE_ID,
+    // buzz-agent-host resumes an interrupted mention as other harnesses do;
+    // the app's Pi continues its own runs.
+    ...(ctx.host.headless ? { resumes: true } : {}),
     hooks: { events: ["beforeTool", "afterTool"] },
     retire: (pubkey) => runtime.retire(pubkey),
     protection: true,

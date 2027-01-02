@@ -56,3 +56,8 @@ export function failureTags(error: string): string[][] {
   const model = unavailableModel(error);
   return model ? [[MODEL_UNAVAILABLE_TAG, model]] : [];
 }
+
+/** What a harness posts for a mention the stopping host cut off and won't
+ * resume. */
+export const HOST_STOPPED_REPORT =
+  "⚠️ I couldn't finish that request because the agent host stopped. Send another mention to retry.";

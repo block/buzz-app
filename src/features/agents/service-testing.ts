@@ -122,6 +122,8 @@ export function fakeRelay(origin = "https://relay.example.test") {
   let status = "connected";
   /** A wake check's probe the socket has not answered yet. */
   let checking = false;
+  /** The channel roster's refresh, when a test holds it. */
+  let roster: "pending" | undefined;
   /** Where the viewer's channel discovery is. */
   let listStatus: "loading" | "ready" = "ready";
   /** Channels the session does not know yet, attended or not. */
@@ -237,6 +239,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
       snapshot: () => ({
         status,
         ...(checking ? { checking: true } : {}),
+        ...(roster ? { roster: { state: roster } } : {}),
         routes:
           status === "connected"
             ? [
@@ -296,6 +299,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
   const connected_ = snapshot;
   let communityId: string | undefined;
   return {
+    /** Holds the channel roster's first refresh pending, then settles it. */
+    holdRoster(held: boolean) {
+      roster = held ? "pending" : undefined;
+      for (const listener of statuses) listener();
+    },
     relay: {
       snapshot: () => snapshot,
       subscribe: (listener: () => void) => {

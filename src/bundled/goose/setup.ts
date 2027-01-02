@@ -36,6 +36,9 @@ export type Provider = Readonly<{
   description: string;
   defaultModel: string;
   configured: boolean;
+  /** goose's own `configured`: the active provider and those saved in its
+   * config, not merely available. */
+  saved: boolean;
   /** The fields a key or host is entered in. */
   keys: readonly ConfigKey[];
   /** Signs in through goose rather than with a key entered here. */
@@ -654,6 +657,7 @@ export class GooseSetup {
       const { fields } = (await goose.request(
         "_goose/unstable/providers/config/read",
         { providerId: id },
+        REQUEST_TIMEOUT_MS,
       )) as { fields: { key: string; isSet: boolean }[] };
       return new Set(
         fields.filter((field) => field.isSet).map((field) => field.key),
@@ -800,6 +804,7 @@ function provider(entry: Entry): Provider {
     // v1.64.0; `available` keeps the credential/runtime check for non-ACP
     // providers.
     configured: Boolean(entry.available ?? entry.configured),
+    saved: Boolean(entry.configured),
     keys: keys
       .filter((key) => !key.oauthFlow && !key.deviceCodeFlow)
       .map(({ name, required, secret, default: fallback }) => ({

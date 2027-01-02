@@ -41,8 +41,9 @@ export const TYPE_ID = "goose";
 export const HARNESS = "goose";
 export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start `goose-acp`; no unusable type elsewhere.
-  if (!isTauri()) return;
+  // Only the desktop app and buzz-agent-host can start goose; no unusable
+  // type elsewhere.
+  if (!isTauri() && !ctx.host.headless) return;
   const { agents, host } = ctx;
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.goose"}/${TYPE_ID}`;
   // goose is bundled: a candidate needs only its provider and model offered.
@@ -77,6 +78,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     agents.conversationReads,
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
+  runtime.changes = (listener) => agents.subscribe(listener);
   const desktop =
     host.spawn && host.resolveDirectory
       ? {
@@ -314,6 +316,47 @@ export const apply: PluginModule["apply"] = (ctx) => {
           onRecommended(agent.config) ? await recommended.find() : undefined,
         ),
       ),
+    hostModels: async () => {
+      const { providers } = await setup.providers();
+      const listed = await Promise.allSettled(
+        providers
+          .filter(
+            // Set up in goose, or available with a secret key goose finds
+            // set, in the environment or its own store. A keyless available
+            // one may be a local server nobody runs.
+            (provider) =>
+              provider.saved ||
+              (provider.configured && provider.keys.some((key) => key.secret)),
+          )
+          .map(async (provider) => {
+            if (!provider.saved) {
+              const set = await setup.saved(provider.id);
+              if (!provider.keys.some((key) => key.secret && set.has(key.name)))
+                return [];
+            }
+            return (await setup.models(provider.id)).map((model) => ({
+              provider: provider.id,
+              id: model.id,
+              label: model.label,
+            }));
+          }),
+      );
+      for (const result of listed)
+        if (result.status === "rejected")
+          console.warn(
+            "A goose provider's models were not listed",
+            result.reason,
+          );
+      // Every provider failed: nothing to replace an earlier list with.
+      if (
+        listed.length &&
+        listed.every((result) => result.status === "rejected")
+      )
+        throw new Error("No goose provider listed its models");
+      return listed.flatMap((result) =>
+        result.status === "fulfilled" ? result.value : [],
+      );
+    },
     recommends: offered,
     ...gooseRun(runtime),
     mcpServers: {

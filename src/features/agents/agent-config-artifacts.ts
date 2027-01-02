@@ -12,6 +12,7 @@ export const ARTIFACT_KIND = 45010;
 export type ArtifactType =
   | "buzz.agent.settings"
   | "buzz.agent.instructions"
+  | "buzz.agent.models"
   | "buzz.team";
 export const ARTIFACT_MAX_CONTENT_BYTES = 131_072;
 export const SETTINGS_MAX_CONTENT_BYTES = 65_535;

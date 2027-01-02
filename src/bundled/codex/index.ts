@@ -35,8 +35,9 @@ const unavailable = <T>(read: Promise<T> | undefined) =>
   read ?? Promise.reject(new Error("Codex transcripts are desktop only"));
 
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start `codex`; no unusable type elsewhere.
-  if (!isTauri()) return;
+  // Only the desktop app and buzz-agent-host can start `codex`; no unusable
+  // type elsewhere.
+  if (!isTauri() && !ctx.host.headless) return;
   const launcher = codexLauncher(ctx.host);
   const spawn = launcher?.spawn;
   const readFile = ctx.host.readFile?.bind(ctx.host);
@@ -113,7 +114,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ctx.host.resolveDirectory?.bind(ctx.host),
     (agent, signal, channelId) =>
       readyAgentReads(
-        ctx.agents.relay(agent.key),
+        {
+          current: () => ctx.agents.relay(agent.key),
+          subscribe: (listener) => ctx.agents.subscribe(listener),
+        },
         agent,
         signal,
         channelId,
@@ -129,7 +133,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   runtime.explain = (notice) =>
     explainTurn(
       notice,
-      `buzz://settings?section=agents&provider=${encodeURIComponent(typeKey)}`,
+      ctx.host.headless
+        ? undefined
+        : `buzz://settings?section=agents&provider=${encodeURIComponent(typeKey)}`,
     );
   ctx.agentProtection.registerModels({
     label: "Codex",
@@ -238,7 +244,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const was = needed;
     needed = running.some((agent) => !ctx.agents.executionBinding(agent.key));
     if (spawn && (was === undefined || (needed && !was))) {
-      const updated = setup.update(needed);
+      // buzz-agent-host's tools are pinned: it only looks for them.
+      const updated = ctx.host.headless ? setup.check() : setup.update(needed);
       // Then, after the check that follows it (two first starts of Codex
       // race on its state), a usable copy's server starts so the first
       // mention skips its startup. One being installed is left to the mention.
@@ -262,10 +269,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const offProvider = providerController.subscribe(sync);
   sync();
   const timer =
-    spawn && setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
+    spawn &&
+    !ctx.host.headless &&
+    setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
   ctx.effect(() => () => {
     needed = false;
-    clearInterval(timer);
+    if (timer) clearInterval(timer);
     offAgents();
     offProvider();
     for (const watch of relays.values()) watch.stop();
@@ -408,6 +417,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
         routeLabel(TYPE_ID, model) ??
         (model || "Codex")
       );
+    },
+    hostModels: async () => {
+      const rpc = new AppServer();
+      try {
+        await rpc.open(start);
+        return (await listModels(rpc)).map((model) => ({
+          id: model.model,
+          label: model.displayName,
+          efforts: model.supportedReasoningEfforts.map(
+            (effort) => effort.reasoningEffort,
+          ),
+        }));
+      } finally {
+        await rpc.close();
+      }
     },
     recommends: (candidate) => providerController.recommends(candidate),
     ...(spawn &&

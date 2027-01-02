@@ -156,11 +156,15 @@ export function needsCodexSignIn(error: unknown) {
  * join into one. An MCP server's OAuth refresh failing is not Codex's sign-in,
  * and says otherwise. The explanation comes first, then Codex's own words,
  * without the notice's "Codex could not finish: " and the period it adds. */
-export function explainTurn(notice: string, settings: string) {
+export function explainTurn(notice: string, settings: string | undefined) {
+  // On a server there are no Settings: it is signed in there.
+  const fix = settings
+    ? `Head to [Settings](${settings}) to sign in`
+    : "On the server, set `OPENAI_API_KEY` and restart it, or run `codex login` there";
   const explanation = /Missing bearer or basic authentication/i.test(notice)
-    ? `Codex isn't signed in. Head to [Settings](${settings}) to sign in.`
+    ? `Codex isn't signed in. ${fix}.`
     : needsCodexSignIn(notice)
-      ? `OpenAI rejected Codex's sign-in. It may have expired or been revoked. Head to [Settings](${settings}) to sign in again.`
+      ? `OpenAI rejected Codex's sign-in. It may have expired or been revoked. ${fix}${settings ? " again" : ""}.`
       : undefined;
   if (!explanation) return notice;
   const said =

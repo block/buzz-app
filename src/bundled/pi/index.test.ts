@@ -47,6 +47,27 @@ it("shares a Pi agent's provider and model as the pi runtime and imports them ba
   ).toBeUndefined();
 });
 
+it("resumes interrupted mentions only on buzz-agent-host", () => {
+  const registered = (headless: boolean) => {
+    let type: AgentType | undefined;
+    apply({
+      agentProtection: { registerModels: vi.fn() },
+      pluginOwner: { id: "buzz.pi", revision: "r1" },
+      host: { request: vi.fn(), headless },
+      agents: {
+        register: (registeredType: AgentType) => {
+          type = registeredType;
+        },
+        relay: () => undefined,
+      },
+      effect: vi.fn(),
+    } as never);
+    return type?.resumes;
+  };
+  expect(registered(false)).toBeUndefined();
+  expect(registered(true)).toBe(true);
+});
+
 it("waits for a slow provider when a delivered message picked its model", async () => {
   vi.useFakeTimers();
   vi.spyOn(PiSetup.prototype, "providers").mockResolvedValue({

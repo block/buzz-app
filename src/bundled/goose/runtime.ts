@@ -38,6 +38,7 @@ import {
   type AddedTool,
   addedKey,
   turnNote,
+  isFinalMessage,
 } from "../../buzz-mcp/session-tools";
 import {
   mentionAuthority,
@@ -50,7 +51,10 @@ import {
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { launchModel } from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
@@ -97,6 +101,7 @@ import type { Host } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { threadReference } from "../../features/relay/thread-reference";
+import { FinalReplies } from "../../features/agent-harness/final-replies";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import { type Scope, systemPrompt, turnPrompt } from "../claude-code/prompt";
 import {
@@ -247,6 +252,9 @@ export function sessionTitle(
 }
 
 type Entry = {
+  /** Which of its mentions a final reply answered, for a stopping host's
+   * warning; its own, as its sessions share keys with other agents'. */
+  finalReplies: FinalReplies;
   project: ProjectSource;
   lifetime: AbortController;
   protected?: boolean;
@@ -319,6 +327,8 @@ const strictMcp = (
 
 export class GooseRuntime {
   private readonly agents = new Map<string, Entry>();
+  /** Where a stopping host's warning was posted, once for each place. */
+  private readonly hostStopped = new Set<string>();
   readonly voiceSettings: GooseVoiceSettings;
   private readonly voiceSeats = new Set<AbortController>();
   /** Agents whose process still has the previous voice switch, each with
@@ -348,6 +358,8 @@ export class GooseRuntime {
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's key kept with its session, for Usage. */
   usageOn: () => boolean = () => false;
+  /** Tells when an agent's connection may have changed (`Agents.subscribe`). */
+  changes: (listener: () => void) => () => void = () => () => {};
 
   constructor(
     private readonly host: Host,
@@ -960,6 +972,7 @@ export class GooseRuntime {
       effort,
       route: chooseModel,
       synced,
+      hostStop,
       workingUntil,
       current,
       wakeText,
@@ -993,7 +1006,7 @@ export class GooseRuntime {
       const ready = workflowMarked(trigger.event, agent.owner);
       const reads = ready
         ? await readyAgentReads(
-            this.relay(agent.key),
+            { current: () => this.relay(agent.key), subscribe: this.changes },
             agent,
             signal,
             channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
@@ -1037,7 +1050,7 @@ export class GooseRuntime {
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
     await readyAgentReads(
-      this.relay(agent.key),
+      { current: () => this.relay(agent.key), subscribe: this.changes },
       agent,
       signal,
       channel,
@@ -1068,6 +1081,7 @@ export class GooseRuntime {
       this.noted(agent.key, marking, gatewayFallback.notice);
     // `fresh` is for a session that has been shown nothing yet.
     let acceptProject: (() => void) | undefined;
+    let mention: ReturnType<FinalReplies["add"]> | undefined;
     const prompt = async (
       fresh: boolean,
       admitted?: string,
@@ -1207,7 +1221,17 @@ export class GooseRuntime {
             : (threadReference(event)?.rootId ?? event.id),
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
-          delivered: () => acceptProject?.(),
+          delivered: () => {
+            acceptProject?.();
+            if (hostStop && !mention)
+              mention = entry.finalReplies.add(
+                key,
+                channel,
+                topLevel
+                  ? undefined
+                  : (threadReference(event)?.rootId ?? event.id),
+              );
+          },
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             entry.contexts.set(key, context);
@@ -1384,12 +1408,32 @@ export class GooseRuntime {
     });
     this.notify();
     void done
+      .finally(() => mention?.settle())
       .then((result) => {
         if (result.undelivered) agent.restoreNotes?.(channel, notes, noteRoot);
+        // A turn the stopping host cut off resumes, or says once where it
+        // replies why it stopped, even for a message whose error another has.
+        const stopped = result.ok ? undefined : hostStop?.();
+        if (stopped === "resume") return;
+        if (stopped === "warn") {
+          // A final reply already answered it in a turn another still holds.
+          if (mention?.answered()) return;
+          const where = `${agent.key}:${channel}:${topLevel ? "" : (threadReference(event)?.rootId ?? event.id)}`;
+          if (this.hostStopped.has(where)) return;
+          this.hostStopped.add(where);
+          return this.post(
+            agent,
+            channel,
+            event,
+            HOST_STOPPED_REPORT,
+            topLevel,
+            [["p", agent.owner]],
+          );
+        }
         // Of the messages one turn answered, only one has its error. An
         // answer goose wrote without `send` stays in local activity.
-        if (result.error !== undefined)
-          return this.report(agent, channel, event, result.error, topLevel);
+        if (result.error === undefined) return;
+        return this.report(agent, channel, event, result.error, topLevel);
       })
       .catch((error) => console.warn("goose turn failed", error))
       .finally(() => this.notify());
@@ -2007,14 +2051,11 @@ export class GooseRuntime {
     error: string,
     topLevel: boolean,
   ) {
-    return this.post(
-      agent,
-      channel,
-      event,
-      `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
-      topLevel,
-      [["p", agent.owner], ...failureTags(error)],
-    );
+    const content = `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`;
+    return this.post(agent, channel, event, content, topLevel, [
+      ["p", agent.owner],
+      ...failureTags(error),
+    ]);
   }
 
   /** Replies as the agent in the event's thread, or at a Solo chat's top
@@ -2179,6 +2220,7 @@ export class GooseRuntime {
       steerers: new Map(),
       waiting: new Map(),
       contexts: new Map(),
+      finalReplies: new FinalReplies(),
       folders: new Map(),
       located: new Map(),
       policies: new Map(),
@@ -2193,7 +2235,9 @@ export class GooseRuntime {
       _pinned,
       normalCompletionReason,
     ) => {
-      const handle = entry.handle;
+      const noted =
+        entry.handle && entry.finalReplies.call(conversation, entry.handle);
+      const handle = noted?.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.
@@ -2260,7 +2304,18 @@ export class GooseRuntime {
           },
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
-      return respond(client, context, message, this.added());
+      const response = await respond(client, context, message, this.added());
+      const call = message as {
+        method?: string;
+        params?: { name?: unknown; arguments?: unknown };
+      } | null;
+      if (
+        call?.method === "tools/call" &&
+        !(response as { result?: { isError?: boolean } }).result?.isError &&
+        isFinalMessage(call.params?.name, call.params?.arguments)
+      )
+        noted?.answer();
+      return response;
     };
     entry.tools = tools;
     const get = (

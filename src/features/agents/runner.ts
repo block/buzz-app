@@ -21,6 +21,7 @@ import type {
   AgentHandle,
   RegisteredAgentType,
   SessionPlace,
+  HostStop,
   Trigger,
   TurnPlace,
   Agents,
@@ -706,6 +707,10 @@ export type Connection = {
   start: number;
   /** The prior document's listener boundary, only for mention catch-up. */
   mentionStart?: number;
+  /** A host's recovery: its first mention catch-up waits for the roster. */
+  rosterFirst?: true;
+  /** A host's, which recovers mentions: they start a second early. */
+  recoversMentions?: true;
   since?: number | undefined;
   /** When it last dropped. */
   dropped?: number;
@@ -1268,6 +1273,10 @@ export class AgentRunners {
   private workingNow = false;
   private startHolds = 0;
   private restartHeld = false;
+  /** Set as a host that resumes interrupted turns stops: what its stop
+   * cancels stays interrupted, to resume at the next start. */
+  private keepingInterrupted = false;
+  private hostStopping = false;
   private pendingWakeClaims = 0;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -2226,6 +2235,13 @@ export class AgentRunners {
         if (other.member.pubkey === pubkey) void this.drain(other);
     }
   }
+  /** As the host stops: its agents leaving `running` now were cut off by
+   * it, and with `keep` every turn and waiting mention stays interrupted,
+   * to resume at its next start as after a crash. */
+  stopping(keep: boolean) {
+    this.hostStopping = true;
+    if (keep) this.keepingInterrupted = true;
+  }
   /** Retires every runner, as when the host stops. */
   clear() {
     if (!this.checkpointsShared) this.saveCheckpoints(true);
@@ -2371,6 +2387,9 @@ export class AgentRunners {
         let overflow = 0;
         for (const event of batch.events) {
           if (batch.replay && event.created_at < since) continue;
+          // Replay starts at the saved second, which can hold a mention this
+          // agent already heard and answered or was stopped on.
+          if (batch.replay && this.heardMention(runner, agent, event)) continue;
           if (!batch.replay && !this.restartHeld) {
             this.hear(runner, agent, event, batch.channelId);
             continue;
@@ -2609,6 +2628,18 @@ export class AgentRunners {
   }
   /** Adds `event` to what the stream heard past its checkpoint, unless it is
    * not past it; returns whether the checkpoints need saving for it. */
+  /** Whether the saved mention checkpoint names `event` as heard, or is past
+   * its second. An unnamed mention in the checkpoint's own second may still
+   * be unheard, so it is not skipped. */
+  private heardMention(runner: Runner, agent: Agent, event: RelayEvent) {
+    const checkpoint = this.checkpoints[streamKey(runner.key, MENTIONS)];
+    return (
+      !!checkpoint &&
+      addressedTo(event, agent.pubkey) &&
+      (event.created_at < checkpoint.through ||
+        !!checkpoint.heard?.some(({ id }) => id === event.id))
+    );
+  }
   private heardIn(key: string, event: RelayEvent) {
     const recent = this.restartCoverage.get(key);
     if (recent && undelivered(recent, event))
@@ -2806,8 +2837,15 @@ export class AgentRunners {
           checkpoint.hidden
         ) {
           // A stream new to catch-up, as every one is on an upgrade, starts
-          // now: an earlier `since` does not replay older events.
-          this.setCheckpoint(stream.key, { through: now });
+          // now: an earlier `since` does not replay older events. A host's
+          // mentions start a second earlier, so one heard in this very second
+          // is saved as heard and a replay after a restart skips it.
+          this.setCheckpoint(stream.key, {
+            through:
+              community?.connection.recoversMentions && stream.mentions
+                ? now - 1
+                : now,
+          });
           this.saveDue.add(runner.key);
           this.started.set(stream.key, now);
           this.restartCoverage.delete(stream.key);
@@ -2872,6 +2910,27 @@ export class AgentRunners {
           this.passes.delete(key);
           catching([]);
           continue;
+        }
+        // The first full roster cancels reads begun before it, so a host's
+        // first mention catch-up after a restart waits for it, not a retry.
+        const roster = community.session.live.snapshot().roster?.state;
+        if (
+          mentions &&
+          !pass &&
+          community.connection.rosterFirst &&
+          (roster === "idle" || roster === "pending")
+        )
+          continue;
+        // The process before a restart may have read this very second, but
+        // a mention replayed here before registration was not heard: read it
+        // again, keeping the IDs it heard.
+        if (mentions && !pass && community.connection.rosterFirst) {
+          const mentionKey = streamKey(runner.key, MENTIONS);
+          const prior = this.checkpoints[mentionKey];
+          if (prior?.read === since) {
+            const { read: _, ...rest } = prior;
+            this.setCheckpoint(mentionKey, rest);
+          }
         }
         const listeningSince = Math.max(
           since,
@@ -3671,7 +3730,7 @@ export class AgentRunners {
     const kept = Object.fromEntries(
       Object.entries(turns).filter(([id]) => !ids.includes(id)),
     );
-    this.saveTurns(
+    return this.saveTurns(
       key,
       Object.keys(kept).length ? { ...rest, [key]: kept } : rest,
     );
@@ -5612,7 +5671,8 @@ export class AgentRunners {
     for (const job of [...runner.queues.mention])
       job.guardedWake?.drop("unavailable");
     runner.queues.mention.length = 0;
-    if (forget && saved.length) this.unmark(runner.key, saved);
+    if (forget && saved.length && !this.keepingInterrupted)
+      this.unmark(runner.key, saved);
   }
 
   private showWork(runner: Runner, job: Job, destination?: ConversationWake) {
@@ -6148,9 +6208,11 @@ export class AgentRunners {
             const stop = new AbortController();
             selecting = true;
             job.work?.interruptible(async () => {
-              working.ownerStop();
+              // Cancelled either way; a failed save fails the Stop.
+              const saved = working.ownerStop();
               stop.abort(new Error("The owner stopped the request"));
               await harnessStop?.().catch(() => {});
+              await saved;
             });
             try {
               const { routed, ended, ...pick } = await choose(
@@ -6336,6 +6398,7 @@ export class AgentRunners {
         signal,
         ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
         workingUntil: working.hold,
+        hostStop: working.hostStop,
         ...(job.work
           ? {
               ignored: (refusal?: MentionRefusal) => job.work?.remove(refusal),
@@ -6346,9 +6409,14 @@ export class AgentRunners {
               },
               superseded: () => job.work?.supersede(),
               interruptible: (stop: () => Promise<void>) => {
-                harnessStop = () => {
-                  working.ownerStop();
-                  return stop();
+                harnessStop = async () => {
+                  // Cancelled either way; a failed save fails the Stop.
+                  const saved = working.ownerStop();
+                  try {
+                    await stop();
+                  } finally {
+                    await saved;
+                  }
                 };
                 // While a route chooses, its Stop calls this one too.
                 if (!selecting) job.work?.interruptible(harnessStop);
@@ -6872,6 +6940,8 @@ export class AgentRunners {
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
     let undelivered = false;
+    /** The harness says its run was cut off by the host stopping it. */
+    let cutOff = false;
     // The harness said the turn failed as it was signed out, or ran it.
     let signedOut = false;
     let worked = false;
@@ -6908,6 +6978,26 @@ export class AgentRunners {
     });
     runner.working++;
     this.noteWorking();
+    /** Whether the stopping host cut this mention off, asked once it left
+     * `running`: its runner outlives the shutdown grace, in which harnesses
+     * report. "resume" when it is kept to resume at the next start: still
+     * saved and not yet resumed once. */
+    const hostStop = (): HostStop | undefined => {
+      if (
+        !this.hostStopping ||
+        this.host.agent(runner.key) ||
+        trigger.type !== "mention" ||
+        ownerStopped
+      )
+        return undefined;
+      return this.keepingInterrupted &&
+        resumable &&
+        !resumed &&
+        this.turns[runner.key]?.[resumable] !== undefined &&
+        this.autoResumable(agent, trigger.event)
+        ? "resume"
+        : "warn";
+    };
     const stop = (switched = false) => {
       if (holds < 0) return;
       holds = -1;
@@ -6917,8 +7007,17 @@ export class AgentRunners {
       this.noteWorking();
       typing?.();
       if (request) request.state = "settled";
+      // A turn the stopping host cut off stays to resume at its next start;
+      // one that finished in the shutdown grace is done.
+      const kept =
+        this.keepingInterrupted &&
+        (lifetime.aborted || cutOff) &&
+        !ownerStopped;
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
+      // A mention the host said to send again never runs again on its own.
+      else if (resumable && hostStop() === "warn")
+        this.unmark(runner.key, [resumable]);
       else if (resumable && signedOut && !outcome.ok) {
         this.keepSignedOut(runner.key, resumable);
         if (givenAgain) this.noteFailedAgain(runner.key, resumable);
@@ -6937,10 +7036,10 @@ export class AgentRunners {
           at: seconds(),
           resumed,
         };
-        if (failure === "failed") this.unmark(runner.key, [resumable]);
+        if (failure === "failed" && !kept) this.unmark(runner.key, [resumable]);
         this.failedTurns.set(`${runner.key}:${resumable}`, turn);
         if (failure === "lost") this.keepCutOff(turn);
-      } else if (resumable) this.unmark(runner.key, [resumable]);
+      } else if (resumable && !kept) this.unmark(runner.key, [resumable]);
       this.pruneRequests(runner.key);
     };
     /** Whether the settled turn failed, and as the connection was lost. */
@@ -6996,6 +7095,8 @@ export class AgentRunners {
       }
       if (result && typeof result === "object" && "undelivered" in result)
         undelivered ||= result.undelivered === true;
+      if (result && typeof result === "object" && "interrupted" in result)
+        cutOff ||= result.interrupted === true;
       if (
         result &&
         typeof result === "object" &&
@@ -7083,8 +7184,11 @@ export class AgentRunners {
       ok: () => outcome.ok && !outcome.stopped,
       ownerStop: () => {
         ownerStopped = true;
+        // Saved before the Stop is answered, so a crash cannot resume it.
+        return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
+      hostStop,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

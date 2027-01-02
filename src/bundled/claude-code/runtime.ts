@@ -22,7 +22,10 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { launchModel, routeOf } from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
@@ -92,6 +95,7 @@ import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
+import { FinalReplies } from "../../features/agent-harness/final-replies";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
 import { type ClaudeNative, until } from "./native";
@@ -252,6 +256,9 @@ const agentEnv = (
 };
 
 type Entry = {
+  /** Which of its mentions a final reply answered, for a stopping host's
+   * warning; its own, as its sessions share keys with other agents'. */
+  finalReplies: FinalReplies;
   project: ProjectSource;
   protected?: boolean;
   sessions: AgentSessions;
@@ -397,6 +404,8 @@ let swept: Promise<void> | undefined;
 export class ClaudeRuntime {
   private disposed = false;
   private readonly confirmedRemote = new Set<AgentKey>();
+  /** Where a stopping host's warning was posted, once for each place. */
+  private readonly hostStopped = new Set<string>();
   private readonly remote = new Map<
     string,
     {
@@ -1544,6 +1553,7 @@ export class ClaudeRuntime {
       route: chooseModel,
       synced,
       team,
+      hostStop,
       workingUntil,
       current,
       wakeText,
@@ -1925,7 +1935,18 @@ export class ClaudeRuntime {
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
-          delivered: () => acceptProject?.(),
+          delivered: () => {
+            acceptProject?.();
+            if (hostStop && !mention)
+              mention = entry.finalReplies.add(
+                key,
+                channel,
+                // A routed reply's thread root, as its post tags it.
+                topLevel
+                  ? undefined
+                  : (route?.root ?? threadReference(event)?.rootId ?? event.id),
+              );
+          },
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             // A background continuation can use the tools after the prompt
@@ -2030,9 +2051,30 @@ export class ClaudeRuntime {
       ),
     );
     this.notify();
+    let mention: ReturnType<FinalReplies["add"]> | undefined;
+    void done.finally(() => mention?.settle());
     this.watch(done, async (error) => {
-      if (error)
-        await this.report(agent, channel, event, error, topLevel, route);
+      if (!error) return;
+      // A turn the stopping host cut off resumes, or says why it stopped once
+      // where it would reply: Claude fails every mention its turn took in.
+      const stopped = hostStop?.();
+      if (stopped === "resume") return;
+      if (stopped === "warn") {
+        // A final reply already answered it in a turn another still holds.
+        if (mention?.answered()) return;
+        const where = `${agent.key}:${channel}:${topLevel ? "" : (route?.parent ?? threadReference(event)?.rootId ?? event.id)}`;
+        if (this.hostStopped.has(where)) return;
+        this.hostStopped.add(where);
+      }
+      await this.report(
+        agent,
+        channel,
+        event,
+        error,
+        topLevel,
+        route,
+        stopped && HOST_STOPPED_REPORT,
+      );
     });
     if (solo && named && settings.scope !== "community")
       void this.offerTitle(done, agent.key, key, settings.workspace, named);
@@ -2402,11 +2444,12 @@ export class ClaudeRuntime {
     error: string,
     topLevel: boolean,
     route?: InvocationSubthread,
+    content = `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
   ) {
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
+        content,
         tags: [
           ...(topLevel
             ? replyTags(channel)
@@ -2670,6 +2713,7 @@ export class ClaudeRuntime {
       team: "",
       sessions: undefined as unknown as AgentSessions,
       contexts: new Map(),
+      finalReplies: new FinalReplies(),
       policies: new Map(),
       directories: new Map(),
       referenced: new Map(),
@@ -2682,7 +2726,9 @@ export class ClaudeRuntime {
         const toolContext = conversation
           ? entry.contexts.get(conversation)
           : undefined;
-        const handle = toolContext?.handle ?? entry.handle;
+        const given = toolContext?.handle ?? entry.handle;
+        const noted = given && entry.finalReplies.call(conversation, given);
+        const handle = noted?.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2741,8 +2787,10 @@ export class ClaudeRuntime {
           result &&
           !result.isError &&
           isFinalMessage(call.params?.name, call.params?.arguments)
-        )
+        ) {
           published?.();
+          noted?.answer();
+        }
         return reply;
       };
     const saved = this.savedSessions(agent);

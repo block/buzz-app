@@ -1,0 +1,8 @@
+**/node_modules
+**/target
+dist*
+.git
+src-tauri
+crates
+!crates/agent-command
+crates/agent-command/target

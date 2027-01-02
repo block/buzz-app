@@ -19,8 +19,11 @@ import {
 import type { PluginManager } from "../plugins/manager";
 import { issuedOwner } from "../plugins/provenance";
 import type {
+  GitScope,
   ImportPreview,
   PluginInfo,
+  PluginRelease,
+  ReviewedGitUpdate,
   ReviewedUrlUpdate,
   StorageResult,
 } from "../plugins/types";
@@ -64,7 +67,43 @@ const offer = ({ manifest }: PluginInfo) => ({
   sha256: target,
   installedSha256: old,
 });
-const initial = [marketplace, notes, boards, clock, shared, weather, signed];
+const repository = "https://git.example.org/plugins.git";
+const gitPlugin = (slug: string, name: string): PluginInfo => ({
+  ...plugin(slug, name),
+  updateSource: {
+    repository,
+    reference: `releases/${slug}/one`,
+    path: ".",
+    commit: "1".repeat(40),
+  },
+  publisher: "f".repeat(64),
+});
+const tasks = gitPlugin("tasks", "Tasks");
+// Follows its branch and is unsigned, unlike Tasks.
+const lists: PluginInfo = {
+  ...gitPlugin("lists", "Lists"),
+  updateSource: { repository, reference: "main", path: "." },
+  publisher: null,
+};
+const gitOffer = ({ manifest }: PluginInfo, path?: string) => ({
+  id: manifest.id,
+  repository,
+  reference: `releases/${manifest.id}/two`,
+  ...(path === undefined ? {} : { path }),
+  commit: "2".repeat(40),
+  installedRevision: old,
+});
+const initial = [
+  marketplace,
+  notes,
+  boards,
+  clock,
+  shared,
+  weather,
+  signed,
+  tasks,
+  lists,
+];
 
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing test fixture value");
@@ -73,6 +112,7 @@ function required<T>(value: T | undefined): T {
 
 function setup(
   candidateManifest?: (installed: PluginInfo) => PluginInfo["manifest"],
+  gitRelease?: (installed: PluginInfo) => Required<PluginRelease>,
 ) {
   const state: ReturnType<PluginManager["snapshot"]> = {
     configuration: {
@@ -91,7 +131,7 @@ function setup(
     refreshError: null,
   };
   const requests = createPluginInstallRequests();
-  let pending: ImportPreview | undefined;
+  let pending: (ImportPreview & { follow?: boolean }) | undefined;
   const url = vi.fn(
     async (url: string, sha256: string, review: ReviewedUrlUpdate) => {
       if (pending) throw new Error("An earlier preview still owns the slot");
@@ -119,6 +159,37 @@ function setup(
       return pending;
     },
   );
+  const git = vi.fn(
+    async (
+      repository: string,
+      reference: string,
+      _authorization: undefined,
+      scope: GitScope,
+      review: ReviewedGitUpdate,
+    ) => {
+      if (pending) throw new Error("An earlier preview still owns the slot");
+      const installed = required(
+        initial.find(({ manifest }) => manifest.id === review.id),
+      );
+      pending = {
+        token: `preview-${crypto.randomUUID()}`,
+        source: `${repository}#${reference}`,
+        commit: required(scope.commit),
+        warnings: [],
+        ...(scope.follow && { follow: true }),
+        candidates: [
+          {
+            path: required(scope.path),
+            revision: target,
+            publisher: installed.publisher ?? null,
+            ...gitRelease?.(installed),
+            manifest: installed.manifest,
+          },
+        ],
+      };
+      return pending;
+    },
+  );
   const discard = vi.fn(async (token: string) => {
     if (pending?.token === token) pending = undefined;
   });
@@ -134,10 +205,18 @@ function setup(
               ...p,
               manifest: candidate.manifest,
               revision: candidate.revision,
-              updateSource: {
-                url: preview.source,
-                sha256: candidate.revision,
-              },
+              publisher: candidate.publisher ?? null,
+              updateSource: preview.commit
+                ? {
+                    repository,
+                    reference: required(preview.source.split("#")[1]),
+                    path: candidate.path,
+                    ...(preview.follow ? {} : { commit: preview.commit }),
+                  }
+                : {
+                    url: preview.source,
+                    sha256: candidate.revision,
+                  },
             }
           : p,
       );
@@ -158,7 +237,7 @@ function setup(
   const manager = {
     snapshot: () => state,
     readCurrentConfiguration,
-    imports: { url, discard },
+    imports: { url, git, discard },
     installImport,
     subscribe: () => () => {},
   } as unknown as PluginManager;
@@ -185,9 +264,11 @@ function setup(
     requests,
     root,
     state,
+    manager,
     readCurrentConfiguration,
     openCaller,
     url,
+    git,
     discard,
     installImport,
     render: () =>
@@ -594,4 +675,239 @@ it("waits for saved device-wide variable names before enabling batch updates tha
     delete host.__TAURI_INTERNALS__;
     await f.root.fiber.dispose();
   }
+});
+
+it("updates a Git install to the offered commit from its own repository and folder", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  expect(installer.updateBatchSources).toContain("git");
+  const request = required(installer.requestUpdateBatchWithResults);
+  let result!: ReturnType<typeof request>;
+  await act(async () => {
+    result = request([
+      gitOffer(tasks),
+      gitOffer(notes),
+      gitOffer(lists, "dist"),
+    ]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  // A download install can't take a Git offer.
+  expect(dialog.getByRole("checkbox", { name: "Notes" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  expect(dialog.getByText(/different folder/)).toBeVisible();
+  expect(f.git).toHaveBeenCalledTimes(1);
+  expect(f.git.mock.calls[0]?.[4]).toEqual({
+    id: tasks.manifest.id,
+    installed: tasks.updateSource,
+    installedRevision: old,
+  });
+  expect(f.git.mock.calls[0]?.[3]).toMatchObject({ follow: false });
+  // Moving to another release branch is chosen on its own, never by Select all.
+  expect(
+    dialog.getByText(/Reference: releases\/example.tasks\/two/),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await user.click(dialog.getByRole("checkbox", { name: "Tasks" }));
+  await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+  const results = within(
+    await screen.findByRole("dialog", { name: "Plugin update results" }),
+  );
+  expect(results.getByText("Updated.")).toBeVisible();
+  await user.click(results.getByRole("button", { name: "Done" }));
+  await expect(result).resolves.toEqual({
+    outcome: "completed",
+    updatedIds: [tasks.manifest.id],
+  });
+  expect(
+    f.state.configuration.status === "ready" &&
+      f.state.configuration.catalog.plugins.find(
+        (p) => p.manifest.id === tasks.manifest.id,
+      )?.updateSource,
+  ).toEqual({
+    repository,
+    reference: `releases/${tasks.manifest.id}/two`,
+    path: ".",
+    commit: "2".repeat(40),
+  });
+  await f.root.fiber.dispose();
+});
+
+it("offers a Git update that only changes the publisher signature", async () => {
+  const signedBy = "a".repeat(64);
+  // Same artifact bytes: Lists gains a new signature, Tasks gets nothing new.
+  const f = setup(undefined, ({ manifest, revision, publisher }) => ({
+    revision,
+    publisher:
+      manifest.id === lists.manifest.id ? signedBy : (publisher ?? null),
+  }));
+  const user = userEvent.setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  const request = required(installer.requestUpdateBatchWithResults);
+  await act(async () => {
+    void request([gitOffer(tasks), gitOffer(lists)]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(dialog.getByRole("checkbox", { name: "Tasks" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  expect(dialog.getByText("This release is already installed.")).toBeVisible();
+  expect(
+    dialog.getByText(`Publisher: ${signedBy}. Previous publisher: Unsigned.`),
+  ).toBeVisible();
+  expect(
+    dialog.getByText(
+      "You cannot roll back to the unsigned revision after this update.",
+    ),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await user.click(dialog.getByRole("checkbox", { name: "Lists" }));
+  await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+  const results = within(
+    await screen.findByRole("dialog", { name: "Plugin update results" }),
+  );
+  expect(results.getByText("Updated.")).toBeVisible();
+  await f.root.fiber.dispose();
+});
+
+it.each([false, true])(
+  "reports a failed signature-only Git update from the readback (signed=%s)",
+  async (signed) => {
+    const signedBy = "a".repeat(64);
+    const f = setup(undefined, ({ revision }) => ({
+      revision,
+      publisher: signedBy,
+    }));
+    const user = userEvent.setup();
+    const { installer } = await f.openCaller();
+    f.render();
+    const request = required(installer.requestUpdateBatchWithResults);
+    await act(async () => {
+      void request([{ ...gitOffer(lists), reference: "main" }]);
+    });
+    // The revision and followed source stay the same; only the publisher can tell.
+    const configuration = f.state.configuration;
+    if (configuration.status !== "ready")
+      throw new Error("Missing fixture catalog");
+    if (signed)
+      f.readCurrentConfiguration.mockResolvedValueOnce({
+        ...configuration,
+        catalog: {
+          ...configuration.catalog,
+          plugins: configuration.catalog.plugins.map((p) =>
+            p === lists ? { ...p, publisher: signedBy } : p,
+          ),
+        },
+      });
+    f.installImport.mockImplementationOnce(async () => {
+      f.state.error = "Buzz lost the answer.";
+      return false;
+    });
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Select plugin updates" }),
+    );
+    await user.click(dialog.getByRole("checkbox", { name: "Lists" }));
+    await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+    const results = within(
+      await screen.findByRole("dialog", { name: "Plugin update results" }),
+    );
+    expect(
+      results.getByText(
+        `${signed ? "Update not confirmed" : "Not updated"}. Buzz lost the answer.`,
+      ),
+    ).toBeVisible();
+    await f.root.fiber.dispose();
+  },
+);
+
+it("keeps a Git install following its branch after a batch update", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  const request = required(installer.requestUpdateBatchWithResults);
+  await act(async () => {
+    void request([{ ...gitOffer(lists), reference: "main" }]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(dialog.getByText(/^These plugins are unsigned\./)).toBeVisible();
+  await user.click(dialog.getByRole("checkbox", { name: "Select all" }));
+  await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+  const results = within(
+    await screen.findByRole("dialog", { name: "Plugin update results" }),
+  );
+  expect(results.getByText("Updated.")).toBeVisible();
+  for (const call of f.git.mock.calls)
+    expect(call[3]).toMatchObject({ commit: "2".repeat(40), follow: true });
+  expect(
+    f.state.configuration.status === "ready" &&
+      f.state.configuration.catalog.plugins.find(
+        (p) => p.manifest.id === lists.manifest.id,
+      )?.updateSource,
+  ).toEqual({ repository, reference: "main", path: "." });
+  await f.root.fiber.dispose();
+});
+
+it("names the branch a Git install would follow instead", async () => {
+  const f = setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  const request = required(installer.requestUpdateBatchWithResults);
+  await act(async () => {
+    void request([gitOffer(lists)]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(
+    dialog.getByText(
+      "Future updates will follow releases/example.lists/two instead of main.",
+    ),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await f.root.fiber.dispose();
+});
+
+it("names the default branch when a Git install has no reference", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const onDefault: PluginInfo = {
+    ...lists,
+    updateSource: { repository, reference: "", path: "." },
+  };
+  if (f.state.configuration.status !== "ready") throw new Error("not ready");
+  f.state.configuration.catalog.plugins =
+    f.state.configuration.catalog.plugins.map((plugin) =>
+      plugin.manifest.id === lists.manifest.id ? onDefault : plugin,
+    );
+  f.render();
+  // Installed opens the review itself, with the saved reference as it is.
+  await act(async () => {
+    void f.requests.urlUpdates.request(
+      f.manager,
+      [{ ...gitOffer(lists), reference: "" }],
+      { name: "Git repositories" },
+      () => () => {},
+    );
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(dialog.getByRole("checkbox", { name: "Select all" })).toBeVisible();
+  await user.click(
+    dialog.getByRole("button", { name: "Source and access details for Lists" }),
+  );
+  expect(dialog.getByText(/the repository default branch/)).toBeVisible();
+  await f.root.fiber.dispose();
 });

@@ -147,6 +147,8 @@ export type {
   PluginReleaseComparison,
 } from "./installer";
 export type {
+  GitPluginUpdateOffer,
+  PluginUpdateOffer,
   UrlPluginUpdateOffer,
   PluginUpdateBatchOutcome,
   PluginUpdateBatchResult,

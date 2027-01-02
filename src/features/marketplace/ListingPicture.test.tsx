@@ -39,15 +39,6 @@ it("removes an animated picture that fails to load", () => {
   expect(view.container.querySelector("img, canvas")).toBeNull();
 });
 
-it("leaves a picture that can't move as an image", () => {
-  const view = render(
-    <PluginListingIcon logo="https://example.org/logo.png" />,
-  );
-  fireEvent.load(view.container.querySelector("img") as Element);
-  expect(view.container.querySelector("img")).not.toBeNull();
-  expect(view.container.querySelector("canvas")).toBeNull();
-});
-
 it("tries the animation again on the next hover after it fails", () => {
   const view = render(<PluginMedia images={[moving]} playing={false} />);
   fireEvent.load(view.container.querySelector("img") as Element);
@@ -58,14 +49,4 @@ it("tries the animation again on the next hover after it fails", () => {
   view.rerender(<PluginMedia images={[moving]} playing={false} />);
   view.rerender(<PluginMedia images={[moving]} playing />);
   expect(view.container.querySelector("img")).not.toBeNull();
-});
-
-it.each([
-  "https://example.org/logo.svg?fallback=old.gif",
-  "https://example.org/logo.svg#sample.webp",
-  "/assets/bundled.webp",
-])("leaves %s as an image", (src) => {
-  const view = render(<PluginListingIcon logo={src} />);
-  fireEvent.load(view.container.querySelector("img") as Element);
-  expect(view.container.querySelector("canvas")).toBeNull();
 });

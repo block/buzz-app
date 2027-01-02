@@ -152,7 +152,8 @@ BUZZ_CODEX_TOOLS_ONLY=1 bin/node src/bundled/codex/live.mjs
 - Only the owner's mentions start conversation work. Attention tools load on
   search; each turn receives the current attention guidance. Unaddressed watches
   and timers use ephemeral threads queued per Interest, with no saved binding or
-  default reply destination. They stop after five minutes and do not run if their
+  default reply destination. A watch's stops after five minutes and a timer's
+  after 25, and they do not run if their
   watch, timer or attention changed while queued. Watched events are observed data
   and can come from anyone.
 - Replies use Agents' host signer; Codex receives no Buzz agent key. Shared Buzz

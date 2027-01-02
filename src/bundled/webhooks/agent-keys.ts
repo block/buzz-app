@@ -1,6 +1,7 @@
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { NipOaAuthorization } from "../../features/host/service";
 import { httpsOrigin } from "./gateway";
+import type { AddPolicy } from "./integrations";
 
 export type AgentKeys = Readonly<{
   register(
@@ -12,6 +13,8 @@ export type AgentKeys = Readonly<{
     pubkey: string,
     auth: NipOaAuthorization,
     community: string,
+    /** Who can add the agent to channels; omitted keeps the current policy. */
+    addPolicy?: AddPolicy,
   ): Promise<void>;
 }>;
 
@@ -112,13 +115,14 @@ export function agentKeys(identity: SignInServer): AgentKeys {
         );
       return agent_pubkey;
     },
-    async attest(pubkey, auth, community) {
+    async attest(pubkey, auth, community, addPolicy) {
       const { status } = await post(
         ATTEST_AGENT,
         {
           agent_pubkey: pubkey,
           owner_auth_tag_json: JSON.stringify(auth),
           community_url: relayOrigin(community),
+          ...(addPolicy && { channel_add_policy: addPolicy }),
         },
         community,
       );

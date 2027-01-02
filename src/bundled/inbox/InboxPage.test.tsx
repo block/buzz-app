@@ -1395,6 +1395,29 @@ it("retries the card's connection, activity and read-state failures", async () =
   ).not.toBeInTheDocument();
 });
 
+// A synced store with only its reserved room left: it refuses any choice that
+// isn't marked as the person's own.
+const followRoom = vi.hoisted(() => ({ reserved: false }));
+vi.mock("../../features/relay/follow-manager", async (load) => {
+  const actual =
+    await load<typeof import("../../features/relay/follow-manager")>();
+  return {
+    ...actual,
+    createThreadFollowSync(
+      ...args: Parameters<typeof actual.createThreadFollowSync>
+    ) {
+      const store = actual.createThreadFollowSync(...args);
+      return {
+        ...store,
+        set: (key: string, follow: boolean, person?: boolean) =>
+          followRoom.reserved && !person
+            ? Promise.reject(new Error("Follow choices are full"))
+            : store.set(key, follow, person),
+      };
+    },
+  };
+});
+
 function fixture(
   options: {
     beforeQuery?: (filter: ReadFilter) => void | Promise<void>;
@@ -3085,6 +3108,30 @@ it("follows and unfollows a row's thread from its menu", async () => {
   fireEvent.contextMenu(row("A direct reply"));
   await screen.findByRole("menuitem", { name: /^Mark as/ });
   expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+});
+
+it("saves the menu's own choice when only reserved follow room is left", async () => {
+  const h = fixture();
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  followRoom.reserved = true;
+  onTestFinished(() => {
+    followRoom.reserved = false;
+  });
+  await expect(
+    h.session.unread.follow("room", h.mention.id, true),
+  ).rejects.toThrow("Follow choices are full");
+  const item = rows().find((entry) =>
+    entry.textContent?.includes("Please review"),
+  );
+  if (!item) throw new Error("Missing mention row");
+  fireEvent.contextMenu(within(item).getByRole("button", { name: /^Open / }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Follow thread" }),
+  );
+  await waitFor(() =>
+    expect(h.session.unread.following("room", h.mention.id)).toBe(true),
+  );
 });
 
 it("a slow Unfollow keeps focus on the row the user moved to", async () => {

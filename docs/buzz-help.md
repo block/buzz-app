@@ -223,7 +223,7 @@ if that desktop app is up and running.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
   - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
-    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    and **Communities**, plus **Staff**, **Backfills** and **Backups** for operators. They
     show only when the relay says you're staff and its admin host answers. If
     they're missing, check that you can reach the admin host (it may need a
     VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
@@ -1307,6 +1307,8 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 Open **Integrations** in the channel header to see what each integration posts.
 Channel managers can choose **Add integration** and search by name or owner.
+The list shows your own integrations and ones listed for reuse. **Show all
+integrations** adds the rest; check with the owner before using one of those.
 Check the owner and sender key. Buzz opens the matching filters when it knows
 the service. If it guessed from the name, use **Change service** to correct it.
 
@@ -1341,6 +1343,11 @@ or you delete the integration. Reenter any unsaved token after a reload.
 
 Reopen an integration to edit expressions, choose
 **Reset secret** or delete it.
+
+**List for reuse** shows the integration to everyone who adds one to a channel.
+It’s off by default, but other people can still add it from **Show all
+integrations**. Turning it off again means only you can add it to more channels
+or message it directly; channels that already use it keep it.
 
 ### Verify delivery
 

@@ -45,6 +45,8 @@ async function setup({
   duplicateNames = false,
   includeBuildkite = false,
   policy = "anyone",
+  policies = {} as Record<string, string | undefined>,
+  policyReads = true,
   owners = {
     [PAGERDUTY]: VIEWER,
     [GITHUB]: OTHER_OWNER,
@@ -113,14 +115,22 @@ async function setup({
     ],
   });
   const readRemote = vi.fn(async ([filter]: Record<string, unknown>[]) => {
-    if ((filter?.kinds as number[] | undefined)?.[0] === 10100)
-      return [
-        {
-          kind: 10100,
-          pubkey: (filter?.authors as string[] | undefined)?.[0],
-          content: JSON.stringify({ channel_add_policy: policy }),
-        },
-      ];
+    if ((filter?.kinds as number[] | undefined)?.[0] === 10100) {
+      if (!policyReads) throw new Error("Policy read failed");
+      return must(filter?.authors as string[] | undefined).flatMap((pubkey) => {
+        const value = pubkey in policies ? policies[pubkey] : policy;
+        return value
+          ? [
+              {
+                kind: 10100,
+                pubkey,
+                created_at: 1,
+                content: JSON.stringify({ channel_add_policy: value }),
+              },
+            ]
+          : [];
+      });
+    }
     if (filter?.artifact === "history")
       return revisions.filter(
         (event) => tag(event, "d") === (filter["#d"] as string[])[0],
@@ -341,7 +351,7 @@ function must<T>(value: T | null | undefined): T {
 const combobox = (name: string) => screen.getByRole("combobox", { name });
 async function optionsOf(name: string) {
   const user = userEvent.setup();
-  await user.click(combobox(name));
+  await user.click(await screen.findByRole("combobox", { name }));
   const found = (await screen.findAllByRole("option")).map(
     (option) => option.getAttribute("aria-label") ?? option.textContent,
   );
@@ -353,7 +363,7 @@ async function optionsOf(name: string) {
 }
 async function choose(name: string, option: string) {
   const user = userEvent.setup();
-  await user.click(combobox(name));
+  await user.click(await screen.findByRole("combobox", { name }));
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
@@ -871,4 +881,83 @@ it("explains disabled invitations before trying to add a sender", async () => {
   await screen.findByText(/disabled new invitations/);
   expect(screen.queryByRole("button", { name: "Add to channel" })).toBeNull();
   expect(memberAdministration.run).not.toHaveBeenCalled();
+});
+
+it("warns about an owner-only sender but leaves the decision to the relay", async () => {
+  await setup({ policy: "owner_only" });
+  await openAdd();
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: /Show all integrations/ }),
+  );
+  await choose("Integration", "GitHub repo (Owned by Rowan)");
+  await screen.findByText(/Only its owner, or someone they made an admin/);
+  await screen.findByRole("button", { name: "Add to channel" });
+});
+
+it("lists your integrations and ones shared for reuse, and the rest only on request", async () => {
+  const { send, readRemote } = await setup({
+    includeBuildkite: true,
+    owners: {
+      [PAGERDUTY]: OTHER_OWNER,
+      [GITHUB]: OTHER_OWNER,
+      ["7".repeat(64)]: VIEWER,
+    },
+    policies: {
+      [PAGERDUTY]: "anyone",
+      [GITHUB]: undefined,
+      ["7".repeat(64)]: undefined,
+    },
+  });
+  const policyReads = () =>
+    readRemote.mock.calls.flatMap(([[filter]]) =>
+      (filter?.kinds as number[] | undefined)?.[0] === 10100
+        ? [filter?.authors]
+        : [],
+    );
+  expect(policyReads()).toEqual([]);
+  await openAdd();
+  expect(await optionsOf("Integration")).toEqual([
+    "Buildkite (Owned by you)",
+    "PagerDuty prod (Owned by Rowan)",
+  ]);
+  expect(policyReads()).toEqual([[GITHUB, PAGERDUTY].sort()]);
+  const showAll = screen.getByRole("checkbox", {
+    name: /Show all integrations/,
+  });
+  fireEvent.click(showAll);
+  await choose("Integration", "GitHub repo (Owned by Rowan)");
+  // It was the only one hidden, but the checkbox stays while it's on.
+  expect(showAll.isConnected).toBe(true);
+  // Hiding the rest again keeps the one already chosen.
+  fireEvent.click(showAll);
+  expect(await optionsOf("Integration")).toContain(
+    "GitHub repo (Owned by Rowan)",
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "All events" }));
+  click("Add to channel");
+  await saved();
+  expect(sent(send, 0)).toMatchObject({ p: GITHUB });
+});
+
+it("offers every integration when none is shared yet or the relay can't say", async () => {
+  const owners = { [PAGERDUTY]: OTHER_OWNER, [GITHUB]: OTHER_OWNER };
+  const everything = [
+    "GitHub repo (Owned by Rowan)",
+    "PagerDuty prod (Owned by Rowan)",
+  ];
+  await setup({ owners, policy: "" });
+  await openAdd();
+  await screen.findByText(/No other integrations here are listed/);
+  expect(screen.queryByRole("combobox", { name: "Integration" })).toBeNull();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /Show all integrations/ }),
+  );
+  expect(await optionsOf("Integration")).toEqual(everything);
+  cleanup();
+  await setup({ owners, policyReads: false });
+  await openAdd();
+  expect(await optionsOf("Integration")).toEqual(everything);
+  expect(
+    screen.queryByRole("checkbox", { name: /Show all integrations/ }),
+  ).toBeNull();
 });

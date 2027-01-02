@@ -5497,6 +5497,7 @@ export function createRelaySession(
           readVerified(filters, { ...settings, signal }, true, {
             withRelayCount: true,
           }),
+        settings?.once,
       );
       // Applying discovery can itself revoke access. Let that authority-only
       // read, or a profile read, finish under current visibility;

@@ -47,6 +47,7 @@ import {
   type ThreadFollows,
   type ThreadFollowStorage,
 } from "./thread-follows";
+import { followAsPerson, takePersonMark } from "./follow-person";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import type { TimingSamples } from "./timing-samples";
 import {
@@ -401,7 +402,9 @@ export interface UnreadCapability {
    * replies. */
   threadReadThrough(channelId: string, rootId: string): number;
   /** Saves an explicit choice; resolves once it is saved and rejects,
-   * unchanged, if not. Wakes `subscribeSync` listeners. */
+   * unchanged, if not. Wakes `subscribeSync` listeners. A synced store refuses
+   * a new choice with `Follow choices are full` while only the room kept for
+   * Buzz's own controls is left. */
   follow(channelId: string, rootId: string, following: boolean): Promise<void>;
   /** Explicit prefix intent, unlike individual-message visibility observations. */
   markThrough(
@@ -4834,11 +4837,12 @@ export function createUnread({
       return autoFollows(key);
     },
     async follow(channelId, rootId, following) {
+      const person = takePersonMark();
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
         throw new Error("Thread unavailable");
       const key = conversationKey(channelId, rootId.toLowerCase());
       if (follows.set) {
-        await follows.set(key, following);
+        await follows.set(key, following, person);
         saved = undefined;
         followsChanged(new Set([channelId]));
         return;
@@ -5626,9 +5630,9 @@ export function createUnread({
         !lastingFollow(conversationKey(target.channelId, root.toLowerCase()))
       )
         // The mark is saved; a follow that fails to save leaves it standing.
-        void capability
-          .follow(target.channelId, root, true)
-          .catch(() => undefined);
+        void followAsPerson(capability, target.channelId, root, true).catch(
+          () => undefined,
+        );
       return result;
     },
     undoMessageRead: (target) => capability.markUnreadLocal(target),

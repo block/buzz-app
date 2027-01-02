@@ -15267,6 +15267,50 @@ describe("gateway turns", () => {
     "x-gw-ctx-community-id": "22222222-2222-4222-8222-222222222222",
   };
 
+  it.each([
+    ["names the thread it branched from", true, false],
+    ["names no parent without a saved thread", false, false],
+    ["names that thread on a turn inside the subthread", true, true],
+  ])("on a routed subthread %s", async (_, saved, inside) => {
+    const { f, gatewayed, move } = routed();
+    const header = "x-gw-ctx-parent-session";
+    move({
+      ...eligible(),
+      profile: {
+        ...VECTOR_PROFILE,
+        headers: { ...VECTOR_PROFILE.headers, parent_session: header },
+      },
+    });
+    const headed = () =>
+      headersOf(
+        [...methods(f, "thread/start"), ...methods(f, "thread/resume")].at(-1),
+      );
+    if (saved) {
+      await f.runtime.run(gatewayed("In the conversation"));
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(headed()).not.toHaveProperty(header);
+      await finish(f);
+    }
+    const parentThread = (
+      f.starts()[0]?.params as { threadId: string } | undefined
+    )?.threadId;
+    expect(parentThread !== undefined).toBe(saved);
+    // As on a wake: the event's own thread is the subthread, not the source.
+    const anchor = "d".repeat(64);
+    const delivery = gatewayed("In the subthread");
+    if (inside)
+      (delivery.trigger as { event: { tags: string[][] } }).event.tags = [
+        ["h", "channel"],
+        ["e", anchor, "", "reply"],
+      ];
+    await f.runtime.run({
+      ...delivery,
+      routeConversation: async () => ({ root, parent: anchor }),
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(saved ? 2 : 1));
+    expect(headed()?.[header]).toBe(parentThread);
+  });
+
   it.each(["plugin", "typed"] as const)(
     "steers across gateway conversations during a %s turn with other work queued",
     async (start) => {

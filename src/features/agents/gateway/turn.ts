@@ -39,6 +39,17 @@ export function turnContextFor(
 export const turnContext = (delivery: Pick<Delivery, "gateway">) =>
   delivery.gateway?.turn;
 
+/** `gateway` with its turn naming `parent`, the harness session saved for the
+ * conversation a routed subthread branched from; unchanged without one. */
+export function underParent(
+  gateway: Delivery["gateway"],
+  parent: string | undefined,
+): Delivery["gateway"] {
+  if (!gateway || !parent) return gateway;
+  const turn = Object.freeze({ ...gateway.turn, parent_session: parent });
+  return Object.freeze({ ...gateway, turn });
+}
+
 function describe(
   trigger: Trigger,
   { channelId, wake, flat, placement }: TurnPlace,

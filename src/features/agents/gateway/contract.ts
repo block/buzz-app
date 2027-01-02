@@ -45,6 +45,8 @@ export type TurnContext = Readonly<{
   message_id: string | null;
   thread_id: string | null;
   trigger?: TurnTrigger;
+  /** The harness session this turn's own session branched from. */
+  parent_session?: string;
 }>;
 /** The Buzz product session saved beside a harness session: its UUID and the
  * identity it was minted for. Distinct from every native session id. */
@@ -76,7 +78,10 @@ export type GatewayRole = (typeof GATEWAY_ROLES)[number];
 /** Roles a descriptor may leave out, after the required ones in wire order.
  * A role the descriptor doesn't name is never sent, so a build adds one
  * only once its gateway accepts the header. */
-export const OPTIONAL_GATEWAY_ROLES = Object.freeze(["trigger"] as const);
+export const OPTIONAL_GATEWAY_ROLES = Object.freeze([
+  "trigger",
+  "parent_session",
+] as const);
 export type OptionalGatewayRole = (typeof OPTIONAL_GATEWAY_ROLES)[number];
 /** The build's context header profile: the launcher value, each role's
  * header name and the prefixes reserved to Buzz. Deployed values come only
@@ -116,11 +121,12 @@ export function identityErrors(identity: unknown): string | undefined {
 }
 
 export function turnErrors(turn: unknown): string | undefined {
-  if (
-    !record(turn) ||
-    !exactKeys(turn, "trigger" in turn ? TRIGGERED_TURN_KEYS : TURN_KEYS)
-  )
+  if (!record(turn)) return "Turn context is malformed";
+  const { parent_session: parent, ...rest } = turn;
+  if (!exactKeys(rest, "trigger" in turn ? TRIGGERED_TURN_KEYS : TURN_KEYS))
     return "Turn context is malformed";
+  if (parent !== undefined && typeof parent !== "string")
+    return "The turn's parent session ID isn't a string";
   if ("trigger" in turn && !TURN_TRIGGERS.some((t) => t === turn.trigger))
     return "The turn's trigger isn't a known trigger type";
   const nullable = (value: unknown, valid: (value: unknown) => boolean) =>
@@ -348,6 +354,7 @@ type BundleFields = Readonly<{
   message_id?: string | null;
   thread_id?: string | null;
   trigger?: TurnTrigger;
+  parent_session?: string;
 }>;
 /** The wire form: lowercase names, an omitted header for null, the
  * roles' order, and the whole block within its byte budget. */
@@ -370,6 +377,8 @@ function bundle(
     message_id: fields.message_id,
     thread_id: fields.thread_id,
     trigger: fields.trigger,
+    // A delegated child's is added natively instead.
+    parent_session: fields.parent_session,
   };
   const headers: Record<string, string> = {};
   let bytes = 0;

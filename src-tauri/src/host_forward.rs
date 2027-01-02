@@ -234,6 +234,18 @@ fn bundle(gateway: &Gateway, headers: &BTreeMap<String, String>) -> Result<Heade
     Ok(map)
 }
 
+/// Names `parent` as the parent session, when the descriptor has a header for
+/// it. `parent` is an associated session, so it is a valid header value.
+fn add_parent_session(gateway: Option<&Gateway>, headers: &mut HeaderMap, parent: Option<&str>) {
+    let name = gateway.and_then(|gateway| gateway.headers.get("parent_session"));
+    let (Some(name), Some(parent)) = (name, parent) else {
+        return;
+    };
+    if let (Ok(name), Ok(value)) = (name.parse::<HeaderName>(), HeaderValue::from_str(parent)) {
+        headers.insert(name, value);
+    }
+}
+
 /// Whether `name` belongs to this connection alone: a fixed hop-by-hop name,
 /// or one any of `headers`' `Connection` fields nominates, whatever its case.
 fn hop(headers: &HeaderMap) -> impl Fn(&HeaderName) -> bool + '_ {
@@ -852,10 +864,12 @@ impl HostForward {
             }));
         }
         generation.requests += 1;
-        let headers = match class {
+        let mut headers = match class {
             Class::Inference => generation.inference.clone(),
             Class::Discovery => generation.discovery.clone(),
         };
+        // A registered child's request names the session that delegated it.
+        add_parent_session(self.gateway.as_deref(), &mut headers, child.and(expected));
         Ok(Step::Admit(Admitted {
             request: generation.requests,
             class,

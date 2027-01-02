@@ -209,6 +209,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       spawn,
       resolveDirectory,
       origin: (agent) => agents.relay(agent)?.snapshot().origin,
+      agents,
       prepare: (relay) =>
         invoke<PreparedInference>("mesh_compute_prepare_inference", {
           relay,

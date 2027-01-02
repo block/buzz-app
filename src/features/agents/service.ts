@@ -6147,9 +6147,10 @@ export class AgentsService extends Service implements Agents {
   private teamSections(key: AgentKey) {
     const member = this.liveMember(key);
     const origin = member && originOf(member.relay);
-    // Only teammates in the same community, where it can reach them.
+    // Only teammates in the same community, where it can reach them. The teams
+    // are the snapshot's, so a harness can check there which it was given.
     return member && origin
-      ? teamPrompt(this.allTeams(), this.teammates(origin), member.pubkey)
+      ? teamPrompt(this.state.teams, this.teammates(origin), member.pubkey)
       : "";
   }
   /** Whether the caller may read agents' instruction blocks: a plugin whose

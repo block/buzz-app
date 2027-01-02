@@ -42,8 +42,19 @@ export function MeshCreateSetup({
   useEffect(() => {
     if (confirmed) confirmation.current?.focus();
   }, [confirmed]);
-  // Existing sharing needs no setup; a choice made here keeps its confirmation.
-  if (sharing && choice === null && !failure) return null;
+  const notice = (
+    <p className="m-0 text-body-sm text-secondary">
+      Members serving your model can read what’s sent to it: prompts,
+      conversation history, and your teams’ instructions and member names. In
+      Agent mode, this includes tool output and core memory; their model directs
+      tools on this computer.
+    </p>
+  );
+  // Existing sharing needs no setup, but another member's computer may still
+  // answer. A choice made here keeps its confirmation. The padding keeps the
+  // dialog's footer, which overlaps its content, off the last line.
+  if (sharing && choice === null && !failure)
+    return <div className="pb-1">{notice}</div>;
   const canShare =
     status &&
     leaseReady &&
@@ -52,11 +63,7 @@ export function MeshCreateSetup({
     phase !== "stopping";
   return (
     <section aria-label="Set up shared compute" className="grid gap-2">
-      <p className="m-0 text-body-sm text-secondary">
-        Members serving your model can read the prompts and conversation history
-        sent to them. In Agent mode, this includes tool output and core memory;
-        their model directs tools on this computer.
-      </p>
+      {notice}
       {confirmed ? (
         <div className="grid gap-2">
           <p

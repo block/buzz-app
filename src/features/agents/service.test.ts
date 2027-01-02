@@ -1788,7 +1788,7 @@ it("records an event wake without a body in place of the history a watch kept be
 });
 
 it("gives each member its teams' roster and instructions, and drops a deleted agent from its teams", async () => {
-  const { service, run, emit, storage } = await setup();
+  const { service, run, emit, storage, ctx } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await service.create({ type: "example/echo", name: "Sib" });
   await expect(
@@ -1836,7 +1836,38 @@ it("gives each member its teams' roster and instructions, and drops a deleted ag
     ]),
   );
   expect(storage.get("buzz.agents.teams.v1")).not.toContain(sibling);
+
+  // A team removed while a turn waits to be placed never reaches the turn.
+  let placed = () => {};
+  const placing = vi.fn(
+    () =>
+      new Promise<undefined>((resolve) => {
+        placed = () => resolve(undefined);
+      }),
+  );
+  await ctx
+    .extend({ pluginOwner: { id: "where", revision: "one" } })
+    .plugin((plugin) => {
+      plugin.agents.registerMentionPlacement?.({ id: "where", place: placing });
+    })
+    .await();
+  emit({
+    events: [
+      event("n", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(placing).toHaveBeenCalledOnce());
+  await settle();
   await service.removeTeam(team.id);
+  placed();
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls[1]?.[0].team).toBeUndefined();
   expect(service.snapshot().teams.map((saved) => saved.name)).toEqual(["Solo"]);
 });
 

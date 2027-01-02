@@ -1056,6 +1056,54 @@ it("runs a reminder whose Interest was never saved", async () => {
   }
 });
 
+it("gives a standalone turn its agent's teams as they are once its handoff saved", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const writing = gate();
+  const written = gate();
+  const { storage } = disk(async (value) => {
+    if (value?.includes('"delivery":"handing-off"')) {
+      writing.resolve();
+      await written.promise;
+    }
+  });
+  const teams: (string | undefined)[] = [];
+  const f = await setup({
+    identities: [echo],
+    storage,
+    runOnce: async ({ delivery }) => {
+      teams.push(delivery.team);
+      return { ok: true };
+    },
+  });
+  try {
+    const crew = { name: "Crew", members: [bot] };
+    const old = await f.service.saveTeam({ ...crew, instructions: "Old." });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": timer } as never,
+    });
+    await vi.advanceTimersByTimeAsync(65_000);
+    await writing.promise;
+    // Writes go one at a time: this one is saved after the handoff's.
+    const saving = f.service.saveTeam({
+      ...crew,
+      id: old.id,
+      instructions: "New.",
+    });
+    await vi.waitFor(() =>
+      expect(f.service.snapshot().teams[0]?.instructions).toBe("New."),
+    );
+    written.resolve();
+    await saving;
+    await vi.waitFor(() => expect(teams).toHaveLength(1));
+    expect(teams[0]).toContain("New.");
+    expect(teams[0]).not.toContain("Old.");
+  } finally {
+    written.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});
+
 it("puts back an unstarted reminder after this copy pauses its Interest", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   let recovered = false;

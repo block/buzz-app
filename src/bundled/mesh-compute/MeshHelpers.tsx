@@ -70,8 +70,8 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
         title="Tools"
         subtitle={
           <span id={disclosure}>
-            Members serving a tool’s model can read its prompts and conversation
-            history.
+            Members serving a tool’s model can read what’s sent to it: prompts,
+            conversation history, and your teams’ instructions and member names.
           </span>
         }
       />

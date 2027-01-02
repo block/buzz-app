@@ -11,6 +11,7 @@ import {
   type InlineTurn,
 } from "./meshAgent";
 
+type MeshTeams = ReturnType<MeshAgentDeps["agents"]["snapshot"]>["teams"];
 const OWNER = "a".repeat(64);
 const AGENT = "b".repeat(64);
 const EVENT = {
@@ -44,6 +45,7 @@ function setup(
     }),
     resolveDirectory: vi.fn(async () => "/home/u/.buzz"),
     origin: () => "https://community.example",
+    agents: { snapshot: () => ({ teams: [] }), teamHere: () => false },
     prepare: async () => ({
       baseUrl: "http://127.0.0.1:19337/v1",
       model: "mesh",
@@ -772,6 +774,99 @@ describe("Mesh agent runtime", () => {
     expect(inline.run.mock.calls[2]?.[0].system).toContain("updated memory");
     expect(coreMemory).toHaveBeenCalledTimes(3);
   });
+
+  it.each(["chat", "agent"])(
+    "follows the agent's instructions with its teams as each %s turn has them",
+    async (mode) => {
+      const chat = vi.fn(
+        async (..._: Parameters<MeshAgentDeps["chat"]>) => "chat answer",
+      );
+      const { runtime, delivery, inline } = setup({ chat }, OWNER, {
+        prompt: "be brief",
+        mode,
+      });
+      const system = async (team?: string) => {
+        await runtime.run({ ...delivery(), ...(team && { team }) });
+        return mode === "chat"
+          ? chat.mock.lastCall?.[1][0]?.content
+          : inline.run.mock.lastCall?.[0].system;
+      };
+      const alone = await system();
+      const first = "<team>\nShip small.\n</team>";
+      expect(await system(first)).toContain(first);
+      const edited = "<team>\nShip big.\n</team>";
+      const updated = await system(edited);
+      expect(updated).toContain(edited);
+      expect(updated).not.toContain(first);
+      expect(await system()).toBe(alone);
+    },
+  );
+
+  it.each(["chat", "agent"])(
+    "keeps a synced team's section in its own community for %s turns",
+    async (mode) => {
+      const home = "https://a.example";
+      const synced = {
+        id: "synced",
+        name: "Night Shift",
+        instructions: "Ship small.",
+        members: [AGENT],
+        revision: "1",
+      };
+      const { revision: _, ...local } = { ...synced, id: "local" };
+      let teams: MeshTeams = [synced];
+      let origin: string | undefined = home;
+      const chat = vi.fn(
+        async (..._: Parameters<MeshAgentDeps["chat"]>) => "chat answer",
+      );
+      const { runtime, delivery, inline } = setup(
+        {
+          chat,
+          origin: () => origin,
+          agents: {
+            snapshot: () => ({ teams }),
+            teamHere: ({ id }, community) =>
+              id === "synced" && community === home,
+          },
+        },
+        OWNER,
+        { prompt: "be brief", mode },
+      );
+      const team = "<team>\nShip small.\n</team>";
+      const system = async (between?: () => void) => {
+        const done = runtime.run({ ...delivery(), team });
+        between?.();
+        await done;
+        return mode === "chat"
+          ? chat.mock.lastCall?.[1][0]?.content
+          : inline.run.mock.lastCall?.[0].system;
+      };
+      expect(await system()).toContain(team);
+
+      origin = "https://b.example";
+      expect(await system()).not.toContain("Ship small.");
+      // Its text was read before the owner removed the team.
+      expect(
+        await system(() => {
+          teams = [];
+        }),
+      ).not.toContain("Ship small.");
+      teams = [local];
+      expect(await system()).toContain(team);
+      teams = [local, synced];
+      expect(await system()).not.toContain("Ship small.");
+      teams = [{ ...synced, members: [OWNER] }, local];
+      expect(await system()).toContain(team);
+
+      // Its community becomes known only after the turn starts.
+      origin = undefined;
+      expect(
+        await system(() => {
+          origin = home;
+        }),
+      ).not.toContain("Ship small.");
+    },
+  );
 
   it("queues follow-ups while other conversations proceed independently", async () => {
     const { runtime, delivery, inline, publish } = setup();

@@ -19,6 +19,7 @@ import type {
   AgentVoicePipe,
   AgentType,
   AgentHandle,
+  Delivery,
   RegisteredAgentType,
   SessionPlace,
   Trigger,
@@ -6023,9 +6024,15 @@ export class AgentRunners {
               : undefined,
         );
     };
+    // Read as the harness takes the turn, never before a wait, so it can't get
+    // the text of a team the owner has since changed or removed.
+    const withTeam = (delivery: Delivery): Delivery => {
+      const team = this.host.team(agent.key);
+      return team ? Object.freeze({ ...delivery, team }) : delivery;
+    };
     const invoke: typeof run = (delivery) => {
       woke();
-      return run(delivery);
+      return run(withTeam(delivery));
     };
     const timerHandoff = job.timerHandoff;
     let timerHandoffWrite: Promise<AgentRecord> | undefined;
@@ -6176,7 +6183,6 @@ export class AgentRunners {
       const pick = route ? {} : owned;
       const start = await this.host.start(agent);
       if (!start.ok) throw new Error(start.reason);
-      const team = this.host.team(agent.key);
       let admission:
         | ReturnType<NonNullable<RunnerHost["prepareSession"]>>
         | undefined;
@@ -6332,7 +6338,6 @@ export class AgentRunners {
         ...(start.synced && { synced: start.synced }),
         ...pick,
         ...(route ? { route } : {}),
-        ...(team ? { team } : {}),
         signal,
         ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
         workingUntil: working.hold,
@@ -6450,7 +6455,12 @@ export class AgentRunners {
               )
                 return { ok: false, error: "The reminder was not handed off" };
               woke();
-              return runOnce({ delivery, key, signal, prompt });
+              return runOnce({
+                delivery: withTeam(delivery),
+                key,
+                signal,
+                prompt,
+              });
             }),
           type.title,
         ),

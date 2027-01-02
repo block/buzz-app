@@ -939,6 +939,13 @@ if that desktop app is up and running.
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not
   they mention it, and treat them only as the Interest says.
+- **Shared Compute agents** use a model that members of your community share.
+  It may run on another member's computer, and that member can read what's sent
+  to it: the agent's prompt, the conversation history, and its teams'
+  instructions and member names. In Agent mode that includes tool output and
+  core memory, and the model directs tools on your computer. If the agent is on
+  a synced team from another community, Buzz leaves all team details out of the
+  prompt, but in Agent mode the agent can still look up teams with its tools.
 
 ## Huddles
 

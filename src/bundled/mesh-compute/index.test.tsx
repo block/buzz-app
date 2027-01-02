@@ -1790,7 +1790,7 @@ it("hosts setup in the existing Create slot; only explicit sharing uses Auto wit
   }
 });
 
-it("does not show setup or restart already-shared compute", async () => {
+it("shows only the notice, without setup or a restart, when already sharing", async () => {
   const fixture = await creationSetup("existing-model");
   try {
     await waitFor(() =>
@@ -1798,6 +1798,11 @@ it("does not show setup or restart already-shared compute", async () => {
         screen.queryByRole("region", { name: "Set up shared compute" }),
       ).not.toBeInTheDocument(),
     );
+    expect(
+      screen.getByText(/Members serving your model can read/),
+    ).toBeVisible();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(
       native.invoke.mock.calls.some(([cmd]) => cmd === "mesh_compute_share"),
     ).toBe(false);

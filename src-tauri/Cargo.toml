@@ -50,7 +50,7 @@ buzz-credential-store = { path = "../crates/credential-store" }
 buzz-agent-controller = { path = "../crates/agent-controller" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "b396029f6fa824f315979078b14361af408257ed" }
+buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "ba5a0716b45ad90a04084ee4ad81220a0e016267" }
 rustls-native-certs = "0.8"
 tokio = { version = "1", features = ["sync", "time", "macros", "process", "io-util", "net", "signal", "fs"] }
 sha2 = "0.11"

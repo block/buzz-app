@@ -170,6 +170,23 @@ export function useComposerHost(handle: ComposerHandle | undefined) {
   return host;
 }
 
+/** Whether a sheet is drawn over `handle`'s composer: details, a panel, a
+ * thread or its scheduled messages. */
+export function useComposerCovered(handle: ComposerHandle | undefined) {
+  const dock = useComposerDock(handle);
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!dock) return () => {};
+      const observer = new MutationObserver(changed);
+      observer.observe(dock, { childList: true });
+      return () => observer.disconnect();
+    },
+    [dock],
+  );
+  const covered = () => !!dock?.querySelector(":scope > [data-details-sheet]");
+  return useSyncExternalStore(subscribe, covered, covered);
+}
+
 /** Mounts the element as its view's composer dock. */
 export function useComposerDockRef() {
   const handle = useComposerScope()?.handle;

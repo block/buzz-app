@@ -42,7 +42,7 @@ type TourProps = {
   backdrop?: { src: string; poster?: string };
 } & Pick<
   ComponentProps<typeof PopoverPopup>,
-  "anchor" | "side" | "align" | "sideOffset" | "alignOffset"
+  "anchor" | "side" | "align" | "sideOffset" | "alignOffset" | "ref"
 >;
 
 /**
@@ -65,6 +65,7 @@ export function Tour({
   sideOffset = 12,
   alignOffset,
   anchor,
+  ref,
 }: TourProps) {
   const [index, setIndex] = useState(0);
   const [reducedMotion] = useState(
@@ -137,6 +138,7 @@ export function Tour({
   return (
     <PopoverRoot open={open} onOpenChange={change}>
       <PopoverPopup
+        ref={ref}
         anchor={anchor}
         side={side}
         align={align}

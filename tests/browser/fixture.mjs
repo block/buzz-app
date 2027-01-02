@@ -100,6 +100,7 @@ export const test = base.extend({
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
   sidebarTour: [false, { option: true }],
+  messagesLeftTour: [false, { option: true }],
   // Headless browsers deny notifications, so any alert would raise the missed
   // alert reminder over the page; journeys skip it unless they opt in.
   missedAlertReminder: [false, { option: true }],
@@ -238,6 +239,7 @@ export const test = base.extend({
       threadPlacement,
       threadIntro,
       sidebarTour,
+      messagesLeftTour,
       missedAlertReminder,
       profilePicture,
       profileTimeZone,
@@ -3180,7 +3182,7 @@ export const test = base.extend({
           {
             viewer,
             keys: [
-              messagesLeftTourKey,
+              ...(messagesLeftTour ? [] : [messagesLeftTourKey]),
               ...(sidebarTour ? [] : [sidebarTourKey, gripTipKey]),
             ],
           },

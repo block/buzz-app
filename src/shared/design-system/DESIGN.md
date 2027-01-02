@@ -172,6 +172,10 @@ shipped. It never opens over a modal, so a tour is never a modal itself. Call
 the person asks for, such as from search, calls `end` too, and takes over an
 automatic copy that's already open rather than opening a second one.
 
+One that can float over a conversation passes
+[`coverReading`](../../features/messages/use-reading.ts) as its `Tour`'s `ref`,
+so messages behind it stay unread until it moves or closes.
+
 Hints that appear only when someone points at or focuses a control don't take
 a turn. Neither does anything the person opened, such as replaying a tour from
 search.

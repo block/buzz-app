@@ -22,14 +22,6 @@ let tours: ToursService;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-      unobserve() {}
-    },
-  );
   // jsdom lays nothing out; a composer counts as on screen once it has a box.
   vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([
     new DOMRect(),

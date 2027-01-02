@@ -9,6 +9,7 @@ import {
 } from "../../shared/design-system/ui/Schematic";
 import { Tour, type TourPage } from "../../shared/design-system/ui/Tour";
 import { useUnseen } from "../../shared/design-system/ui/EducationHint";
+import { coverReading } from "../../features/messages/use-reading";
 import { useTourTurn } from "../../features/tours/react";
 import {
   fromEarlierSidebarKey,
@@ -169,6 +170,7 @@ export function SidebarTour({
   if (!turn || !anchor) return null;
   return (
     <Tour
+      ref={coverReading}
       open
       label="What’s new in the sidebar"
       pages={asks ? sidebarTourPages : untidyPages}

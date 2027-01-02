@@ -101,14 +101,17 @@ export function coverReading(element: HTMLElement | null) {
   for (const target of [element, element.parentElement])
     if (target)
       moved.observe(target, { attributes: true, attributeFilter: ["style"] });
-  const resized = new ResizeObserver(changed);
-  resized.observe(element);
+  const resized =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(changed);
+  resized?.observe(element);
   element.addEventListener("transitionend", changed);
   changed();
   return () => {
     floatingCovers.delete(element);
     moved.disconnect();
-    resized.disconnect();
+    resized?.disconnect();
     element.removeEventListener("transitionend", changed);
     changed();
   };

@@ -16,7 +16,7 @@ use objc2_foundation::{NSArray, NSError, NSObject, NSString};
 use objc2_user_notifications::{
     UNAuthorizationStatus, UNMutableNotificationContent, UNNotificationDefaultActionIdentifier,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
 use super::{Outcome, Pending};
@@ -33,13 +33,27 @@ struct Registry(Mutex<Entries>);
 struct Entries {
     active: HashMap<String, Arc<Pending>>,
     order: VecDeque<String>,
+    /// Sounds of registered requests not yet committed to macOS.
+    sounds: HashMap<String, String>,
+    /// Silences that overtook the request they are for, newest `MAX_ACTIVE`.
+    early: VecDeque<String>,
 }
 
 impl Registry {
-    fn insert(&self, id: String, pending: Arc<Pending>) -> Result<(), String> {
+    fn insert(
+        &self,
+        id: String,
+        sound: Option<String>,
+        pending: Arc<Pending>,
+    ) -> Result<(), String> {
         if let Ok(mut entries) = self.0.lock() {
             if entries.active.contains_key(&id) {
                 return Err("Duplicate desktop notification".into());
+            }
+            if let Some(index) = entries.early.iter().position(|early| *early == id) {
+                entries.early.remove(index);
+            } else if let Some(sound) = sound {
+                entries.sounds.insert(id.clone(), sound);
             }
             entries.order.push_back(id.clone());
             entries.active.insert(id, pending);
@@ -51,6 +65,7 @@ impl Registry {
     fn finish(&self, id: &str, outcome: Outcome) {
         let pending = self.0.lock().ok().and_then(|mut entries| {
             entries.order.retain(|current| current != id);
+            entries.sounds.remove(id);
             entries.active.remove(id)
         });
         if let Some(pending) = pending {
@@ -62,9 +77,33 @@ impl Registry {
             .lock()
             .is_ok_and(|entries| entries.active.contains_key(id))
     }
+    /// Whether the request will be silent; false once it has committed.
+    fn silence(&self, id: String) -> bool {
+        let Ok(mut entries) = self.0.lock() else {
+            return false;
+        };
+        if entries.active.contains_key(&id) {
+            return entries.sounds.remove(&id).is_some();
+        }
+        if entries.early.len() == super::MAX_ACTIVE {
+            entries.early.pop_front();
+        }
+        entries.early.push_back(id);
+        true
+    }
+    /// The one point where a request commits to macOS with the sound it still
+    /// has. `None` when it has already finished.
+    fn commit(&self, id: &str) -> Option<Option<String>> {
+        let mut entries = self.0.lock().ok()?;
+        entries
+            .active
+            .contains_key(id)
+            .then(|| entries.sounds.remove(id))
+    }
     fn retire_oldest(&self, withdraw: impl FnOnce(&str)) -> Option<String> {
         let retired = self.0.lock().ok().and_then(|mut entries| {
             let id = entries.order.pop_front()?;
+            entries.sounds.remove(&id);
             entries.active.remove(&id).map(|pending| (id, pending))
         });
         let (id, pending) = retired?;
@@ -102,12 +141,27 @@ pub(super) fn make_room(count: &super::Notifications) -> Option<String> {
 
 /// How a notification is presented while Buzz is the active application.
 /// `Banner` interrupts, `List` keeps the Notification Center entry so a missed
-/// banner stays reachable. `Sound` and `Badge` are deliberately absent: alert
-/// audio is app-owned (the renderer plays the chosen sound, and submissions are
-/// always silent so the OS cannot play a second one), and the Dock badge is
-/// projected from unread state rather than individual notifications.
+/// banner stays reachable. `Sound` plays the request's own sound, if it has one,
+/// so Focus silences it with the banner. `Badge` is deliberately absent: the Dock
+/// badge is projected from unread state rather than individual notifications.
 fn foreground_presentation() -> UNNotificationPresentationOptions {
-    UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List
+    UNNotificationPresentationOptions::Banner
+        | UNNotificationPresentationOptions::List
+        | UNNotificationPresentationOptions::Sound
+}
+
+/// macOS plays the sound, not the renderer: Focus and the Buzz row in System
+/// Settings can only silence audio that belongs to the notification. The files
+/// sit at the root of the app's Resources, where `soundNamed` looks.
+fn content(title: &str, body: &str, sound: Option<&str>) -> Retained<UNMutableNotificationContent> {
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    content.setBody(&NSString::from_str(body));
+    if let Some(name) = sound {
+        let file = NSString::from_str(&format!("{name}.caf"));
+        content.setSound(Some(&UNNotificationSound::soundNamed(&file)));
+    }
+    content
 }
 
 struct DelegateIvars {
@@ -138,8 +192,7 @@ define_class!(
             // in view unless Notify while viewing is on, and applies the
             // read/mute/category gates. Suppressing the banner here would
             // overrule that decision and leave Notify while viewing with no
-            // visible effect on macOS. Sound stays app-owned, so the banner is
-            // presented silently and the renderer plays the chosen alert.
+            // visible effect on macOS.
             completion.call((foreground_presentation(),));
         }
 
@@ -187,25 +240,31 @@ pub(crate) fn init() {
     });
 }
 
-pub(super) fn show(id: String, title: String, body: String, pending: Arc<Pending>) {
+pub(super) fn show(
+    id: String,
+    title: String,
+    body: String,
+    sound: Option<String>,
+    pending: Arc<Pending>,
+) -> Option<tauri::async_runtime::JoinHandle<()>> {
     if !crate::dock::bundled() {
         pending.finish(Outcome::Failed(
             "macOS notifications are unavailable when Buzz is not running from an app bundle"
                 .into(),
         ));
-        return;
+        return None;
     }
     let Some(registry) = REGISTRY.get().cloned() else {
         pending.finish(Outcome::Failed(
             "macOS notification delegate unavailable".into(),
         ));
-        return;
+        return None;
     };
-    if let Err(error) = registry.insert(id.clone(), pending.clone()) {
+    if let Err(error) = registry.insert(id.clone(), sound, pending.clone()) {
         pending.finish(Outcome::Failed(error));
-        return;
+        return None;
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    Some(tauri::async_runtime::spawn_blocking(move || {
         match notification_permission() {
             Ok(Permission::Granted) => {}
             Ok(permission) => {
@@ -220,14 +279,6 @@ pub(super) fn show(id: String, title: String, body: String, pending: Arc<Pending
         if !registry.contains(&id) {
             return;
         }
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&title));
-        content.setBody(&NSString::from_str(&body));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &NSString::from_str(&id),
-            &content,
-            None,
-        );
         let callback_registry = registry.clone();
         let callback_id = id.clone();
         let completion = RcBlock::new(move |error: *mut NSError| {
@@ -243,11 +294,30 @@ pub(super) fn show(id: String, title: String, body: String, pending: Arc<Pending
             );
             return;
         };
-        if registry.contains(&id) {
+        if let Some(sound) = registry.commit(&id) {
+            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                &NSString::from_str(&id),
+                &content(&title, &body, sound.as_deref()),
+                None,
+            );
             UNUserNotificationCenter::currentNotificationCenter()
                 .addNotificationRequest_withCompletionHandler(&request, Some(&completion));
         }
-    });
+    }))
+}
+
+/// Takes the sound off a notification not yet committed to macOS; its banner
+/// stays. False when it was too late.
+#[tauri::command]
+pub(crate) fn notification_silence<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    id: String,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Desktop notifications belong to the main window".into());
+    }
+    super::validate(&id, "", "", None)?;
+    Ok(REGISTRY.get().is_some_and(|registry| registry.silence(id)))
 }
 
 const NOTIFICATIONS_NOT_ALLOWED: &str = "macOS did not allow this app to send notifications. Enable Buzz in System Settings → Notifications. Development builds also need a stable Code Signing certificate configured as BUZZ_DEV_SIGNING_IDENTITY.";
@@ -312,6 +382,7 @@ mod tests {
         registry
             .insert(
                 "failed".into(),
+                None,
                 notifications
                     .reserve(Box::new(move |outcome| {
                         output.lock().unwrap().push(outcome);
@@ -344,6 +415,7 @@ mod tests {
             registry
                 .insert(
                     index.to_string(),
+                    None,
                     notifications
                         .reserve(Box::new(move |outcome| {
                             seen.lock().unwrap().push((index, outcome));
@@ -378,12 +450,57 @@ mod tests {
             registry
                 .insert(
                     index.to_string(),
+                    None,
                     notifications.reserve(Box::new(|_| {})).unwrap(),
                 )
                 .unwrap();
         }
         assert_eq!(*retired.lock().unwrap(), super::super::MAX_ACTIVE * 2);
         assert_eq!(*notifications.0.lock().unwrap(), super::super::MAX_ACTIVE);
+    }
+    #[test]
+    fn silence_wins_only_before_the_request_commits() {
+        let registry = Registry::default();
+        let notifications = super::super::Notifications::default();
+        let insert = |id: &str| {
+            let pending = notifications.reserve(Box::new(|_| {})).unwrap();
+            registry
+                .insert(id.into(), Some("ping".into()), pending)
+                .unwrap();
+        };
+        insert("before");
+        assert!(registry.silence("before".into()));
+        assert_eq!(registry.commit("before"), Some(None));
+        insert("after");
+        assert_eq!(registry.commit("after"), Some(Some("ping".into())));
+        assert!(!registry.silence("after".into()));
+        // The silence can overtake the request it is for.
+        assert!(registry.silence("early".into()));
+        insert("early");
+        assert_eq!(registry.commit("early"), Some(None));
+        assert!(registry.0.lock().unwrap().early.is_empty());
+    }
+    #[test]
+    fn silencing_failed_or_retired_requests_keeps_bounded_records() {
+        let registry = Registry::default();
+        let notifications = super::super::Notifications::default();
+        for index in 0..(super::super::MAX_ACTIVE * 2) {
+            let id = index.to_string();
+            let pending = notifications.reserve(Box::new(|_| {})).unwrap();
+            registry
+                .insert(id.clone(), Some("ping".into()), pending)
+                .unwrap();
+            if index % 2 == 0 {
+                registry.finish(&id, Outcome::Failed("native error".into()));
+            } else {
+                registry.retire_oldest(|_| {});
+            }
+            registry.silence(id.clone());
+            assert_eq!(registry.commit(&id), None);
+        }
+        let entries = registry.0.lock().unwrap();
+        assert!(entries.sounds.is_empty());
+        assert_eq!(entries.early.len(), super::super::MAX_ACTIVE);
     }
     #[test]
     fn registry_routes_once_and_releases_capacity() {
@@ -395,6 +512,7 @@ mod tests {
             registry
                 .insert(
                     id.into(),
+                    None,
                     notifications
                         .reserve(Box::new(move |outcome| {
                             seen.lock().unwrap().push(outcome);
@@ -535,16 +653,21 @@ mod permission_tests {
         );
     }
     #[test]
-    fn foreground_presentation_banners_without_borrowing_sound_or_badge() {
+    fn foreground_presentation_banners_with_sound_but_no_badge() {
         let options = foreground_presentation();
         // The frontend's policy, not this delegate, decides whether an alert is
         // worth interrupting for; a foreground alert that reached the OS shows.
         assert!(options.contains(UNNotificationPresentationOptions::Banner));
         // A missed banner stays reachable in Notification Center.
         assert!(options.contains(UNNotificationPresentationOptions::List));
-        // Alert audio is app-owned and the Dock badge comes from unread state.
-        assert!(!options.contains(UNNotificationPresentationOptions::Sound));
+        assert!(options.contains(UNNotificationPresentationOptions::Sound));
+        // The Dock badge comes from unread state.
         assert!(!options.contains(UNNotificationPresentationOptions::Badge));
+    }
+    #[test]
+    fn the_notification_carries_its_sound_so_focus_can_silence_it() {
+        assert!(content("Buzz", "Hello", Some("ping")).sound().is_some());
+        assert!(content("Buzz", "Hello", None).sound().is_none());
     }
     #[test]
     fn authorization_projection() {

@@ -70,7 +70,8 @@ export interface Notifications {
    * sound checks. First valid choice in code-unit contribution-key order wins.
    * Selectors can observe targets/categories beyond their plugin's own alerts;
    * purity is an author contract, not a sandbox. Removing or disabling selectors
-   * restores category defaults, including in-flight alerts. */
+   * restores category defaults, including in-flight alerts. macOS plays the
+   * sound itself, so there it is chosen when the alert is handed over. */
   soundSelector(selector: SoundSelector): () => void;
   /** User-initiated preview. Obeys master alerts/Sound, stops on account changes
    * and plugin disposal; return value stops it on UI dismissal or replacement. */
@@ -141,6 +142,7 @@ export class NotificationsService extends Service implements Notifications {
   // Outstanding audio decisions for submissions awaiting platform acceptance.
   // Revalidation cancels them stickily; cancellation never affects the banner.
   private readonly sounding = new Set<{
+    id: string;
     item: Candidate;
     cancelled: boolean;
   }>();
@@ -217,6 +219,7 @@ export class NotificationsService extends Service implements Notifications {
         this.lifetime.abort();
         this.generation++;
         this.permissionGeneration++;
+        this.cancelSounds();
         for (const item of this.pending) item.cancelled = true;
         this.pending.clear();
         this.seen.clear();
@@ -346,6 +349,7 @@ export class NotificationsService extends Service implements Notifications {
     if (viewer !== undefined && !/^[a-f0-9]{64}$/.test(viewer))
       throw new Error("Invalid notification viewer");
     this.generation++;
+    this.cancelSounds();
     for (const item of this.pending) item.cancelled = true;
     this.pending.clear();
     this.seen.clear();
@@ -574,15 +578,20 @@ export class NotificationsService extends Service implements Notifications {
     // resolves them. Any interval of revoked policy/access/eligibility — or
     // Sound turned off or category set to Silent — cancels audio for good.
     // Restoring the setting before submission resolves must not resurrect it.
-    for (const decision of this.sounding) {
-      if (
-        !this.soundEnabled(decision.item.category) ||
-        !this.allowed(decision.item) ||
-        decision.item.eligible() === false
-      )
-        decision.cancelled = true;
-    }
+    this.cancelSounds(
+      (item) =>
+        !this.soundEnabled(item.category) ||
+        !this.allowed(item) ||
+        item.eligible() === false,
+    );
     this.schedule();
+  }
+  private cancelSounds(revoked: (item: Candidate) => boolean = () => true) {
+    for (const decision of this.sounding) {
+      if (decision.cancelled || !revoked(decision.item)) continue;
+      decision.cancelled = true;
+      this.platform.silence?.(decision.id);
+    }
   }
   register(category: NotificationCategoryDescriptor) {
     if (
@@ -759,15 +768,20 @@ export class NotificationsService extends Service implements Notifications {
       // The item is out of `pending`, so register its audio decision for
       // sticky cancellation by `revalidate` while the submission is
       // outstanding. Sound off at submission means no decision at all.
+      const id = crypto.randomUUID();
       const decision = this.soundEnabled(item.category)
-        ? { item, cancelled: false }
+        ? { id, item, cancelled: false }
         : null;
       if (decision) this.sounding.add(decision);
       try {
         await this.platform.show(
           {
-            id: crypto.randomUUID(),
+            id,
             ...item.text(),
+            ...(decision &&
+              this.platform.silence && {
+                sound: this.selectedSound(item),
+              }),
           },
           () => {
             if (this.closed || generation !== this.generation) return;
@@ -796,13 +810,14 @@ export class NotificationsService extends Service implements Notifications {
       } finally {
         if (decision) this.sounding.delete(decision);
       }
-      // Banners are always submitted silent; the selected per-category sound
+      // Without platform sound, banners are silent; the per-category sound
       // plays here once the platform accepted the presentation — but only if
       // the decision survived: not stickily cancelled by any intervening
       // revocation while the submission was outstanding, same account
       // generation, and still allowed, eligible and Sound-enabled now.
       if (
         decision &&
+        !this.platform.silence &&
         !decision.cancelled &&
         generation === this.generation &&
         this.soundEnabled(item.category) &&

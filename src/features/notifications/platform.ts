@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { SoundName } from "./sound";
 
 export type NotificationPermissionState =
   | NotificationPermission
@@ -8,6 +9,8 @@ export type NotificationPresentation = Readonly<{
   id: string;
   title: string;
   body: string;
+  /** Set only for a platform with `silence`; omitted means silent. */
+  sound?: SoundName;
 }>;
 export interface NotificationPlatform {
   readonly label: string;
@@ -24,6 +27,10 @@ export interface NotificationPlatform {
     activate: () => void,
     failed: (error: Error) => void,
   ): Promise<void>;
+  /** Present when the system plays an alert's sound with its banner, so its own
+   * silencing (macOS Focus) covers both; otherwise Buzz plays the sound itself.
+   * Takes the sound off an alert whose `show` has not resolved yet. */
+  silence?(id: string): void;
   dispose(): void;
 }
 
@@ -59,6 +66,8 @@ export function createNotifications(): NotificationPlatform {
         : Promise.resolve("unknown"),
     ...(macOS && {
       openSettings: () => invoke<void>("open_notification_settings"),
+      silence: (id: string) =>
+        void invoke("notification_silence", { id }).catch(() => {}),
     }),
     async show(item, activate, failed) {
       if (disposed) throw new Error("Desktop notifications have stopped");
@@ -80,6 +89,7 @@ export function createNotifications(): NotificationPlatform {
           id: item.id,
           title: item.title,
           body: item.body,
+          sound: item.sound,
           onEvent: channel,
         });
         if (retired) {

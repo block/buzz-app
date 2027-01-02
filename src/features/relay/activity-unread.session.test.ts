@@ -7,6 +7,7 @@ import type { LiveCallbacks, LiveProvenance, OwnFilter, OwnSink } from "./live";
 import { overrideActive } from "./read-state-model";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
+import { followAsPerson } from "./follow-person";
 import {
   type CommunityUnread,
   observeCommunityUnread,
@@ -34,6 +35,28 @@ import {
   signReadState,
   // @ts-expect-error Test the production Node codec with disposable identities.
 } from "../../../browser-host/read-state.mjs";
+
+// A synced store with only its reserved room left: it refuses any choice that
+// isn't marked as the person's own.
+const followRoom = vi.hoisted(() => ({ reserved: false }));
+vi.mock("./follow-manager", async (load) => {
+  const actual = await load<typeof import("./follow-manager")>();
+  return {
+    ...actual,
+    createThreadFollowSync(
+      ...args: Parameters<typeof actual.createThreadFollowSync>
+    ) {
+      const store = actual.createThreadFollowSync(...args);
+      return {
+        ...store,
+        set: (key: string, follow: boolean, person?: boolean) =>
+          followRoom.reserved && !person
+            ? Promise.reject(new Error("Follow choices are full"))
+            : store.set(key, follow, person),
+      };
+    },
+  };
+});
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
@@ -234,6 +257,20 @@ it("a cold start shows the saved relay row before any read", () => {
   // evidence at all.
   expect(rowUnread(h.snapshot(), false, false)).toBe(true);
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+});
+
+it("carries a person's own follow through the session that shows relay unread", async () => {
+  const h = setup();
+  const root = hex("c");
+  followRoom.reserved = true;
+  onTestFinished(() => {
+    followRoom.reserved = false;
+  });
+  await expect(h.session.unread.follow(CHANNEL, root, true)).rejects.toThrow(
+    "Follow choices are full",
+  );
+  await followAsPerson(h.session.unread, CHANNEL, root, true);
+  expect(h.session.unread.following(CHANNEL, root)).toBe(true);
 });
 
 /** A session whose relay answers the first list read with `rows`, so the

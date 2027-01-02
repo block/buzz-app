@@ -2,6 +2,7 @@ import { verifiedSymbol } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelQueries } from "./contracts";
 import type { RelayEvent } from "./events";
+import { followAsPerson } from "./follow-person";
 import { createReadState } from "./read-state";
 import {
   newReadJournal,
@@ -754,6 +755,35 @@ it("startup gate: a refused Inbox follow changes nothing while mark unread still
     messageId: answer.id,
   });
   await unread.markUnreadLocal({ kind: "channel", channelId: "c1" });
+});
+
+it("tells the store which follow choices are the person's own", async () => {
+  const saved: [string, boolean | undefined][] = [];
+  const follows: ThreadFollowStorage = {
+    ...memoryThreadFollows(),
+    async set(key, _follow, person) {
+      saved.push([key, person]);
+    },
+  };
+  const { owner, unread, settled } = await setup(follows);
+  const [first, second, marked] = [10, 11, 12].map((time) =>
+    event(peer, time, []),
+  ) as [RelayEvent, RelayEvent, RelayEvent];
+  const answer = reply(peer, 20, marked);
+  owner.accept([first, second, marked, answer]);
+  await settled(answer);
+  await followAsPerson(unread, "c0", first.id, true);
+  await unread.follow("c0", second.id, true);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: "c0",
+    messageId: answer.id,
+  });
+  expect(saved).toEqual([
+    [`c0:${first.id}`, true],
+    [`c0:${second.id}`, false],
+    [`c0:${marked.id}`, true],
+  ]);
 });
 
 it("warns when a peer's follow choices can't be read, without failing read sync", async () => {

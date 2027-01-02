@@ -1,4 +1,5 @@
 import { viewerMember } from "../relay/membership";
+import { followAsPerson } from "../relay/follow-person";
 import {
   ArrowsDiagonalIcon,
   ArrowsDiagonalMinimize2Icon,
@@ -660,15 +661,18 @@ function FollowThreadItem({
     <MenuItem
       onClick={() => {
         management.report(undefined);
-        session.unread
-          .follow(row.channelId, threadRootId, !following)
-          .catch((cause: unknown) =>
-            management.report(
-              cause instanceof Error
-                ? cause.message
-                : "Could not save thread follow. Try again.",
-            ),
-          );
+        followAsPerson(
+          session.unread,
+          row.channelId,
+          threadRootId,
+          !following,
+        ).catch((cause: unknown) =>
+          management.report(
+            cause instanceof Error
+              ? cause.message
+              : "Could not save thread follow. Try again.",
+          ),
+        );
       }}
     >
       <MenuIcon>{following ? <BellMinusIcon /> : <BellPlusIcon />}</MenuIcon>

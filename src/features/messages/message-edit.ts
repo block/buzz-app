@@ -7,7 +7,12 @@ import type { ChannelMessage, Profile } from "../relay/contracts";
 import { npubEncode } from "nostr-tools/nip19";
 import { literalRanges, prepareMarkdown } from "./markdown-preparation";
 import type { MentionRecipient } from "./mention-draft";
-import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
+import {
+  bindsProfileMentions,
+  isGroupMentionTarget,
+  profileMentionParts,
+  type GroupHandles,
+} from "./profile-mentions";
 import { rendersAsText } from "./MessageMarkdown";
 import type { Node as MarkdownNode } from "mdast";
 import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
@@ -36,7 +41,7 @@ export const editMentionText = (
 /** Keep attachment Markdown and turn already-bound names into explicit identities.
  * Edited legacy prose remains unbound; the editor never invents recipients. */
 export function messageEditText(
-  row: ChannelMessage,
+  row: ChannelMessage & GroupHandles,
   profiles: ReadonlyMap<string, Profile>,
   agents: AgentLibrary["identities"] = [],
 ) {
@@ -66,7 +71,10 @@ export function messageEditText(
       const start = offset;
       offset += text.length;
       while ((ranges[next]?.end ?? Infinity) <= start) next++;
-      return target && (ranges[next]?.start ?? Infinity) >= offset
+      // A group has no link form, so its mention stays the text it is.
+      return target &&
+        !isGroupMentionTarget(target) &&
+        (ranges[next]?.start ?? Infinity) >= offset
         ? profileMentionLink(text, target)
         : text;
     })

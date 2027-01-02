@@ -86,6 +86,10 @@ function setup(
     query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
     /** A host that cannot sign or publish read state. */
     readOnlyReadState?: true;
+    /** A relay that advertises mentionable groups. */
+    groups?: true;
+    mentionableGroups?: true;
+    mentionReaderGroups?: true;
   } = {},
   preferredMutes?: string[],
   /** The read state saved before a restart. */
@@ -4055,6 +4059,93 @@ it("deleting a non-preview mention drops totals.mention without focusing, while 
   expect(offline.session.relayActivity?.snapshot().totals?.mention).toBe(0);
 });
 
+/** A mentionable group's roster and metadata; its handle is its id. */
+const mentionableGroup = (
+  relayKey: ReturnType<typeof keypair>,
+  id: string,
+  members: string[],
+  at = 10,
+) => [
+  roster(relayKey, id, members, at),
+  metadata(relayKey, id, id, at, [
+    ["t", "group"],
+    ["handle", id],
+    ["mentionable"],
+  ]),
+];
+
+it("a group mention checks the list when it arrives and when it is deleted, and reading it marks it read, as a p mention does", async () => {
+  vi.useFakeTimers();
+  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
+  onTestFinished(() => randomSpy.mockRestore());
+  const relay = scriptedRelay();
+  relay.read({ rows: [], totals: totals(), marker: "100.5" });
+  const h = setup(
+    memoryStorage(
+      {
+        v: 2,
+        marker: "100.5",
+        rows: [conversationRow(CHANNEL, { unread: false, preview: hex("0") })],
+        totals: totals(),
+      },
+      CARRIED_FLAGS,
+    ),
+    "on",
+    undefined,
+    undefined,
+    { activityApi: relay.host, groups: true, mentionableGroups: true },
+  );
+  // Joining a channel reads the list.
+  relay.read({ rows: [], totals: totals(), marker: "100.5" });
+  h.receive([
+    ...mentionableGroup(h.relayKey, "mine", [h.viewer.pubkey]),
+    ...mentionableGroup(h.relayKey, "theirs", [h.peer.pubkey]),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.session.relayActivity?.snapshot().status).toBe("ready");
+  await h.session.unread.ensure();
+  const before = relay.reads().length;
+  const live = (events: RelayEvent[]) =>
+    h.receive(events, { phase: "live", channelId: CHANNEL });
+  const post = (name: string, at: number) =>
+    message(h.peer, CHANNEL, `@${name} look`, at, [["g", name]]);
+
+  // A group the viewer isn't in is an ordinary message.
+  live([post("theirs", 1796742949)]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(relay.reads()).toHaveLength(before);
+
+  const mention = post("mine", 1796742950);
+  // The channel's preview, so deleting the mention changes only the totals.
+  const newer = message(h.peer, CHANNEL, "newer", 1796742951);
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: newer.id })],
+    totals: totals({ channel: 1, mention: 1 }),
+    marker: "100.6",
+  });
+  live([mention, newer]);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(relay.reads()).toHaveLength(before + 1);
+  expect(h.session.relayActivity?.snapshot().totals?.mention).toBe(1);
+
+  relay.read({ rows: [], totals: totals({ channel: 1 }), marker: "100.7" });
+  live([signed(h.peer, { kind: 5, content: "", tags: [["e", mention.id]] })]);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(relay.reads()).toHaveLength(before + 2);
+  expect(h.session.relayActivity?.snapshot().totals?.mention).toBe(0);
+
+  const read = post("mine", 1796742952);
+  live([read]);
+  relay.write(applied(1));
+  const reading = h.session.unread.reading(CHANNEL);
+  reading.view([read.id], () => true);
+  await reading.observe([read.id]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(relay.writes()).toMatchObject([
+    { body: { intents: [{ type: "mark_read", message_id: read.id }] } },
+  ]);
+});
+
 /** A relay-unread session with one unread DM and scripted DM visibility. */
 function hiddenDmSession(initialHidden: readonly string[]) {
   const viewer = keypair();
@@ -5057,6 +5148,10 @@ const frontierJournal = (viewerPubkey: string, at: number) =>
   );
 
 type V1SessionOptions = {
+  /** The viewer is in the mentionable group "team". */
+  group?: true;
+  /** Whether "team" isn't loaded, or the viewer has left it. */
+  notInGroup?: () => boolean;
   peer?: ReturnType<typeof keypair>;
   viewer?: ReturnType<typeof keypair>;
   extraMembers?: string[];
@@ -5069,6 +5164,8 @@ type V1SessionOptions = {
     | ((path: string) => Promise<Response> | Response);
   onWrite?: (intents: unknown[]) => void;
   aux?: () => RelayEvent[];
+  /** What the relay's read of the viewer's mentions returns. */
+  mentionsOfMe?: () => RelayEvent[];
   byId?: (ids: string[]) => RelayEvent[];
   frontierAt?: number;
   extraReceive?: RelayEvent[];
@@ -5096,6 +5193,13 @@ function v1Session(opts: V1SessionOptions) {
     peer,
     viewer,
     {
+      ...(opts.group
+        ? {
+            groups: true,
+            mentionableGroups: true,
+            mentionReaderGroups: true,
+          }
+        : {}),
       activityApi: {
         request: async (path, body) => {
           if (body && typeof body === "object" && "intents" in body) {
@@ -5128,7 +5232,12 @@ function v1Session(opts: V1SessionOptions) {
                 return [
                   metadata(h.relayKey, CHANNEL, "general"),
                   roster(h.relayKey, CHANNEL, members),
+                  ...(opts.group && !opts.notInGroup?.()
+                    ? mentionableGroup(h.relayKey, "team", members)
+                    : []),
                 ];
+              if (filters.some((f) => f["#p"] && f.kinds?.includes(9)))
+                return opts.mentionsOfMe?.() ?? [];
               if (filters.some((f) => f["#h"] && f.include_aux))
                 return opts.aux?.() ?? [];
               const ids = filters.flatMap((f) => f.ids ?? []);
@@ -5145,6 +5254,9 @@ function v1Session(opts: V1SessionOptions) {
   h.receive([
     metadata(h.relayKey, CHANNEL, "general"),
     roster(h.relayKey, CHANNEL, members),
+    ...(opts.group && !opts.notInGroup?.()
+      ? mentionableGroup(h.relayKey, "team", members)
+      : []),
     ...(opts.extraReceive ?? []),
   ]);
   return { h, peer, viewer };
@@ -5623,4 +5735,184 @@ it("a recent HTTP-only mention read on another device clears on the next settled
   // Once the next settled since covers their sequences, both clear.
   await triggerSince();
   expect(unreadItems(h)).toEqual([]);
+});
+
+/** The tag that mentions the viewer of a `group` session, by each route. */
+const mentionTag = (via: "direct" | "group", viewer: string) =>
+  via === "direct" ? ["p", viewer] : ["g", "team"];
+
+it.each([
+  ["direct", false],
+  ["direct", true],
+  ["group", false],
+  ["group", true],
+] as const)(
+  "a %s mention stays unread while the relay lists it and clears once read on another device (channel muted: %s)",
+  async (via, muted) => {
+    vi.useFakeTimers();
+    const peer = keypair();
+    const viewer = keypair();
+    const nowSec = Math.floor(Date.now() / 1_000);
+    const mention = message(peer, CHANNEL, "ping", nowSec, [
+      mentionTag(via, viewer.pubkey),
+    ]);
+    let listed: string[] = [];
+    const { h } = v1Session({
+      group: true,
+      peer,
+      viewer,
+      rows: [conversationRow(CHANNEL, { unread: false, muted })],
+      totals: totals(),
+      mentions: [],
+      mentionsAfter: nowSec - 10_000,
+      read: () =>
+        Response.json({
+          rows: [
+            conversationRow(CHANNEL, {
+              unread: !muted,
+              muted,
+              preview: mention.id,
+            }),
+          ],
+          totals: totals({ mention: listed.length }),
+          unread_mentions: { ids: listed, after: nowSec - 10_000 },
+          marker: "100.6",
+          next: null,
+        }),
+      aux: () => [],
+    });
+    const badge = switcher(h);
+    await h.session.unread.ensure();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    listed = [mention.id];
+    h.receive([mention], { phase: "live", channelId: CHANNEL });
+    expect(unreadItems(h).map((i) => i.messageId)).toEqual([mention.id]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.session.relayActivity?.snapshot().mentions).toEqual([mention.id]);
+    expect(unreadItems(h).map((i) => i.messageId)).toEqual([mention.id]);
+    expect(badge()).toEqual({ unread: true, attention: 1 });
+
+    listed = [];
+    h.state({ status: "retrying", routes: [] });
+    h.state({ status: "connected", routes: [] });
+    h.establish(undefined, { route: "membership", continuous: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(unreadItems(h)).toEqual([]);
+    expect(badge()).toEqual({ unread: false, attention: 0 });
+  },
+);
+
+const LATE_GROUPS = ", though the viewer's groups load after the read";
+
+it.each([
+  ["direct", "through its channel", ""],
+  ["group", "through its channel", ""],
+  ["group", "through its channel", LATE_GROUPS],
+  ["direct", "on its own", ""],
+  ["group", "on its own", ""],
+  ["group", "on its own", LATE_GROUPS],
+] as const)(
+  "a %s mention read %s before the relay lists it stays read when an older list read lands%s",
+  async (via, how, late) => {
+    const peer = keypair();
+    const viewer = keypair();
+    const mention = message(peer, CHANNEL, "ping", 20, [
+      mentionTag(via, viewer.pubkey),
+    ]);
+    const newer = message(peer, CHANNEL, "newer", 21);
+    const releases: (() => void)[] = [];
+    const { h } = v1Session({
+      group: true,
+      ...(late ? { notInGroup: () => true } : {}),
+      peer,
+      viewer,
+      rows: [conversationRow(CHANNEL, { unread: true, preview: newer.id })],
+      totals: totals({ channel: 1 }),
+      mentions: [],
+      mentionsAfter: 10,
+      read: async () => {
+        await new Promise<void>((release) => releases.push(release));
+        return Response.json({
+          rows: [conversationRow(CHANNEL, { unread: true, preview: newer.id })],
+          totals: totals({ channel: 1, mention: 1 }),
+          unread_mentions: { ids: [mention.id], after: 10 },
+          marker: "100.6",
+          next: null,
+        });
+      },
+    });
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    h.receive([mention], { phase: "replay", channelId: CHANNEL });
+    expect(unreadItems(h)).toHaveLength(late ? 0 : 1);
+    if (how === "on its own") {
+      const reading = h.session.unread.reading(CHANNEL);
+      reading.view([mention.id], () => true);
+      await reading.observe([mention.id]);
+    } else
+      await h.session.unread.markThrough(
+        { kind: "channel", channelId: CHANNEL },
+        mention.id,
+      );
+    expect(unreadItems(h)).toEqual([]);
+
+    if (late)
+      h.receive(
+        mentionableGroup(h.relayKey, "team", [viewer.pubkey, peer.pubkey]),
+      );
+    releases[0]?.();
+    await vi.waitFor(() =>
+      expect(h.session.relayActivity?.snapshot().mentions).toEqual([
+        mention.id,
+      ]),
+    );
+    expect(unreadItems(h)).toEqual([]);
+  },
+);
+
+it("a group mention the relay's mentions read returned clears on the next list read after the viewer leaves the group", async () => {
+  vi.useFakeTimers();
+  const peer = keypair();
+  const viewer = keypair();
+  const nowSec = Math.floor(Date.now() / 1_000);
+  const mention = message(peer, CHANNEL, "ping", nowSec - 60, [["g", "team"]]);
+  let left = false;
+  const { h } = v1Session({
+    group: true,
+    notInGroup: () => left,
+    peer,
+    viewer,
+    rows: [conversationRow(CHANNEL, { unread: true, preview: mention.id })],
+    totals: totals({ channel: 1, mention: 1 }),
+    mentions: [mention.id],
+    mentionsAfter: nowSec - 10_000,
+    read: () =>
+      Response.json({
+        rows: [conversationRow(CHANNEL, { unread: true, preview: mention.id })],
+        totals: totals({ channel: 1, mention: left ? 0 : 1 }),
+        unread_mentions: {
+          ids: left ? [] : [mention.id],
+          after: nowSec - 10_000,
+        },
+        marker: "100.6",
+        next: null,
+      }),
+    aux: () => [],
+    mentionsOfMe: () => [mention],
+  });
+  await h.session.unread.ensure();
+  await h.session.inboxFeed.ensure();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([mention.id]);
+
+  left = true;
+  h.receive([roster(h.relayKey, "team", [peer.pubkey], nowSec)]);
+  h.state({ status: "retrying", routes: [] });
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  // The app still holds the mark, so only the relay's list clears it.
+  expect(h.session.unread.inbox().items).toMatchObject([
+    { messageId: mention.id, mentioned: true, unreadCount: 0 },
+  ]);
 });

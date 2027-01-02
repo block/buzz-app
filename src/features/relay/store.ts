@@ -1,3 +1,4 @@
+import { groupMentionable } from "./channel-details-protocol";
 import { retryRead } from "./read-retry";
 import { reactionTarget } from "./reaction-target";
 import {
@@ -24,6 +25,7 @@ import type {
   ChannelMessage,
   ChannelQueries,
   ChannelSummary,
+  GroupMentionReads,
   PublicChannelSearch,
   ChannelWindow,
 } from "./contracts";
@@ -355,6 +357,9 @@ const PUBLIC_CHANNEL_PAGE = 500;
 const ANY_CHANNEL_BATCH = 20;
 /** Rosters per member-count read: one can run to hundreds of KB. */
 const MEMBER_COUNT_CHUNK = 10;
+/** Groups whose newest roster one read asks for, a filter each: a read takes
+ * at most four filters. */
+const NEWEST_ROSTERS_PER_READ = 4;
 // One exact resolution can consume the reader's full response byte budget.
 const PUBLIC_CHANNEL_RESERVE_BYTES = 8 * 1024 * 1024;
 const PUBLIC_CHANNEL_DIRECTORY = 20_000;
@@ -367,6 +372,9 @@ const GROUP_LISTING_MAX = 1000;
 /** Group roster reads in flight at once, well under the session reader's
  * pending cap and the relay's per-minute API budget. */
 const GROUP_ROSTER_READS = 4;
+/** How many mentionable groups the picker reads, a page at a time; a
+ * community past it has its newest this many offered. */
+const MENTIONABLE_GROUPS_MAX = 1000;
 /** How long name search reuses the public channel metadata once read. Typing
  * reads it once; a channel created meanwhile shows up after this. */
 const PUBLIC_CHANNEL_PAGE_TTL = 30_000;
@@ -511,6 +519,8 @@ export function createChannelStore(
         relayCommunity?: string | undefined;
         /** The relay advertises `buzz-groups`; group lookups need it. */
         groups?: true | undefined;
+        /** The relay advertises `buzz-mentionable-groups`. */
+        mentionableGroups?: true | undefined;
         /** A `viewerLookup` read these channels' metadata, or a mounted
          * link named a channel already known. */
         resolved?(ids: readonly string[]): void;
@@ -5684,31 +5694,95 @@ export function createChannelStore(
       else void restore().then(() => discover());
     });
   }
+  /** `attempt`, run again once if losing access to a channel cancelled it.
+   * Losing access to any channel cancels every read under way, and
+   * readDirectory restarts for it too. Further changes and network failures
+   * keep the caller's retry. */
+  async function restartOnce<T>(
+    attempt: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const generation = epoch;
+    try {
+      return await attempt();
+    } catch (error) {
+      if (
+        !disposed &&
+        !signal?.aborted &&
+        isAbort(error) &&
+        generation !== epoch &&
+        revokedEpoch === epoch
+      )
+        return attempt();
+      throw error;
+    }
+  }
+  /** The roster reads for `ids`, each a read's filters. Where a membership
+   * authority can sign a roster, each group's is its newest, whoever signed
+   * it: NIP-MA dates every list after the one it replaces, and a handoff
+   * stays the membership until the next authority publishes, so no key named
+   * in advance is sure to have signed it. `countsForGroup` then checks it. */
+  function groupRosterReads(
+    owner: DiscoveryState,
+    ids: readonly string[],
+    query: Partial<ReadFilter>,
+  ): { ids: string[]; filters: ReadFilter[] }[] {
+    // A roster can run to hundreds of KB, so the reads stay small, as member
+    // counts' do.
+    const size = owner.membershipAuthority
+      ? NEWEST_ROSTERS_PER_READ
+      : MEMBER_COUNT_CHUNK;
+    const roster = { ...query, kinds: [39002] };
+    const reads: { ids: string[]; filters: ReadFilter[] }[] = [];
+    for (let start = 0; start < ids.length; start += size) {
+      const chunk = ids.slice(start, start + size);
+      reads.push({
+        ids: chunk,
+        filters: owner.membershipAuthority
+          ? chunk.map((id) => ({ ...roster, "#d": [id], limit: 1 }))
+          : [
+              {
+                ...roster,
+                authors: [owner.relayAuthor],
+                "#d": chunk,
+                limit: chunk.length,
+              },
+            ],
+      });
+    }
+    return reads;
+  }
+  /** Whether a list `groupRosterReads` returned is its group's, by the
+   * metadata just read: from the key it names, or the handoff that named it.
+   * One that isn't, as when the group changed hands between the two reads,
+   * leaves the group without a roster, never with an older one. */
+  function countsForGroup(
+    owner: DiscoveryState,
+    event: RelayEvent,
+    metadata: ReadonlyMap<string, RelayEvent>,
+  ) {
+    const signed = metadata.get(tag(event, "d") ?? "");
+    return (
+      event.kind === 39002 &&
+      !!signed &&
+      firstListCounts(
+        signed,
+        event,
+        owner.relayAuthor,
+        owner.membershipAuthority,
+        owner.relayCommunity,
+      )
+    );
+  }
   /** The community's groups, oldest first, up to `GROUP_LISTING_MAX` read a
    * page at a time through the relay's `(until, before_id)` cursor, or the
    * groups `ids` names. The relay leaves groups out of every read that does not ask
    * for them by type, so this is their only listing. Matches become readable
    * through `get`; they never enter `list()`. */
-  async function findGroups(
+  function findGroups(
     settings?: ChannelReadOptions & { ids?: readonly string[] },
   ): Promise<readonly ChannelSummary[]> {
-    const generation = epoch;
-    try {
-      return await readGroups(settings);
-    } catch (error) {
-      // Losing access to any channel cancels every read under way. One such
-      // change restarts this one, as readDirectory does; further changes and
-      // network failures keep the caller's retry.
-      if (
-        !disposed &&
-        !settings?.signal?.aborted &&
-        isAbort(error) &&
-        generation !== epoch &&
-        revokedEpoch === epoch
-      )
-        return readGroups(settings);
-      throw error;
-    }
+    return restartOnce(() => readGroups(settings), settings?.signal);
   }
   /** One attempt at `findGroups`; an access change meanwhile cancels it. */
   async function readGroups(
@@ -5785,12 +5859,16 @@ export function createChannelStore(
     ];
     if (!ids.length) return [];
     // Anyone in the community may see who is in a group, so the found
-    // groups' rosters are read too; discovery keeps only the viewer's own. A
-    // roster can run to hundreds of KB, so the reads stay small, as member
-    // counts' do.
-    const chunks: string[][] = [];
-    for (let start = 0; start < ids.length; start += MEMBER_COUNT_CHUNK)
-      chunks.push(ids.slice(start, start + MEMBER_COUNT_CHUNK));
+    // groups' rosters are read too; discovery keeps only the viewer's own.
+    const signedMetadata = new Map<string, RelayEvent>();
+    for (const event of metadata) {
+      const id = relaySigned(event, 39000);
+      if (id) signedMetadata.set(id, newer(signedMetadata.get(id), event));
+    }
+    const chunks = groupRosterReads(discovery, ids, {
+      ...consistency,
+      "#t": ["group"],
+    });
     // A chunk that fails leaves its groups without a count; the others keep
     // theirs. Only when every chunk fails does the listing fail.
     const failures: unknown[] = [];
@@ -5799,27 +5877,15 @@ export function createChannelStore(
     let next = 0;
     const reader = async () => {
       while (next < chunks.length) {
-        const chunk = chunks[next++] as string[];
+        const chunk = chunks[next++] as (typeof chunks)[number];
         try {
           rosterEvents.push(
-            ...(await transport.read(
-              [
-                {
-                  kinds: [39002],
-                  ...consistency,
-                  authors: [transport.relayAuthor],
-                  "#t": ["group"],
-                  "#d": chunk,
-                  limit: chunk.length,
-                },
-              ],
-              { ...read, fresh: true },
-            )),
+            ...(await transport.read(chunk.filters, { ...read, fresh: true })),
           );
         } catch (error) {
           stale();
           failures.push(error);
-          for (const id of chunk) unread.add(id);
+          for (const id of chunk.ids) unread.add(id);
         }
       }
     };
@@ -5834,10 +5900,12 @@ export function createChannelStore(
     const found = new Set(ids);
     const rosters = new Map<string, RelayEvent>();
     for (const event of rosterEvents) {
-      const id = relaySigned(event, 39002);
+      const id =
+        countsForGroup(discovery, event, signedMetadata) && tag(event, "d");
       const known = id && rosters.get(id);
       if (
         id &&
+        tag(event, "t") === "group" &&
         found.has(id) &&
         (!known || event.created_at > known.created_at)
       )
@@ -5845,12 +5913,12 @@ export function createChannelStore(
     }
     // `resolve` skips groups discovery already holds, so another person's
     // rename would never reach them: newer metadata replaces what it holds.
-    const newer = metadata.filter((event) => {
+    const renewed = metadata.filter((event) => {
       const id = relaySigned(event, 39000);
       const held = id && found.has(id) && discovery.metadataVersion(id);
       return !!held && event.created_at > held.created_at;
     });
-    if (newer.length) applyDiscovery(newer, { exact: true });
+    if (renewed.length) applyDiscovery(renewed, { exact: true });
     // `resolve` takes at most 128 ids a call; a listing can hold more.
     for (let start = 0; start < ids.length; start += RESOLVE_MAX)
       await resolve(
@@ -5882,6 +5950,158 @@ export function createChannelStore(
         ];
       })
       .sort(compareChannelAge);
+  }
+  /** The relay-signed metadata tagged `["t","mentionable"]`, newest first,
+   * a page at a time through the relay's `(until, before_id)` cursor, up to
+   * `MENTIONABLE_GROUPS_MAX`. */
+  async function readMentionableMetadata(
+    relay: RelayReader & { relayAuthor: string },
+    settings: Parameters<RelayReader["read"]>[1],
+  ) {
+    const events: RelayEvent[] = [];
+    let cursor: { until: number; before_id: string } | undefined;
+    for (;;) {
+      const page = await relay.read(
+        [
+          {
+            kinds: [39000],
+            authors: [relay.relayAuthor],
+            "#t": ["mentionable"],
+            limit: LABELED_CHANNEL_PAGE,
+            ...cursor,
+          },
+        ],
+        settings,
+      );
+      settings?.signal?.throwIfAborted();
+      events.push(...page);
+      if (
+        page.length < LABELED_CHANNEL_PAGE ||
+        events.length >= MENTIONABLE_GROUPS_MAX
+      )
+        return events;
+      // Relay query order is time descending, then ID ascending (also at ties).
+      const last = [...page]
+        .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id))
+        .at(-1);
+      if (
+        !last ||
+        (cursor &&
+          (last.created_at > cursor.until ||
+            (last.created_at === cursor.until && last.id <= cursor.before_id)))
+      )
+        throw new Error("The mentionable groups read did not advance");
+      cursor = { until: last.created_at, before_id: last.id };
+    }
+  }
+  /** Groups anyone may mention, with their members, up to
+   * `MENTIONABLE_GROUPS_MAX`. The relay tags a mentionable group's metadata
+   * `["t","mentionable"]` so it can be found without paging every group; a
+   * channel only labelled "mentionable" is not one, so each result must be a
+   * group carrying the bare flag. */
+  async function findMentionableGroups(
+    settings?: ChannelReadOptions,
+  ): Promise<readonly ChannelSummary[]> {
+    if (disposed || !transport || !discovery || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    const relay = transport;
+    const metadata = await restartOnce(
+      () => readMentionableMetadata(relay, { ...settings, fresh: true }),
+      settings?.signal,
+    );
+    const ids = [
+      ...new Set(
+        metadata.flatMap((event) => {
+          const id = tag(event, "d");
+          return event.kind === 39000 &&
+            event.pubkey === transport.relayAuthor &&
+            id &&
+            tag(event, "t") === "group" &&
+            groupMentionable(event)
+            ? [id]
+            : [];
+        }),
+      ),
+    ];
+    if (!ids.length) return [];
+    const found: ChannelSummary[] = [];
+    for (let start = 0; start < ids.length; start += LABELED_CHANNEL_PAGE)
+      found.push(
+        ...(await findGroups({
+          ...settings,
+          ids: ids.slice(start, start + LABELED_CHANNEL_PAGE),
+        })),
+      );
+    return found.filter((group) => group.mentionable && !!group.handle);
+  }
+  /** What send checks group chips against: strong exact reads of the
+   * relay-signed metadata (39000) of the groups `ids` names and of one page
+   * of mentionable groups, and of the named groups' rosters (39002), the
+   * latest of each group's. Never what discovery holds. */
+  async function readGroupMentions(
+    ids: readonly string[],
+    settings?: Pick<ChannelReadOptions, "signal" | "priority">,
+  ): Promise<GroupMentionReads> {
+    if (disposed || !transport || !discovery || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    if (!ids.length || ids.length > LABELED_CHANNEL_PAGE)
+      throw new Error("Invalid group lookup");
+    const relay = transport;
+    const owner = discovery;
+    const author = relay.relayAuthor;
+    const latest = (
+      events: readonly RelayEvent[],
+      counts: (event: RelayEvent) => boolean,
+    ) => {
+      const found = new Map<string, RelayEvent>();
+      for (const event of events) {
+        const id = tag(event, "d");
+        if (id && counts(event)) found.set(id, newer(found.get(id), event));
+      }
+      return found;
+    };
+    const read = { ...settings, fresh: true };
+    // One page of mentionable groups for the shared-handle check: this runs
+    // on every group send, and the relay keeps a mentionable group's handle
+    // unique, so only a legacy duplicate past the first page goes unseen.
+    const metadata = relay.read(
+      [
+        {
+          kinds: [39000],
+          consistency: "strong",
+          authors: [author],
+          "#d": [...ids],
+          limit: ids.length,
+        },
+        {
+          kinds: [39000],
+          consistency: "strong",
+          authors: [author],
+          "#t": ["mentionable"],
+          limit: LABELED_CHANNEL_PAGE,
+        },
+      ],
+      read,
+    );
+    const [events, ...rosters] = await Promise.all([
+      metadata,
+      ...groupRosterReads(owner, ids, { consistency: "strong" }).map(
+        ({ filters }) => relay.read(filters, read),
+      ),
+    ]);
+    const signed = latest(
+      events,
+      (event) => event.kind === 39000 && event.pubkey === author,
+    );
+    settings?.signal?.throwIfAborted();
+    return Object.freeze({
+      metadata: [...signed.values()],
+      rosters: [
+        ...latest(rosters.flat(), (event) =>
+          countsForGroup(owner, event, signed),
+        ).values(),
+      ],
+    });
   }
   /** An open channel's current read-only preview, as name search admits it. */
   function previewable(id: string) {
@@ -6388,6 +6608,17 @@ export function createChannelStore(
       transport ? transport.channelIdentity === true : undefined,
     // Only where the relay advertises groups, so Settings can hide them.
     ...(transport?.groups ? { findGroups } : {}),
+    // Group mentions reach the viewer through the groups they're in.
+    ...(transport?.groups && transport.mentionableGroups
+      ? {
+          findMentionableGroups,
+          readGroupMentions,
+          viewerGroups: () =>
+            disposed || !discovery
+              ? []
+              : discovery.viewerGroups().map(({ id }) => id),
+        }
+      : {}),
     matchPublic,
     readDirectory,
     anyChannel,

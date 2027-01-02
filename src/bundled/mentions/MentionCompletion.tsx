@@ -10,12 +10,23 @@ import {
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import {
+  GROUP_ROWS,
+  groupHandleQuery,
+  groupTooLarge,
+  spaceGroup,
+  useGroupMentions,
+} from "./use-group-mentions";
+import {
   MENTION_ROWS,
   useAgentRecovery,
   useMentionChoices,
 } from "./use-mention-choices";
 import { useRecovery } from "../../features/relay/RecoveryNotice";
-import type { ComposerCompletionProps } from "../../features/conversation/contracts";
+import type {
+  CompletionEdit,
+  CompletionPending,
+  ComposerCompletionProps,
+} from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
@@ -30,18 +41,22 @@ import {
 import { matchesMentionQuery, pendingMentionQuery } from "./mention-query";
 import {
   channelMember,
+  closestName,
   continuedMention,
   matchingMentions,
+  rankTeams,
   withTeams,
 } from "./mention-ranking";
 import { resolveSpaceMention } from "./resolve-space-mention";
 import {
+  GroupMentionsContext,
   SelectedMentionContext,
   ToolbarAgentsContext,
 } from "../../features/messages/selected-mention-context";
 import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
 import { mentionTerminator } from "../../features/messages/mention-draft";
 import { chipLabel } from "../../features/messages/composer-token";
+import { MESSAGE_RECIPIENT_LIMIT } from "../../features/relay/group-mentions";
 import { AgentsContext } from "../../features/agents/react";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
@@ -87,6 +102,9 @@ function settle(
 export function QuietMentionCompletion(props: ComposerCompletionProps) {
   return <MentionCompletion {...props} quiet />;
 }
+const noSubscription = () => () => {};
+const noGroups: ReturnType<typeof useGroupMentions> = [];
+
 export function MentionCompletion({
   session,
   scope,
@@ -115,6 +133,26 @@ export function MentionCompletion({
     query.query,
     model,
   );
+  // A group is notified, so `@.` never offers one.
+  const matchingGroups = useGroupMentions(session, query.query);
+  const groups = quiet ? noGroups : matchingGroups;
+  const groupsAllowed = useContext(GroupMentionsContext) && !quiet;
+  // The group read is separate from names: until it lands, an exact handle
+  // may still name a group, so Space holds it rather than typing text.
+  // A relay without group mentions has a directory that never loads.
+  const groupDirectory =
+    groupsAllowed && session.groupMentions?.available
+      ? session.groupMentions
+      : undefined;
+  const groupsLoadingNow = () => {
+    const status = groupDirectory?.snapshot().status;
+    return status === "idle" || status === "loading";
+  };
+  const groupsLoading = useSyncExternalStore(
+    groupDirectory?.subscribe ?? noSubscription,
+    groupsLoadingNow,
+    groupsLoadingNow,
+  );
   const admitted =
     matchesMentionQuery(
       query.query,
@@ -123,7 +161,8 @@ export function MentionCompletion({
         (c) => [...c.aliases, c.label],
       ),
     ) ||
-    (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
+    (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names)) ||
+    groups.length > 0;
   useAgentRecovery(
     session,
     admitted &&
@@ -274,6 +313,36 @@ export function MentionCompletion({
         if (withdraw) withdraw();
       };
     }
+    const key = JSON.stringify([
+      channelId,
+      inviteAgents,
+      query.start,
+      query.query,
+    ]);
+    const ids =
+      shown.current?.session === session && shown.current.key === key
+        ? shown.current.ids
+        : [];
+    const known = new Set(ids);
+    // A group is found by its handle or its name, and ranks by whichever
+    // matches better. Those already shown keep their rows within the cap.
+    const groupName = (group: (typeof groups)[number]) =>
+      closestName([group.handle, group.name], query.query);
+    const isShown = (group: (typeof groups)[number]) =>
+      known.has(`group:${group.id}`);
+    const shownGroups = groups.filter(isShown);
+    const groupRows = admitted
+      ? [
+          ...shownGroups,
+          ...rankTeams(
+            groups
+              .filter((group) => !isShown(group))
+              .sort((a, b) => a.handle.localeCompare(b.handle)),
+            groupName,
+            query.query,
+          ).slice(0, Math.max(0, GROUP_ROWS - shownGroups.length)),
+        ]
+      : [];
     // Each shown row asks; one pass instead of one scan per row.
     const memberKeys = new Set(members);
     const available = [
@@ -378,34 +447,76 @@ export function MentionCompletion({
             ? { mentions: team.recipients, team: team.name }
             : { mentions: team.recipients },
       })),
+      // A mentionable group: one chip carrying the group, which send tags.
+      ...groupRows.map((group) => ({
+        id: `group:${group.id}`,
+        label: `@${group.handle}`,
+        detail: `${group.name} · ${group.members.length} ${
+          group.members.length === 1 ? "person" : "people"
+        }${groupTooLarge(group) ? ` · limit ${MESSAGE_RECIPIENT_LIMIT}` : ""}`,
+        ...(groupTooLarge(group)
+          ? {
+              disabled: `A message can notify at most ${MESSAGE_RECIPIENT_LIMIT} people.`,
+            }
+          : {}),
+        preview: (
+          <TeamMentionAvatars
+            session={session}
+            recipients={group.members.map((pubkey) => ({ pubkey, name: "" }))}
+          />
+        ),
+        // A host edit only bundled providers may publish (HostCompletionEdit).
+        edit: {
+          groupMention: { id: group.id, handle: group.handle },
+        } as unknown as CompletionEdit,
+      })),
     ];
-    const key = JSON.stringify([
-      channelId,
-      inviteAgents,
-      query.start,
-      query.query,
-    ]);
-    const ids =
-      shown.current?.session === session && shown.current.key === key
-        ? shown.current.ids
-        : [];
-    const known = new Set(ids);
     // Teams ready at first publication take their ranked place among the
     // choices within the cap, so on a bare `@` they and your own agents lead.
     // Once shown, the budget is append-only, regardless of which source
     // arrives next; new rows keep that order among themselves.
+    // Groups rank among the teams, so a matching group isn't pushed past the
+    // cap by people.
     const ranked = withTeams(
       matching,
-      matchingTeams,
+      [
+        ...matchingTeams.map((team) => ({ id: team.id, name: team.name })),
+        ...groupRows.map((group) => ({
+          id: `group:${group.id}`,
+          name: groupName(group),
+        })),
+      ],
       (team) => team.name,
       query.query,
     ).map((row) => ("team" in row ? row.team.id : row.choice.recipient.pubkey));
+    // The first `@` is what loads the groups, so until they arrive their rows
+    // are kept free: shown rows never move, and people alone can fill the cap.
+    const room =
+      groupsLoading && !groupRows.length
+        ? Math.max(ids.length, MENTION_ROWS - GROUP_ROWS)
+        : MENTION_ROWS;
     const next = [...ids, ...ranked.filter((id) => !known.has(id))].slice(
       0,
-      MENTION_ROWS,
+      room,
     );
     shown.current = { session, key, ids: next };
     const byId = new Map(available.map((item) => [item.id, item]));
+    // Every input a group's Space decision reads: members and their names,
+    // the people directory, saved teams and the group directory. While any is
+    // still arriving, an exact handle that is or may be a group's is held for
+    // the resolver, which waits for the same inputs, instead of being typed.
+    const groupEvidencePending =
+      model.pending ||
+      !!model.missingNames ||
+      model.directory.loading ||
+      teams.loading ||
+      groupsLoading;
+    const handle = query.query.trim().toLowerCase();
+    const groupCandidate =
+      !!groupDirectory &&
+      groupHandleQuery(handle) &&
+      (groupsLoading ||
+        groups.some((group) => group.handle.toLowerCase() === handle));
     // Space is undecided, not declined, only while evidence is still arriving:
     // members, names or agents loading, or the directory search waiting or
     // running. Then the host may hold the name and let the resolver apply
@@ -419,7 +530,9 @@ export function MentionCompletion({
       admitted &&
       model.spaceId === undefined &&
       (quiet || !teams.blocksSpace) &&
-      (model.pending || model.directory.loading) &&
+      (model.pending ||
+        model.directory.loading ||
+        (groupCandidate && groupEvidencePending)) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
         // A continuing name starts with the query: only indexed matches can
@@ -438,19 +551,38 @@ export function MentionCompletion({
       !!agents.transient &&
       !recovery.shown;
     const agentsError = agentsFailed && !agentsRetrying;
+    // A group's exact, unique handle selects like a person's exact name, once
+    // every name that could also be it is known.
+    const groupSpace =
+      admitted &&
+      model.spaceId === undefined &&
+      !teams.blocksSpace &&
+      !groupEvidencePending &&
+      !model.directory.error &&
+      !model.directory.more
+        ? spaceGroup(
+            groups,
+            query.query,
+            [...model.candidates, ...choices]
+              .flatMap((c) => [...c.aliases, c.label])
+              .concat(teams.names),
+          )
+        : undefined;
     const withdraw = publish({
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
             ?.recipient.pubkey
         : teams.blocksSpace
           ? undefined
-          : model.spaceId,
+          : (model.spaceId ?? (groupSpace && `group:${groupSpace.id}`)),
       ...(undecided
         ? {
             spacePending: {
               name: query.query,
               ...(quiet ? { quiet: true as const } : {}),
-              resolve: (signal: AbortSignal) =>
+              // A group outcome is a host resolution only bundled providers
+              // may return (HostCompletionResolution).
+              resolve: ((signal: AbortSignal) =>
                 resolveSpaceMention(
                   session,
                   {
@@ -462,10 +594,15 @@ export function MentionCompletion({
                     teamNames: teams.readNames,
                     fixed,
                     ...(quiet ? { quiet } : {}),
+                    ...(groupDirectory
+                      ? {
+                          groups: () => groupDirectory.snapshot().groups,
+                        }
+                      : {}),
                   },
                   query.query,
                   signal,
-                ),
+                )) as unknown as CompletionPending["resolve"],
             },
           }
         : {}),
@@ -543,6 +680,7 @@ export function MentionCompletion({
     memberKey,
     model,
     teams,
+    groups,
     profiles,
     list,
     agents,
@@ -560,6 +698,8 @@ export function MentionCompletion({
     quiet,
     toolbar,
     recovery.shown,
+    groupsLoading,
+    groupDirectory,
   ]);
   return null;
 }

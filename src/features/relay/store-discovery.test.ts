@@ -86,7 +86,11 @@ afterEach(() => {
 });
 function setup(
   options: ChannelStoreOptions = {},
-  relayInfo: { channelIdentity?: true; groups?: true } = {},
+  relayInfo: {
+    channelIdentity?: true;
+    groups?: true;
+    mentionableGroups?: true;
+  } = {},
 ) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let receive!: (events: readonly RelayEvent[]) => void;
@@ -2320,6 +2324,190 @@ it("accepts only a directory page size that divides its budget", () => {
   }).dispose();
 });
 
+it("finds mentionable groups by their marker, keeping only groups with the flag", async () => {
+  const h = setup({}, { groups: true, mentionableGroups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `50000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const group = (n: number, extra: string[][]) =>
+    metadata(relay, id(n), `group ${n}`, 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["t", "mentionable"],
+      ...extra,
+    ]);
+  const page = [
+    group(1, [["handle", "design"], ["mentionable"]]),
+    // The marker without the flag, and a stream only labelled "mentionable".
+    group(2, [["handle", "ops"]]),
+    metadata(relay, id(3), "labelled", 1_700_000_000, [
+      ["public"],
+      ["t", "stream"],
+      ["t", "mentionable"],
+      ["mentionable"],
+    ]),
+  ];
+  const done = h.channels.findMentionableGroups?.();
+  assert.exists(done);
+  const request = await h.next(39000);
+  expect(request.filters).toEqual([
+    {
+      kinds: [39000],
+      authors: [relay.pubkey],
+      "#t": ["mentionable"],
+      limit: 100,
+    },
+  ]);
+  request.respond(page);
+  const exact = await h.next(39000);
+  expect(exact.filters[0]?.["#d"]).toEqual([id(1)]);
+  exact.respond([page[0] as RelayEvent]);
+  const rosters = await h.next(39002);
+  rosters.respond([
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      tags: [
+        ["d", id(1)],
+        ["t", "group"],
+        ["p", keypair().pubkey, "", "owner"],
+      ],
+    }),
+  ]);
+  const resolve = await h.next(39000);
+  resolve.respond([page[0] as RelayEvent]);
+  const found = await done;
+  expect(found.map(({ id, handle }) => ({ id, handle }))).toEqual([
+    { id: id(1), handle: "design" },
+  ]);
+  expect(found[0]?.members).toHaveLength(1);
+});
+
+it.each(["access loss", "second access loss", "failed read"])(
+  "restarts the mentionable groups search once after losing another channel: %s",
+  async (then) => {
+    const h = setup({}, { groups: true, mentionableGroups: true });
+    h.channels.ensureList();
+    (await h.next(39002)).respond([
+      roster(relay, "one", [viewer.pubkey], 10),
+      roster(relay, "two", [viewer.pubkey], 10),
+    ]);
+    (await h.next(39000)).respond([
+      metadata(relay, "one", "One"),
+      metadata(relay, "two", "Two"),
+    ]);
+    await h.settled();
+    const id = "50000000-0000-4000-8000-000000000001";
+    const group = metadata(relay, id, "Design", 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["t", "mentionable"],
+      ["handle", "design"],
+      ["mentionable"],
+    ]);
+    const search = { "#t": ["mentionable"], limit: 100 };
+    const done = h.channels.findMentionableGroups?.();
+    assert.exists(done);
+    const outcome = done.then(
+      (groups) => groups.map(({ handle }) => handle),
+      (error: Error) => error.message,
+    );
+    const first = await h.next(39000);
+    expect(first.filters[0]).toMatchObject(search);
+    if (then === "failed read") {
+      // A read that fails by itself is the caller's to retry.
+      first.fail(new Error("Relay read failed"));
+      expect(await outcome).toBe("Relay read failed");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    h.emit([roster(relay, "one", [], 11)]);
+    const again = await h.next(39000);
+    expect(again.filters[0]).toMatchObject(search);
+    if (then === "second access loss") {
+      h.emit([roster(relay, "two", [], 11)]);
+      expect(await outcome).toBe("Relay read cancelled");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    again.respond([group]);
+    (await h.next(39000)).respond([group]);
+    (await h.next(39002)).respond([
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        tags: [
+          ["d", id],
+          ["t", "group"],
+          ["p", keypair().pubkey, "", "owner"],
+        ],
+      }),
+    ]);
+    (await h.next(39000)).respond([group]);
+    expect(await outcome).toEqual(["design"]);
+  },
+);
+
+it("pages mentionable groups past the first 100, so the 101st can be picked", async () => {
+  const h = setup({}, { groups: true, mentionableGroups: true });
+  h.channels.ensureList();
+  await h.rosters(0);
+  await h.settled();
+  const id = (n: number) =>
+    `aaaa0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const group = (n: number) =>
+    metadata(relay, id(n), `group ${n}`, 1_700_000_000 - n, [
+      ["public"],
+      ["t", "group"],
+      ["t", "mentionable"],
+      ["handle", `g${n}`],
+      ["mentionable"],
+    ]);
+  const all = Array.from({ length: 101 }, (_, n) => group(n + 1));
+  const byId = new Map(all.map((event) => [event.tags[0]?.[1], event]));
+  const done = h.channels.findMentionableGroups?.();
+  assert.exists(done);
+  const first = await h.next(39000);
+  first.respond(all.slice(0, 100));
+  const second = await h.next(39000);
+  const last = all[99] as RelayEvent;
+  expect(second.filters[0]).toMatchObject({
+    "#t": ["mentionable"],
+    until: last.created_at,
+    before_id: last.id,
+  });
+  second.respond(all.slice(100));
+  // The exact group reads that follow, in chunks of at most 100.
+  let settled = false;
+  void done?.then(() => {
+    settled = true;
+  });
+  while (!settled) {
+    const request = await Promise.race([h.sent(), done?.then(() => undefined)]);
+    if (!request) break;
+    const ids = (request.filters[0]?.["#d"] ?? []) as string[];
+    expect(ids.length).toBeLessThanOrEqual(100);
+    request.respond(
+      request.filters[0]?.kinds?.includes(39002)
+        ? ids.map((d) =>
+            signed(relay, {
+              kind: 39002,
+              content: "",
+              tags: [
+                ["d", d],
+                ["t", "group"],
+              ],
+            }),
+          )
+        : ids.flatMap((d) => (byId.has(d) ? [byId.get(d) as RelayEvent] : [])),
+    );
+  }
+  const found = (await done) ?? [];
+  expect(found).toHaveLength(101);
+  expect(found.some((g) => g.handle === "g101")).toBe(true);
+});
 it("takes the viewer's group role from the fresh roster, not discovery", async () => {
   const h = setup({}, { groups: true });
   h.channels.ensureList();

@@ -8,6 +8,7 @@ import { useChannelList } from "../relay/react";
 import type { ScheduledSend } from "../relay/scheduled-sends";
 import type { RelaySession } from "../relay/session";
 import { ScheduledList, type ScheduledRowIdentity } from "./ScheduleSend";
+import { useGroupDirectory } from "./use-group-handles";
 
 /** A message's one-line preview: parsed once, not on every render. */
 const lines = new WeakMap<object, string>();
@@ -35,6 +36,13 @@ export function ScheduledMessages({
   showPlace?: boolean;
 } & Omit<ComponentProps<typeof ScheduledList>, "identity" | "line">) {
   const roster = useChannelList(session.channels);
+  // Edit opens a message with its groups' handles as this session knows them.
+  useGroupDirectory(
+    session,
+    list.items.some((item) =>
+      item.message?.tags.some(([name]) => name === "g"),
+    ),
+  );
   // DMs are named by their people, as in the sidebar.
   const { joined: channels } = useChannelLabels(
     roster.channels,

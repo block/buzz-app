@@ -3490,3 +3490,151 @@ it("keeps the failed send of a channel whose joined writer read failed, though a
     owner.dispose();
   }
 });
+
+const HANDED = "66666666-6666-4666-8666-666666666666";
+const handedMetadata = (created_at: number, signer: string) =>
+  metadata(relay, HANDED, "Design", created_at, [
+    ["public"],
+    ["t", "group"],
+    ["t", "mentionable"],
+    ["handle", "design"],
+    ["mentionable"],
+    ["membership_authority", signer],
+  ]);
+/** The group's members as `signer` lists them, handed on to `next`. */
+const handedRoster = (
+  signer: ReturnType<typeof keypair>,
+  created_at: number,
+  member: string,
+  next?: string,
+) =>
+  signed(signer, {
+    kind: 39002,
+    content: "",
+    created_at,
+    tags: [
+      ["d", HANDED],
+      ["t", "group"],
+      ["p", member],
+      ...(next ? [["membership_authority", next]] : []),
+    ],
+  });
+const nextAuthority = keypair();
+const relayList = handedRoster(relay, 1_700_000_100, stranger.pubkey);
+const handoff = handedRoster(
+  authority,
+  1_700_000_200,
+  authority.pubkey,
+  nextAuthority.pubkey,
+);
+const nextList = handedRoster(
+  nextAuthority,
+  1_700_000_300,
+  nextAuthority.pubkey,
+);
+
+/** Nobody in these groups is known to the session, so only the metadata and
+ * the lists say who signs. */
+it.each(
+  (["the group listing", "the check at send"] as const).flatMap((reader) =>
+    (
+      [
+        [
+          "its authority's list, not the relay's older one",
+          authority.pubkey,
+          [relayList, handedRoster(authority, 1_700_000_200, authority.pubkey)],
+          [authority.pubkey],
+        ],
+        [
+          "the handoff, until the next authority publishes",
+          nextAuthority.pubkey,
+          [handoff],
+          [authority.pubkey],
+        ],
+        [
+          "the next authority's list once it publishes",
+          nextAuthority.pubkey,
+          [handoff, nextList],
+          [nextAuthority.pubkey],
+        ],
+        [
+          "no list when the group was handed on after its metadata was read",
+          authority.pubkey,
+          [handoff, nextList],
+          [],
+        ],
+        [
+          "no list while only the relay's older one is served",
+          authority.pubkey,
+          [relayList],
+          [],
+        ],
+      ] as const
+    ).map(([what, signer, lists, expected]) => ({
+      reader,
+      what,
+      signer,
+      lists,
+      expected,
+    })),
+  ),
+)(
+  "reads a handed group's members in $reader from $what",
+  async ({ reader, signer, lists, expected }) => {
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const owner = createRelaySession({
+      ...wire.transport,
+      membershipAuthority: true,
+      groups: true,
+      mentionableGroups: true,
+    });
+    const { channels } = owner.session;
+    const events = [handedMetadata(1_700_000_000, signer), ...lists];
+    /** Answers every read as the relay does: each filter's newest events, up
+     * to its limit. */
+    const serve = () => {
+      for (const request of wire.pending.splice(0))
+        request.respond([
+          ...new Set(
+            request.filters.flatMap((filter) =>
+              events
+                .filter((event) => matchesEvent(event, filter))
+                .sort((a, b) => b.created_at - a.created_at)
+                .slice(0, filter.limit),
+            ),
+          ),
+        ]);
+    };
+    try {
+      channels.ensureList();
+      await vi.waitFor(() => {
+        serve();
+        expect(owner.session.live.snapshot().roster.state).toBe("verified");
+      });
+      let members: readonly string[] | undefined;
+      const done = (
+        reader === "the group listing"
+          ? channels.findGroups?.().then((found) => found[0]?.members ?? [])
+          : channels
+              .readGroupMentions?.([HANDED])
+              .then(({ rosters }) =>
+                rosters.flatMap((event) =>
+                  event.tags.flatMap(([name, key]) =>
+                    name === "p" && key ? [key] : [],
+                  ),
+                ),
+              )
+      )?.then((found) => {
+        members = found;
+      });
+      assert.exists(done);
+      await vi.waitFor(() => {
+        serve();
+        expect(members).toBeDefined();
+      });
+      expect(members).toEqual(expected);
+    } finally {
+      owner.dispose();
+    }
+  },
+);

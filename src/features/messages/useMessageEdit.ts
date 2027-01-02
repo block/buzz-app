@@ -1,4 +1,5 @@
 import { messageEditText, validateMessageEdit } from "./message-edit";
+import { withGroupHandles } from "./use-group-handles";
 import {
   useEffect,
   useEffectEvent,
@@ -131,7 +132,7 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
       setError(undefined);
       const draft = open(
         messageEditText(
-          row,
+          withGroupHandles(row, session),
           session.profiles.snapshot(),
           session.agentLibrary.snapshot().identities,
         ),

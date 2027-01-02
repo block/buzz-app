@@ -293,3 +293,35 @@ describe("messageEditDraft", () => {
     expect(messageEditDraft("intro\n- one", 11).document).toBeUndefined();
   });
 });
+
+it("edits a mentioned group's handle as text, never as a person who shares it", () => {
+  const group = "33333333-3333-4333-8333-333333333333";
+  const row = firstRow([
+    {
+      ...original,
+      content: `@design (${person}) and @design`,
+      tags: [
+        ["h", "room"],
+        ["p", person],
+        ["g", group],
+      ],
+    },
+  ]);
+  expect(row.mentionGroups).toEqual([group]);
+  const verified = new Map([
+    [
+      person,
+      {
+        id: person,
+        name: "Sam",
+        verified: { status: "checked" as const, username: "design" },
+      },
+    ],
+  ]) as unknown as Parameters<typeof messageEditText>[1];
+  expect(
+    messageEditText(
+      { ...row, groupHandles: new Map([[group, "design"]]) },
+      verified,
+    ),
+  ).toBe(`[@design \\(${person}\\)](${profileTarget(person)}) and @design`);
+});

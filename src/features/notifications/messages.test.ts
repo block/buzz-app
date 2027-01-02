@@ -1975,3 +1975,69 @@ it("shows a renderer's preview text, given the whole message, its community and 
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
   expect(h.show.mock.calls[2]?.[0].body).toBe("@Pinky @Ada voted");
 });
+
+it("alerts a live post naming a group the viewer is in as a mention through that group", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  // The viewer's groups are already in the channel list.
+  h.emit(
+    [
+      roster(h.relay, "team", [h.viewer.pubkey]),
+      metadata(h.relay, "team", "Team", 1_700_000_000, [
+        ["t", "group"],
+        ["handle", "team"],
+        ["mentionable"],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  h.emit(
+    [message(h.peer, "room", "@team see", 1_780_000_000, [["g", "team"]])],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].title).toContain("mentioned a group");
+});
+
+it("doesn't alert a live post naming a group the viewer isn't in as a mention", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_005_000);
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    true,
+  );
+  h.emit(
+    [
+      roster(h.relay, "team", [h.peer.pubkey]),
+      metadata(h.relay, "team", "Team", 1_700_000_000, [
+        ["t", "group"],
+        ["handle", "team"],
+        ["mentionable"],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  h.emit(
+    [message(h.peer, "room", "@team see", 1_780_000_000, [["g", "team"]])],
+    "live",
+  );
+  await flush();
+  await flush();
+  expect(
+    h.show.mock.calls.some(([item]) => item.title.includes("mentioned")),
+  ).toBe(false);
+});

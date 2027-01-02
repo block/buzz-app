@@ -61,6 +61,15 @@ const tag = (event: RelayEvent, name: string) =>
 const channelOf = (event: RelayEvent) => tag(event, "h");
 const tagsViewer = (event: RelayEvent, viewer: string) =>
   event.tags.some(([name, value]) => name === "p" && value === viewer);
+/** Whether reading a message may read a mention of the viewer. Any group counts:
+ * the app may not know yet which groups the viewer is in, and the relay ignores
+ * a read of one they aren't in. */
+const mayMention = (event: RelayEvent, viewer: string) =>
+  tagsViewer(event, viewer) ||
+  event.tags.some(([name, id]) => name === "g" && !!id);
+/** Whether a message mentions the viewer through a group they're in, by
+ * `createUnread`'s rule. */
+export type GroupMention = (event: RelayEvent) => boolean;
 /** A message's scope: its thread when it is a reply. */
 export function messageScope(
   event: RelayEvent | undefined,
@@ -87,7 +96,11 @@ const isContent = (event: RelayEvent) =>
 
 /** A live event as the store's rule reads it, or undefined when it is not a
  * channel message. */
-export function liveMessage(event: RelayEvent, viewer: string) {
+export function liveMessage(
+  event: RelayEvent,
+  viewer: string,
+  groupMention?: GroupMention,
+) {
   const channelId = channelOf(event);
   if (!isContent(event) || !channelId) return;
   const ref = threadReference(event);
@@ -101,7 +114,7 @@ export function liveMessage(event: RelayEvent, viewer: string) {
     broadcast: isBroadcast(event),
     agents: agentAudience(event),
     own: event.pubkey === viewer,
-    mentionsViewer: tagsViewer(event, viewer),
+    mentionsViewer: tagsViewer(event, viewer) || !!groupMention?.(event),
   };
 }
 
@@ -2141,7 +2154,7 @@ function relayReading(
     wholeRow: boolean,
     targets?: readonly ActivityTarget[],
   ) => ReadCapture,
-  tagsYou: (id: string) => boolean,
+  mayTagYou: (id: string) => boolean,
   connection: () => unknown,
   marks: MessageMarks,
 ) {
@@ -2258,7 +2271,7 @@ function relayReading(
           { target: ActivityTarget; ids: string[] }
         >();
         for (const { target, messageId } of intents.messages(
-          read.filter((id) => tagsYou(id) && !held(id)),
+          read.filter((id) => mayTagYou(id) && !held(id)),
         )) {
           const scope = scopes.get(scopeKeyOf(target)) ?? { target, ids: [] };
           scope.ids.push(messageId);
@@ -2776,7 +2789,7 @@ export function createActivityUnread({
         const snapshot = read ?? captureRead(false);
         const anchorMayBeMention =
           !anchorEvent ||
-          tagsViewer(anchorEvent, viewer) ||
+          mayMention(anchorEvent, viewer) ||
           snapshot.named.has(intent.messageId);
         if (
           anchorMatchesScope &&
@@ -3004,9 +3017,9 @@ export function createActivityUnread({
     marks.settle();
     pruneClearedMentions();
   });
-  const tagsYou = (id: string) => {
+  const mayTagYou = (id: string) => {
     const found = event(id);
-    return !!found && tagsViewer(found, viewer);
+    return !!found && mayMention(found, viewer);
   };
   return Object.freeze<UnreadCapability>({
     ...base,
@@ -3039,7 +3052,7 @@ export function createActivityUnread({
       intents,
       send,
       captureRead,
-      tagsYou,
+      mayTagYou,
       connection,
       marks,
     ),

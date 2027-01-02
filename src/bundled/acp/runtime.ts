@@ -63,6 +63,7 @@ import {
   startingFolder,
 } from "../../features/agents/conversation-folders";
 import { soloChat } from "../../features/agents/solo-chat";
+import { standaloneOptions } from "../../features/agent-harness/standalone";
 import { ownerTurns } from "../../features/agents/owner-view";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { localStore, type AgentStore } from "../../features/agents/store";
@@ -459,6 +460,7 @@ export class AcpRuntime {
     step,
     acknowledged,
     superseded,
+    accepted,
     interruptible,
     model,
     effort,
@@ -670,6 +672,7 @@ export class AcpRuntime {
       ...(superseded ? { superseded } : {}),
       accepted: () => {
         sent = true;
+        accepted?.();
       },
     });
     // The whole error reaches the turn's local activity through `done`.
@@ -736,7 +739,7 @@ export class AcpRuntime {
       {
         signal,
         current: delivery.current,
-        ...(delivery.synced?.effort ? { kept: delivery.synced.effort } : {}),
+        ...standaloneOptions(delivery),
       },
     );
     this.notify();

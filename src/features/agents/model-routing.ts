@@ -82,9 +82,22 @@ function routeTrigger(trigger: Trigger): ModelRouteContext["trigger"] {
     return "from" in trigger ? "handoff" : "plugin";
   return trigger.type;
 }
+/** The instructions of the Interest a watch or timer serves, which its turn
+ * is given beside what triggered it. */
+function interestInstructions(agent: Agent, trigger: Trigger) {
+  const watch =
+    trigger.type === "timer"
+      ? trigger.timer
+      : "watch" in trigger
+        ? trigger.watch
+        : undefined;
+  const interest =
+    watch && agent.attention[`interest/${watch.interest_id}`]?.value;
+  return interest?.type === "interest" ? interest.instructions : undefined;
+}
 /** What a turn asks, as a model router reads it. */
-function promptOf(trigger: Trigger) {
-  const text =
+function promptOf(agent: Agent, trigger: Trigger) {
+  const asked =
     trigger.type === "mention" || trigger.type === "watch"
       ? trigger.event.content
       : trigger.type === "catch-up"
@@ -92,7 +105,12 @@ function promptOf(trigger: Trigger) {
         : trigger.type === "timer"
           ? trigger.timer.prompt
           : trigger.text;
-  return text.slice(-ROUTE_PROMPT_CHARS);
+  const instructions = interestInstructions(agent, trigger);
+  const task = instructions
+    ? `\n\nInstructions for this Interest:\n${instructions}`
+    : "";
+  // A long trigger loses its start before the instructions are cut.
+  return `${asked.slice(-(ROUTE_PROMPT_CHARS - task.length))}${task}`;
 }
 
 export type ModelRoutingDeps = Readonly<{
@@ -108,6 +126,8 @@ export type ModelRoutingDeps = Readonly<{
     place: SessionPlace,
   ): { community?: true; channelId: string; root?: string };
   conversationFolder(key: AgentKey, place: SessionPlace): string | undefined;
+  /** The agent as saved now. */
+  savedAgent(key: AgentKey): Agent | undefined;
 }>;
 
 /** How a turn's model is chosen when the agent runs on a model route:
@@ -161,38 +181,35 @@ export async function resolveModelRoute(
       models: offered.models,
       request: {
         agent: { pubkey: agent.pubkey, name: agent.name },
-        prompt: promptOf(trigger),
+        // Read as the route is asked: its Interest may have been edited since
+        // the turn was prepared, and the turn is given the current one.
+        prompt: promptOf(deps.savedAgent(agent.key) ?? agent, trigger),
         history: (read) =>
           routeHistory(deps, agent, trigger, place, where, read),
         context: () => routeContext(deps, agent, type, trigger, place, where),
       },
       signal: selection,
     });
-    if (!chosen.routed) return chosen;
+    const { routed } = chosen;
+    if (!routed) return chosen;
     const channelId = place?.channelId;
-    noteRoutedTurn(agent.pubkey, chosen.routed, {
-      ...(channelId && { channelId }),
-      // As every owner-facing view of an agent's conversations checks.
-      ownerReadable: () =>
-        !!channelId &&
-        ownerReads(
-          deps.relay(agent.key),
-          agent.pubkey,
-          agent.owner,
-        )?.ownerReadable(channelId) === true,
-    });
-    const { key } = where;
-    return key
-      ? {
-          ...chosen,
-          ended: noteConversationTurn(
+    const publish = () => {
+      noteRoutedTurn(agent.pubkey, routed, {
+        ...(channelId && { channelId }),
+        // As every owner-facing view of an agent's conversations checks.
+        ownerReadable: () =>
+          !!channelId &&
+          ownerReads(
+            deps.relay(agent.key),
             agent.pubkey,
-            key,
-            chosen.routed.route.id,
-            chosen,
-          ),
-        }
-      : chosen;
+            agent.owner,
+          )?.ownerReadable(channelId) === true,
+      });
+      return where.key
+        ? noteConversationTurn(agent.pubkey, where.key, routed.route.id, chosen)
+        : undefined;
+    };
+    return { ...chosen, publish };
   };
 }
 
@@ -228,7 +245,16 @@ function routePlace(
   trigger: Trigger,
   place: SessionPlace | undefined,
 ): RoutePlace {
-  if (!place) return { thread: false, channelHistory: false };
+  // A watch or timer with no conversation runs in a community-scoped agent's
+  // shared session, so it reads and adds to that session's routed turns.
+  if (!place)
+    return {
+      ...(type.sessionControls?.scope(agent) === "community" && {
+        key: COMMUNITY_SESSION,
+      }),
+      thread: false,
+      channelHistory: false,
+    };
   const summary = deps.channelOf(agent, {
     tags: [["h", place.channelId]],
   });

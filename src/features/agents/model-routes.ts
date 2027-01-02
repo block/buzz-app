@@ -360,9 +360,10 @@ export type RoutedPick = TurnPick &
       /** The router didn't answer usably. */
       fallback?: true;
     }>;
-    /** Notes that the turn's work ended (AgentsService sets it, the runner
-     * calls it), so the conversation's `RouteTurn` has its `endedAt`. */
-    ended?: () => void;
+    /** Records the pick as one the agent ran on (AgentsService sets it, the
+     * runner calls it). Returns what notes that the turn's work ended, so
+     * the conversation's `RouteTurn` has its `endedAt`. */
+    publish?: () => (() => void) | undefined;
   }>;
 
 /** A pick of one of `models`, with an effort that model lists. */

@@ -300,6 +300,11 @@ export type {
 export type {
   Speech,
   SpeechProvider,
+  HostedSpeechProvider,
+  LocalSpeechProvider,
+  LocalSpeechEvents,
+  LocalSpeechSession,
+  Transcribe,
   SpeechProviderStatus,
   SpeechConnectRequest,
   SpeechConnectReply,

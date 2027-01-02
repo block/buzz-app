@@ -1,6 +1,9 @@
 import { useState, useSyncExternalStore } from "react";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
-import type { SpeechService } from "../features/speech/service";
+import {
+  isLocalSpeechProvider,
+  type SpeechService,
+} from "../features/speech/service";
 import { useDictation } from "../features/speech/use-dictation";
 import { OwnedContribution } from "../plugins/OwnedContribution";
 import { Button } from "../shared/design-system/ui/Button";
@@ -26,7 +29,8 @@ export function SpeechSettings({
     | "statusOf"
     | "listen"
   >;
-  /** The selected community's relay URL, which a try bills. */
+  /** The selected community's relay URL, which a try with a hosted
+   * provider bills. */
   community?: string | undefined;
   active(): boolean;
   onSection?: ((section: string) => void) | undefined;
@@ -47,6 +51,8 @@ export function SpeechSettings({
     speech.providers,
   );
   const shown = providers.find((provider) => provider.key === backend);
+  /** A hosted provider bills a community; a local one needs none. */
+  const needsCommunity = !community && !(shown && isLocalSpeechProvider(shown));
   const choose = (key: string) => {
     if (active()) speech.setBackend(key);
   };
@@ -150,13 +156,13 @@ export function SpeechSettings({
                 !listening &&
                 (status === "unavailable" ||
                   status === "needs-setup" ||
-                  !community)
+                  needsCommunity)
               }
               onClick={tryIt}
             >
               {listening ? "Stop" : "Start listening"}
             </Button>
-            {!community && (
+            {needsCommunity && (
               <p className="m-0 text-body-sm text-secondary">
                 Select a community to try speech to text. It bills that
                 community.

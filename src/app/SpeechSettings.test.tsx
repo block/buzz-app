@@ -114,6 +114,23 @@ it("needs a community to try a provider", () => {
   expect(screen.getByText(/Select a community/)).toBeInTheDocument();
 });
 
+it("tries a local provider without a community", async () => {
+  const user = userEvent.setup();
+  const local = {
+    ...provider(EXAMPLE, "On device"),
+    transcribe: () => ({ finish() {}, cancel() {} }),
+  } as RegisteredSpeechProvider;
+  const { speech, listen } = fake(EXAMPLE, [local]);
+  render(<SpeechSettings speech={speech} active={() => true} />);
+  const start = screen.getByRole("button", { name: "Start listening" });
+  expect(start).toBeEnabled();
+  await user.click(start);
+  act(() => listen().onState?.("listening"));
+  expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  act(() => listen().onText("On this Mac."));
+  expect(screen.getByRole("status")).toHaveTextContent("On this Mac.");
+});
+
 it("points to plugins when no provider is available", () => {
   const { speech } = fake(undefined, []);
   render(<SpeechSettings speech={speech} active={() => true} />);

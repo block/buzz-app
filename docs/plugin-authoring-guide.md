@@ -1260,13 +1260,15 @@ it, and agents' messages there count like anyone's.
 
 ## Speech providers
 
-The host owns speech to text end to end: the microphone, a WebRTC peer
-connection with one audio track and an `oai-events` data channel, the
-transcript, pauses and the end of a listen. A provider only answers the call.
+The host owns a listen: the transcript, pauses, the end of a listen and its
+cap. A hosted provider answers a call the host makes, with the microphone and
+a WebRTC peer connection with one audio track and an `oai-events` data channel.
+A local provider transcribes on the device instead (see below).
 `ctx.speech.registerProvider({ id, label, description, status, subscribe,
 connect, Settings? })` adds it to Settings > Speech to text, and the user
 chooses it there. Builderlab is the default; audio never goes to a provider
-the user didn't choose.
+the user didn't choose. Types are `HostedSpeechProvider` and
+`LocalSpeechProvider`; `SpeechProvider` is either.
 
 `connect({ offer, community?, maxSeconds?, delay?, timeoutMs }, { signal })`
 gets the host's SDP offer and resolves with `{ outcome: "answered", sdp,
@@ -1277,6 +1279,25 @@ detection off: the host commits the audio at each pause and at the end. Use
 `delay` as the session's transcription delay if the model has one; otherwise
 ignore it. `status()` reports `ready`, `checking`, `unconfirmed` or
 `needs-setup`, and `Settings` is its sign-in or setup UI.
+
+A provider that transcribes on the device registers `transcribe(events)`
+instead of `connect`. It opens the microphone itself, calls
+`events.onListening()` once it is open, `events.onText(text, settled)` for the
+segment in progress (each replaces the last) and for its settled text, then
+exactly one of `events.onEnd()` or `events.onError(failure, message?)`. It
+returns `{ finish, cancel }`: `finish` stops the microphone and reports the
+last words before `onEnd`; `cancel` drops them. `transcribe` must return the
+session itself, not a Promise. The host keeps the pauses, the end of a listen
+and the caller's cap the same as for a hosted provider, and caps a listen at
+30 seconds when the caller sets none. Report text as it comes: a listen ends
+when no text arrives within 8 seconds of `onListening`, or for 3 seconds after
+the last text. A listen fails with `timeout` if the microphone isn't open
+within 30 seconds, so get a model ready before `status()` reports `ready`, not
+in `transcribe`. An `onError` failure the host doesn't know shows as
+`invalid_response`.
+Check `ctx.speech.localProviders === true` before registering one. Older hosts
+omit the marker and would try to call `connect`, so don't register a local
+provider there.
 
 ## Add custom emoji without replacing an entry
 

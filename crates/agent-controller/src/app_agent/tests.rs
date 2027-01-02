@@ -1918,3 +1918,212 @@ fn the_last_membership_ignores_unfinished_joins_and_counts_live_ones() {
     assert!(!agents.is_last_membership(&agent.pubkey, RELAY).unwrap());
     assert!(!agents.is_last_membership(&agent.pubkey, OTHER).unwrap());
 }
+
+fn move_owner() -> Secret {
+    Secret::parse(&format!("{:064x}", 2), &owner()).unwrap()
+}
+
+use buzz_pairing::PairingSession;
+
+fn paired() -> (PairingSession, PairingSession) {
+    let (mut source, qr) = PairingSession::new_source(RELAY.into());
+    let (mut target, offer) = PairingSession::new_target(&qr).unwrap();
+    let code = source.handle_offer(&offer).unwrap();
+    assert_eq!(target.sas_code().unwrap(), code);
+    let confirmed = source.confirm_sas().unwrap();
+    assert_eq!(target.handle_sas_confirm(&confirmed).unwrap(), code);
+    target.confirm_target_sas().unwrap();
+    (source, target)
+}
+
+#[test]
+fn move_keeps_profile_auth_and_reads_an_existing_nip_ae_memory() {
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    let from = Memory::default();
+    let to = Memory::default();
+    let (source, mut row) = created(old.path(), &from);
+    let target = AppAgents::open(new.path().join("identities.json"));
+    let owner = move_owner();
+    let profile = Published {
+        name: row.name.clone(),
+        picture: None,
+        about: None,
+        created_at: 12345,
+    };
+    source
+        .published(&row.pubkey, RELAY, profile.clone())
+        .unwrap();
+    row.profile = Some(profile);
+    let saved = row
+        .read_key(&from)
+        .unwrap()
+        .memory_event(owner.pubkey(), "mem/example", Some("existing memory"), 123)
+        .unwrap();
+    let send = Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).unwrap();
+    let receive = Handoff::new(&target, &to, &owner, &row.pubkey, RELAY).unwrap();
+    receive.check_destination().unwrap();
+    let (mut a, mut b) = paired();
+    let packet = send.send(&mut a).unwrap();
+    assert!(source.list().unwrap().is_empty());
+    assert!(send.finish(&a, |_| Ok(())).is_err());
+    row.read_key(&from).unwrap();
+    let ack = receive.accept(&mut b, &packet).unwrap();
+    assert!(receive.accept(&mut b, &packet).is_err());
+    assert!(receive.check_destination().is_err());
+    assert_eq!(target.list().unwrap(), std::slice::from_ref(&row));
+    let moved = row.read_key(&to).unwrap();
+    let event: nostr::event::Event = serde_json::from_value(saved.clone()).unwrap();
+    event.verify().unwrap();
+    assert_eq!(saved["kind"], 30174);
+    assert_eq!(
+        saved["tags"][0][1],
+        moved.memory_d_tag(owner.pubkey(), "mem/example").unwrap()
+    );
+    let clear = moved
+        .nip44_decrypt(owner.pubkey(), saved["content"].as_str().unwrap())
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&clear).unwrap();
+    assert_eq!(body["value"], "existing memory");
+    // Completion is scoped to the original pairing and can be retried locally.
+    assert!(send.finish(&b, |_| Ok(())).is_err());
+    a.handle_complete(&ack).unwrap();
+    assert!(send
+        .finish(&a, |_| Err("Host cleanup failed".into()))
+        .is_err());
+    row.read_key(&from).unwrap();
+    set(&from.1.delete, true);
+    assert!(send.finish(&a, |_| Ok(())).is_err());
+    set(&from.1.delete, false);
+    send.finish(&a, |_| Ok(())).unwrap();
+    assert!(from.0.lock().unwrap().is_empty());
+    assert!(send.check_destination().is_ok());
+}
+
+#[test]
+fn move_checks_protection_before_detach_and_again_on_receive() {
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    let from = Memory::default();
+    let to = Memory::default();
+    let (source, row) = created(old.path(), &from);
+    let target = AppAgents::open(new.path().join("identities.json"));
+    let owner = move_owner();
+    let send = Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).unwrap();
+    let receive = Handoff::new(&target, &to, &owner, &row.pubkey, RELAY).unwrap();
+    let (mut a, mut b) = paired();
+    std::fs::write(
+        &source.path,
+        serde_json::json!({"version":3,"agents":[row]}).to_string(),
+    )
+    .unwrap();
+    assert!(send.send(&mut a).is_err());
+    assert!(source.get(&row.pubkey, RELAY).is_ok());
+    assert!(!source
+        .path
+        .with_file_name(format!("move-{}.json", row.pubkey))
+        .exists());
+    source.upgrade_protection_storage().unwrap();
+    std::fs::write(&target.path, r#"{"version":3,"agents":[]}"#).unwrap();
+    assert!(receive.check_destination().is_err());
+    target.upgrade_protection_storage().unwrap();
+    receive.check_destination().unwrap();
+    let packet = send.send(&mut a).unwrap();
+    target
+        .set_protection_defaults(
+            owner.pubkey(),
+            0,
+            "security.test",
+            Some(serde_json::json!({})),
+        )
+        .unwrap();
+    assert!(receive.check_destination().is_err());
+    assert!(receive.accept(&mut b, &packet).is_err());
+    assert!(to.0.lock().unwrap().is_empty());
+    assert!(target.list().unwrap().is_empty());
+    row.read_key(&from).unwrap();
+}
+
+#[test]
+#[allow(clippy::incompatible_msrv)]
+fn move_excludes_running_hosts_and_refuses_partial_memberships() {
+    let old = tempfile::tempdir().unwrap();
+    let from = Memory::default();
+    let (source, row) = created(old.path(), &from);
+    let owner = move_owner();
+    let dir = old.path().join("agents/hosts");
+    std::fs::create_dir(&dir).unwrap();
+    for suffix in ["packaged", "lock"] {
+        let held = std::fs::File::create(dir.join(format!("{}.{suffix}", row.pubkey))).unwrap();
+        held.lock().unwrap();
+        assert!(Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).is_err());
+    }
+    let transfer = Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).unwrap();
+    let (mut a, _) = paired();
+    source
+        .join(&row.pubkey, RELAY, "wss://other.example", None, &from)
+        .unwrap();
+    assert!(transfer.send(&mut a).is_err());
+    assert_eq!(source.list().unwrap().len(), 2);
+}
+
+#[test]
+fn failed_receive_leaves_source_dormant_and_never_acknowledges() {
+    for failure in ["owner", "relay", "storage"] {
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let from = Memory::default();
+        let to = Memory::default();
+        let (source, row) = created(old.path(), &from);
+        let target = AppAgents::open(new.path().join("identities.json"));
+        let owner = move_owner();
+        let other = Secret::generate().unwrap();
+        let send = Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).unwrap();
+        let receive = Handoff::new(
+            &target,
+            &to,
+            if failure == "owner" { &other } else { &owner },
+            &row.pubkey,
+            if failure == "relay" {
+                "wss://other.example"
+            } else {
+                RELAY
+            },
+        )
+        .unwrap();
+        let (mut a, mut b) = paired();
+        let packet = send.send(&mut a).unwrap();
+        if failure == "storage" {
+            FAIL_RENAME.with(|n| n.set(1));
+        }
+        assert!(receive.accept(&mut b, &packet).is_err());
+        assert!(target.list().unwrap().is_empty());
+        assert!(to.0.lock().unwrap().is_empty());
+        assert!(send.finish(&a, |_| Ok(())).is_err());
+        assert!(source.list().unwrap().is_empty());
+        row.read_key(&from).unwrap();
+    }
+}
+
+#[test]
+fn move_stops_at_missing_consent_or_failed_source_write() {
+    let old = tempfile::tempdir().unwrap();
+    let from = Memory::default();
+    let (source, row) = created(old.path(), &from);
+    let owner = move_owner();
+    let send = Handoff::new(&source, &from, &owner, &row.pubkey, RELAY).unwrap();
+    let (mut unconfirmed, _) = PairingSession::new_source(RELAY.into());
+    assert!(send.send(&mut unconfirmed).is_err());
+    for failure in [1, 2] {
+        let (mut a, _) = paired();
+        FAIL_RENAME.with(|n| n.set(failure));
+        assert!(send.send(&mut a).is_err());
+        assert_eq!(source.get(&row.pubkey, RELAY).unwrap(), row);
+        row.read_key(&from).unwrap();
+    }
+    let (mut a, _) = paired();
+    send.send(&mut a).unwrap();
+    let (mut another, _) = paired();
+    assert!(send.send(&mut another).is_err());
+    assert!(source.list().unwrap().is_empty());
+}

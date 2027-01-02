@@ -282,6 +282,38 @@ pub(crate) fn opaque_background<R: Runtime>(window: &tauri::WebviewWindow<R>) ->
     Ok(())
 }
 
+/// While the window grows, GTK shows the window's own background until the page
+/// has painted the new area. Give it the page's `theme-color`, which follows
+/// `--bg-app` in every appearance, instead of the GTK theme's grey.
+#[cfg(target_os = "linux")]
+pub(crate) fn follow_page_background<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> tauri::Result<()> {
+    use gtk::{gdk::RGBA, prelude::*};
+    // New in WebKitGTK 2.50.
+    const THEME_COLOR: &str = "theme-color";
+    let native = window.as_ref().window();
+    window.with_webview(move |webview| {
+        let page = webview.inner();
+        if page.find_property(THEME_COLOR).is_none() {
+            return;
+        }
+        page.connect_notify_local(Some(THEME_COLOR), move |page, _| {
+            let color = page.property::<RGBA>(THEME_COLOR);
+            // A page without one, such as one still loading, reports a clear color.
+            if color.alpha() < 1.0 {
+                return;
+            }
+            let [r, g, b] =
+                [color.red(), color.green(), color.blue()].map(|part| (part * 255.0).round() as u8);
+            let color = tauri::window::Color(r, g, b, 255);
+            if let Err(error) = native.set_background_color(Some(color)) {
+                eprintln!("Could not set the Buzz window background: {error}");
+            }
+        });
+    })
+}
+
 fn preserve_intro_geometry(target: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     if target.exists() {
         return Ok(());

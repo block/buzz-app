@@ -1385,6 +1385,10 @@ pub fn run() {
                 if let Err(error) = window_state::opaque_background(&window) {
                     eprintln!("Could not set the Buzz window background: {error}");
                 }
+                #[cfg(target_os = "linux")]
+                if let Err(error) = window_state::follow_page_background(&window) {
+                    eprintln!("Could not follow the page's background: {error}");
+                }
                 #[cfg(target_os = "macos")]
                 if relaunch::is_recovery_launch() {
                     if let Err(error) = page_recovery::keep_hidden(&window) {

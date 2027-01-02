@@ -54,6 +54,7 @@ it("finds the owned voice-capable peer in a one-to-one DM", () => {
 it.each([
   "group",
   "channel",
+  "solo",
   "archived",
   "protected",
   "elsewhere",
@@ -67,6 +68,7 @@ it.each([
   const f = fixture();
   if (kind === "group") f.parent.members.push("other");
   if (kind === "channel") f.parent.channelType = "stream";
+  if (kind === "solo") f.parent.channelType = "solo";
   if (kind === "archived") f.parent.archived = true;
   if (kind === "protected") f.agent.protection = {};
   if (kind === "elsewhere") f.agent.place = "elsewhere";

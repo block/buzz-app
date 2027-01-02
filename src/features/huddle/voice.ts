@@ -8,7 +8,11 @@ import type {
 import { relayOrigin } from "../communities/destination";
 import type { RelayData } from "../relay/service";
 import type { HuddleBridge, HuddleDestination } from "./bridge";
-import type { Huddles } from "./service";
+import type { HuddleSnapshot, Huddles } from "./service";
+
+export type VoiceCallSnapshot = HuddleSnapshot & {
+  remoteVoiceAgents?: readonly string[];
+};
 
 type Seat = {
   call: string;
@@ -20,10 +24,9 @@ type Seat = {
 /** A local call or verified owner participation on another device supplies the call.
  * Membership is the room's signed roster; parent membership never seats an agent. */
 export function createHuddleVoices(
-  huddles: Pick<
-    Huddles,
-    "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
-  > & { voiceAgent?(): string | undefined },
+  huddles: Pick<Huddles, "subscribe" | "voiceListening" | "voiceThinking"> & {
+    snapshot(): VoiceCallSnapshot;
+  },
   agents: Pick<Agents, "snapshot" | "subscribe" | "types" | "reserveVoice">,
   relay: RelayData,
   bridge: HuddleBridge,
@@ -147,6 +150,7 @@ export function createHuddleVoices(
       offMembers = session.channels.subscribeList(sync);
     }
     const call = huddles.snapshot();
+    const remote = call.remoteVoiceAgents;
     const destination = call.destination;
     const room = call.room;
     const types = agents.types();
@@ -168,8 +172,7 @@ export function createHuddleVoices(
             .snapshot()
             .running.filter(
               (agent) =>
-                (!huddles.voiceAgent?.() ||
-                  agent.pubkey === huddles.voiceAgent()) &&
+                (!remote || remote.includes(agent.pubkey)) &&
                 agent.place === "here" &&
                 agent.owner === destination.viewer &&
                 relayOrigin(agent.relay) ===
@@ -208,12 +211,24 @@ export function createHuddleVoices(
       !channel.cached &&
       !channel.archived &&
       !channel.readOnly &&
-      (!huddles.voiceAgent?.() ||
+      (!remote ||
         (channel.huddle === true &&
           channel.parentChannelId === destination?.channelId));
-    const running = available
+    const invited = available
       ? candidates.filter((agent) => channel.members?.includes(agent.pubkey))
       : [];
+    let running = invited;
+    if (remote) {
+      const invitedByKey = new Map(
+        invited.map((agent) => [agent.pubkey, agent]),
+      );
+      const key =
+        remote.find(
+          (key) => invitedByKey.has(key) && seats.get(key)?.call === call.id,
+        ) ?? remote.find((key) => invitedByKey.has(key));
+      const agent = key && invitedByKey.get(key);
+      running = agent ? [agent] : [];
+    }
     for (const [key, seat] of seats) {
       const agent = running.find((agent) => agent.pubkey === key);
       if (
@@ -234,7 +249,7 @@ export function createHuddleVoices(
     if (!available) return;
     for (const agent of running) {
       const voice = types.find((type) => type.key === agent.type)?.voice;
-      if (voice && !seats.has(agent.pubkey))
+      if (voice && !seats.has(agent.pubkey) && (!remote || !seats.size))
         seats.set(agent.pubkey, open(agent, voice, call.id, destination, room));
     }
   }

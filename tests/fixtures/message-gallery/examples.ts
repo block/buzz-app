@@ -687,6 +687,13 @@ export const groups: Group[] = [
         { authorId: agent },
       ),
       single(
+        "diagram-wide",
+        "Wide flowchart",
+        "A long left-to-right pipeline that fits the column only when scaled down.",
+        "```mermaid\nflowchart LR\n  src[Source events] --> ingest[Ingest] --> raw[(Raw store)] --> clean[(Cleaned)] --> joined[(Joined)] --> daily[(Daily rollup)] --> weekly[(Weekly rollup)] --> report[(Report)] --> archive[(Archive)]\n  clean --> audit[(Audit log)]\n  joined --> search[(Search index)] --> api[Search API]\n  daily --> alerts[(Alerts)]\n  weekly --> forecast[(Forecast)] --> plan[(Capacity plan)]\n  report --> exports[(Exports)]\n```",
+        { authorId: agent },
+      ),
+      single(
         "diagram-sequence",
         "Sequence diagram",
         "Participants, messages and a note.",

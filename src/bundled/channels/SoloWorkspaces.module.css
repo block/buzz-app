@@ -133,29 +133,16 @@
     var(--channel-row-fill-end, 0%)
   );
 }
-[data-solo-row-action] {
-  opacity: 0;
-  pointer-events: none;
+/* RowEnd owns what sits at the row's end; the sidebar's coordinates fall back
+   to these outside it. */
+.organizedRow {
+  --sidebar-row-action-size: var(--session-action-size);
+  --sidebar-row-action-end: var(--session-trailing-end);
 }
-.organizedRow [data-solo-row-action] {
-  width: var(--session-action-size);
-  height: var(--session-action-size);
-  margin-inline-end: var(--session-trailing-end);
-}
-.organizedRow:is(
-    :hover,
-    [data-context-menu-present],
-    :has(:focus-visible),
-    :has([aria-expanded="true"][aria-haspopup="menu"])
-  )
-  > [data-solo-row-action] {
-  opacity: 1;
-  pointer-events: auto;
-}
+/* Without hover the menu follows the row, so its own margin keeps the inset. */
 @media not all and (hover: hover) and (pointer: fine) {
-  [data-solo-row-action] {
-    opacity: 1;
-    pointer-events: auto;
+  .organizedRow [data-solo-row-action] {
+    margin-inline-end: var(--session-trailing-end);
   }
 }
 
@@ -239,113 +226,7 @@
   );
 }
 
-/* Status and the row menu share one fixed trailing slot. */
-.organizedRow {
-  position: relative;
-}
-
-/* Working flows in the row, so the title reserves exactly the pill. */
 .organizedRow [class~="navigation-item-trailing"] {
   display: flex;
   align-items: center;
-}
-.organizedRow [data-solo-working-indicator] {
-  pointer-events: none;
-}
-.organizedRow [data-solo-working-indicator]:empty {
-  display: none;
-}
-.organizedRow [data-solo-shared] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: var(--session-action-size);
-  height: var(--session-action-size);
-  color: var(--text-row-subtle);
-}
-.organizedRow:has([aria-current="page"]) [data-solo-shared] {
-  color: var(--text-row-selected-subtle);
-}
-
-/* The menu reuses Shared’s slot. A working pill stays visible beside it.
-   Touch keeps status and the menu in the flow above. */
-@media (hover: hover) and (pointer: fine) {
-  .organizedRow:not(
-      [data-context-menu-present],
-      :has(:focus-visible),
-      :has([aria-expanded="true"][aria-haspopup="menu"])
-    )
-    > [data-solo-row-action] {
-    transition: opacity var(--sidebar-action-hover-timing, 0s);
-  }
-  .organizedRow :is([data-solo-row-action], [data-solo-shared]) {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    inset-inline-end: var(--session-trailing-end);
-    margin: 0;
-  }
-  .organizedRow [data-solo-shared] {
-    transition: visibility var(--sidebar-action-hover-duration, 0s) step-end;
-  }
-  .sidebarContents
-    :where(.organizedRow:has(> [data-solo-row-action]))
-    > div
-    > [data-variant="row"] {
-    transition:
-      var(--navigation-item-transition),
-      padding-inline-end var(--sidebar-action-hover-duration, 0s) step-end;
-  }
-  /* Separate from the reveal rule below: working changes often, and WebKit
-     restyles the whole document for a :has() inside :is(). */
-  .organizedRow:has([data-solo-working-indicator]:not(:empty))
-  [data-solo-shared] {
-    visibility: hidden;
-    transition: none;
-  }
-  .organizedRow:is(
-      :hover,
-      [data-context-menu-present],
-      :has(:focus-visible),
-      :has([aria-expanded="true"][aria-haspopup="menu"])
-    )
-    [data-solo-shared] {
-    visibility: hidden;
-    transition: none;
-  }
-  .sidebarContents
-    .organizedRow:has([data-solo-shared])
-    > div
-    > [data-variant="row"] {
-    padding-inline-end: calc(
-      var(--session-action-size) +
-      var(--session-trailing-offset)
-    );
-  }
-  /* The row button already sits inside the gutter fill, so its padding
-     measures from the painted edge without adding the fill again. The pill
-     ends on the row inset at rest, and clears the full menu slot on reveal. */
-  .sidebarContents
-    .organizedRow
-    > div
-    > [data-variant="row"]:has([data-solo-working-indicator]:not(:empty)) {
-    --working-row-inset: var(--sidebar-row-inset, var(--session-row-inset));
-    padding-inline-end: var(--working-row-inset);
-  }
-  .sidebarContents
-    .organizedRow:has(> [data-solo-row-action]):is(
-      :hover,
-      [data-context-menu-present],
-      :has(:focus-visible),
-      :has([aria-expanded="true"][aria-haspopup="menu"])
-    )
-    > div
-    > [data-variant="row"] {
-    padding-inline-end: calc(
-      var(--session-action-size) +
-      var(--working-row-inset, var(--session-trailing-offset))
-    );
-    transition: var(--navigation-item-transition);
-  }
 }

@@ -60,6 +60,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "./events";
+import { privateSoloMembers } from "../solo/labels";
 import { USER_STATUS_KIND } from "./user-status-policy";
 import {
   LARGE_READ_DEADLINE_MS,
@@ -1098,9 +1099,10 @@ export function createChannelStore(
       channels: sameChannels ? list.channels : publishStable(channels),
     });
     if (!sameChannels)
-      directory.protect(
-        list.channels.flatMap((channel) => channel.participants ?? []),
-      );
+      directory.protect([
+        ...list.channels.flatMap((channel) => channel.participants ?? []),
+        ...privateSoloMembers(list.channels),
+      ]);
     publishedDiscoveryRevision = discoveryRevision;
     notifyList(previewsOnly);
   }

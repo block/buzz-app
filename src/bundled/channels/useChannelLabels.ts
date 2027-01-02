@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
 import { useProfileGeneration, useProfiles } from "../../features/relay/react";
+import { privateSoloMembers } from "../../features/solo/labels";
 import {
   dmNamedParticipants,
   dmUnnamedAgents,
@@ -39,6 +40,15 @@ export function useChannelLabels(
   // This inventory includes offscreen rows and must not pin the whole base.
   // The directory already protects a bounded set of DM partners.
   const profiles = useProfiles(queries, ids, { ensure: false, retain: false });
+  // Everyone a row names or marks. DM partners come first, so members of Solo
+  // chats never cost a DM its name. Only those rows' marks read the members.
+  const wantedKey = useMemo(
+    () =>
+      [...new Set([...ids, ...privateSoloMembers(channels)])]
+        .slice(0, 1024)
+        .join(":"),
+    [ids, channels],
+  );
   // Enrich once per participant or channel-list change and after a purge.
   // Don't refill offscreen labels on each eviction: another view may need
   // that cache room. Background enrichment also skips known absences.
@@ -55,10 +65,10 @@ export function useChannelLabels(
     if (!membership || !enrich) return;
     void generation;
     const loaded = queries.snapshot();
-    const missing = ids.filter((id) => !loaded.has(id));
+    const missing = wantedKey.split(":").filter((id) => id && !loaded.has(id));
     if (missing.length)
       void queries.ensure(missing, "background").catch(() => {});
-  }, [queries, ids, membership, generation, enrich]);
+  }, [queries, wantedKey, membership, generation, enrich]);
   const labelled = useRef(
     new WeakMap<
       ChannelSummary,

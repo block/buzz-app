@@ -220,8 +220,9 @@ export function createProfileDirectory(
   },
 ) {
   let limit = PROFILE_CACHE_BASE;
-  // DM partners: eviction takes them last, so a large roster cannot turn a
-  // DM label back into a key. Bounded to half the base entry count.
+  // DM partners, then members of private Solo chats: eviction takes them last,
+  // so a large roster cannot turn a DM label back into a key or make a shared
+  // chat look private. Bounded to half the base entry count.
   let kept: ReadonlySet<string> = new Set();
   // Scoped views share identity holds; leaving one must not release another's.
   const observed = new Map<string, number>();
@@ -1237,9 +1238,9 @@ export function createProfileDirectory(
       return ensure(ids, "background", true);
     },
     event: (id: string) => events.peek(id),
-    /** Keep these identities' profiles through eviction. */
+    /** Keep these identities' profiles through eviction, first ones first. */
     protect(ids: Iterable<string>) {
-      kept = new Set([...ids].slice(0, PROFILE_CACHE_BASE / 2));
+      kept = new Set([...new Set(ids)].slice(0, PROFILE_CACHE_BASE / 2));
     },
     /** Up to `count` held kind 0 events, least valued first: protected
      * identities last, the rest by least recent use. */

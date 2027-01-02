@@ -32,7 +32,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.archives {
+/* What the conversation is, after its name: temporary, then who can see it. */
+.status {
   display: inline-flex;
   flex-shrink: 0;
   margin-inline-start: var(--space-1);
@@ -47,4 +48,33 @@
 
 .soloHeader {
   flex: none;
+}
+/* As in a channel's header: the name shortens and the actions stay beside it. */
+.soloHeader > header {
+  flex-wrap: nowrap;
+}
+.soloHeader > header [class="panel-header-actions"] {
+  flex-shrink: 0;
+}
+
+/* Where a plugin files the chat. A long name is capped so the chat's own name
+   keeps its room; in a narrow header the actions menu offers it instead. */
+.place {
+  display: contents;
+}
+.placeName {
+  max-width: 25cqi;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.placeMenu {
+  display: none;
+}
+@container solo-conversation (max-width: 28rem) {
+  .place {
+    display: none;
+  }
+  .placeMenu {
+    display: contents;
+  }
 }

@@ -289,7 +289,7 @@ async function setup(
   const view = render(button(presentedSession));
   const user = userEvent.setup();
   dialogReads = true;
-  await user.click(screen.getByRole("button", { name: "Access" }));
+  await user.click(screen.getByRole("button", { name: /^Access\b/ }));
   if (roleRead || initialReads)
     await screen.findByRole("status", { name: "Loading members" });
   else {
@@ -900,7 +900,7 @@ it("keeps resolved rows and focus while refreshing, and reopens warm without a s
       return query(filters);
     });
     try {
-      await t.user.click(screen.getByRole("button", { name: "Access" }));
+      await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
       expect(
         screen.queryByRole("status", { name: "Loading members" }),
       ).toBeNull();
@@ -1679,7 +1679,7 @@ it("keeps unconfirmed roles and session recovery across close/reopen without rep
   await vi.waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  await t.user.click(screen.getByRole("button", { name: "Access" }));
+  await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
   await screen.findByText(/This request may have taken effect/);
   await vi.waitFor(() =>
     expect(
@@ -1720,7 +1720,7 @@ it("pending operations survive closing while suppressing duplicate actions", asy
     await vi.waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    await t.user.click(screen.getByRole("button", { name: "Access" }));
+    await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
     expect(
       screen.queryByText(/Checking permissions and waiting/),
     ).not.toBeInTheDocument();
@@ -2208,7 +2208,7 @@ it("keeps Members and restores the menu trigger when profile navigation is decli
   expect(t.onOpenLink).toHaveBeenCalledOnce();
   expect(t.onOpenLink).toHaveBeenCalledWith(
     expect.any(String),
-    screen.getByRole("button", { name: "Access", hidden: true }),
+    screen.getByRole("button", { name: /^Access\b/, hidden: true }),
   );
   expect(t.publish).not.toHaveBeenCalled();
 });
@@ -2783,7 +2783,7 @@ it("preserves the member tab through role changes and selects People on reopen",
     screen.getByRole("button", { name: /Open profile for Morgan/ }),
   ).toHaveAccessibleName(/, admin$/);
   await t.user.click(screen.getByRole("button", { name: "Close" }));
-  await t.user.click(screen.getByRole("button", { name: "Access" }));
+  await t.user.click(screen.getByRole("button", { name: /^Access\b/ }));
   expect(
     await screen.findByRole("tab", { name: "People · 2" }),
   ).toHaveAttribute("aria-selected", "true");

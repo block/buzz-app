@@ -139,6 +139,7 @@ it("picks the preview again for each channel the header opens", () => {
       ensure: vi.fn().mockResolvedValue(undefined),
     },
     agentChoices: { subscribe, snapshot: () => choices },
+    memberAdministration: { subscribe, snapshot: () => undefined },
     media: (url: string) => url,
   } as unknown as RelaySession;
   const header = (channelId: string) => (
@@ -465,6 +466,7 @@ it("skips header renders on unrelated list publishes and updates on membership c
       ensure: vi.fn().mockResolvedValue(undefined),
     },
     agentChoices: { subscribe, snapshot: () => choices },
+    memberAdministration: { subscribe, snapshot: () => undefined },
     media: (url: string) => url,
   } as unknown as RelaySession;
   const commits = vi.fn();

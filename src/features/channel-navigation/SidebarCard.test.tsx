@@ -1634,6 +1634,7 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
     [
       { id: "alpha", name: "alpha", channelType: "stream" },
       { id: "beta", name: "beta", channelType: "stream" },
+      { id: "gamma", name: "gamma", channelType: "stream", cached: true },
     ],
     { attentionChannelId: "alpha", onNativeAction: nativeAction },
   );
@@ -1680,6 +1681,20 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
           label="Release checklist"
           subtitle="2 replies"
         />
+        <Row
+          conversation={{
+            channelId: "gamma",
+            actions: [
+              {
+                id: "snooze",
+                label: "Snooze gamma",
+                icon: <span aria-hidden="true">z</span>,
+                onSelect: () => {},
+              },
+            ],
+          }}
+          trailing="1h"
+        />
       </>
     ),
     key: "fixture/follow-ups",
@@ -1717,10 +1732,17 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
   );
   expect(alphaRow).not.toBeNull();
   expect(alphaRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
-  // Rows with plugin actions swap badges in place on hover; rows with only the
-  // native overflow menu keep badges visible with the native transform shift.
-  expect(alphaRow?.closest("[data-channel-sidebar-row]")).toHaveAttribute(
-    "data-card-plugin-actions",
+  // A plugin's own action swaps with the trailing text, as its guide promises,
+  // even while it is the row's only button; the native menu alone moves it over.
+  const cachedRow = document.querySelector(
+    'button[data-sidebar-row-id="gamma"]',
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Actions for gamma/ }),
+  ).toBeNull();
+  expect(cachedRow?.closest("[data-row-end-actions]")).toHaveAttribute(
+    "data-row-end-actions",
+    "swap",
   );
   // Whole-channel row with open deep-link stays selected whenever the channel is open.
   expect(alphaRow).toHaveAttribute("aria-current", "page");
@@ -1736,8 +1758,9 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
     ),
   ].find((row) => row.dataset.sidebarRowId !== "alpha");
   expect(threadRow).toBeDefined();
-  expect(threadRow?.closest("[data-channel-sidebar-row]")).not.toHaveAttribute(
-    "data-card-plugin-actions",
+  expect(threadRow?.closest("[data-row-end-actions]")).toHaveAttribute(
+    "data-row-end-actions",
+    "shift",
   );
   expect(threadRow).not.toHaveAttribute("data-sidebar-channel-id");
   expect(threadRow).not.toHaveAttribute("aria-current");

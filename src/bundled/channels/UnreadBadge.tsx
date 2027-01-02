@@ -231,6 +231,7 @@ export function UnreadBadge({
         <span
           className={dot ? styles.needsYouDot : undefined}
           data-channel-needs-you=""
+          data-row-end-dot={dot ? "" : undefined}
           aria-hidden="true"
         />
       )}

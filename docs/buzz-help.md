@@ -94,7 +94,11 @@ if that desktop app is up and running.
     **Reply**. Channels have permissions.
   - **Chats**: discussions with agents. Continuous at the top level, with no
     threads needed. Chats are channels under the hood and can be shared or later
-    converted to a regular channel.
+    converted to a regular channel. A globe on a chat means the community can
+    open it; a people icon means it's private, with other people in it. No icon
+    usually means only you and agents are in it, but it can also mean its access
+    is still loading, or that it's archived or in a plugin's own section.
+    **Share access** shows who can see it.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A DM is named for its people. When agents are in it too, its sidebar row
     lists them after the name. A read one-to-one DM with an archived member leaves the sidebar; search

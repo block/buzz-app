@@ -6,6 +6,7 @@ import { ClockIcon } from "../../shared/design-system/icons/index";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { SoloChatTitle } from "../../features/solo/SoloChatTitle";
 import { ChannelMemberAvatars } from "./ChannelMemberAvatars";
+import type { ChatSharing } from "./ChatSharedMark";
 import { archiveDeadline } from "./archive-countdown";
 import { useArchiveCountdown } from "./useArchiveCountdown";
 import styles from "./ChannelHeaderIdentity.module.css";
@@ -52,6 +53,7 @@ export function ChannelHeaderIdentity({
   channelId,
   name,
   detail,
+  sharing,
   access,
   ...props
 }: Omit<
@@ -63,6 +65,8 @@ export function ChannelHeaderIdentity({
   name: string;
   /** Extra context, such as a Solo chat's owner, for the name and hint. */
   detail?: string | undefined;
+  /** Who else can see a Solo chat, from `useHeaderChatSharing`. */
+  sharing?: ChatSharing | undefined;
   /** From `memberAccess`, so the name matches the dialog it opens. */
   access: ReturnType<typeof memberAccess>;
 }) {
@@ -88,12 +92,17 @@ export function ChannelHeaderIdentity({
   useEffect(() => {
     if (temporary) return channels.demandActivity?.();
   }, [temporary, channels]);
-  const hint = detail ?? access.title;
+  // The hint keeps what clicking does and adds who can see the chat.
+  const label = [access.label(name), detail, sharing?.label.toLowerCase()]
+    .filter(Boolean)
+    .join(", ");
   return (
     <SurfaceButton
       {...props}
-      aria-label={`${access.label(name)}${detail ? `, ${detail}` : ""}${archives ? `. ${archives}` : ""}`}
-      title={archives ? `${hint} · ${archives}` : hint}
+      aria-label={archives ? `${label}. ${archives}` : label}
+      title={[detail ?? access.title, sharing?.label, archives]
+        .filter(Boolean)
+        .join(" · ")}
       aria-haspopup="dialog"
       className={styles.identity}
     >
@@ -118,8 +127,13 @@ export function ChannelHeaderIdentity({
           )}
         </span>
         {archives && (
-          <span className={styles.archives} data-channel-temporary="">
+          <span className={styles.status} data-channel-temporary="">
             <ClockIcon size={16} />
+          </span>
+        )}
+        {sharing && (
+          <span className={styles.status} data-chat-sharing="">
+            <sharing.Icon size={16} aria-hidden="true" />
           </span>
         )}
       </span>

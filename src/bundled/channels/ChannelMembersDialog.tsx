@@ -1,5 +1,6 @@
 import { ChannelHeaderIdentity, memberAccess } from "./ChannelHeaderIdentity";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
+import { generalAccessOptions } from "../../features/channels/general-access";
 import {
   useVerifiedNames,
   withVerifiedNames,
@@ -71,7 +72,11 @@ import {
 } from "../../features/search/person-match";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
 import styles from "./ChannelMembersDialog.module.css";
-import { SoloOwnerAvatar, soloOwnerLabel } from "./ChatSharedMark";
+import {
+  SoloOwnerAvatar,
+  soloOwnerLabel,
+  useHeaderChatSharing,
+} from "./ChatSharedMark";
 import {
   authorizeMemberChange,
   type MemberChange,
@@ -120,6 +125,7 @@ import {
   CircleNotchIcon,
   Filter2Icon,
   InfoIcon,
+  LockIcon,
   UsersIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -523,6 +529,12 @@ export function ChannelMembersButton({
   const setOpen = presentation ? presentation.onOpenChange : setLocalOpen;
   const trigger = useRef<HTMLButtonElement>(null);
   const access = useHeaderChannel(session.channels, channelId, memberAccess);
+  const { sharing, onlyYou } = useHeaderChatSharing(session, channelId);
+  // Until access is known, the plain people icon claims nothing.
+  const AccessIcon = sharing?.Icon ?? (onlyYou ? LockIcon : UsersIcon);
+  const reach =
+    sharing?.label ??
+    (onlyYou ? generalAccessOptions.private.label : undefined);
   return (
     <>
       {conversationName !== undefined ? (
@@ -533,6 +545,7 @@ export function ChannelMembersButton({
           name={conversationName}
           access={access}
           detail={owner && soloOwnerLabel(owner)}
+          sharing={sharing}
           aria-expanded={open}
           onClick={() => setOpen(true)}
         />
@@ -540,8 +553,16 @@ export function ChannelMembersButton({
         <IconButton
           ref={trigger}
           size="sm"
-          aria-label={owner ? `${label}, ${soloOwnerLabel(owner)}` : label}
-          title={owner ? soloOwnerLabel(owner) : label}
+          aria-label={[
+            label,
+            owner && soloOwnerLabel(owner),
+            reach?.toLowerCase(),
+          ]
+            .filter(Boolean)
+            .join(", ")}
+          title={[owner ? soloOwnerLabel(owner) : label, reach]
+            .filter(Boolean)
+            .join(" · ")}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen(true)}
@@ -549,7 +570,7 @@ export function ChannelMembersButton({
             owner ? (
               <SoloOwnerAvatar owner={owner} />
             ) : (
-              <UsersIcon size="1rem" aria-hidden="true" />
+              <AccessIcon size="1rem" aria-hidden="true" />
             )
           }
         />

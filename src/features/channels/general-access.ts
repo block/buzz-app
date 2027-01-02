@@ -18,6 +18,13 @@ export const generalAccessOptions = {
   },
 } as const;
 
+/** What an open conversation's marks say, in the words of the options above.
+ * Reading is all that is certain until the relay says how people join. */
+export const communityAccessLabel = (joinRole: Policy["joinRole"]) =>
+  joinRole === "member"
+    ? "Anyone in the community can participate"
+    : "Anyone in the community can view";
+
 export type GeneralAccess = keyof typeof generalAccessOptions;
 type Policy = Pick<ChannelDetailsDraft, "visibility" | "joinRole">;
 

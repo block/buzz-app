@@ -1026,11 +1026,16 @@ it("opens chat settings with the current visit after a thread move", async () =>
   );
 });
 
-it("describes a Solo row as Shared only when its Shared mark renders", () => {
-  fixture();
-  expect(screen.getByRole("button", { name: /^Planning/ })).not.toHaveAttribute(
-    "aria-describedby",
+it("describes a Solo row by who can see it only while its mark renders", () => {
+  const f = fixture();
+  const row = () => screen.getByRole("button", { name: /^Planning/ });
+  expect(row()).not.toHaveAttribute("aria-describedby");
+  f.roster((channels) =>
+    channels.map((channel) =>
+      channel.id === id ? { ...channel, visibility: "public" } : channel,
+    ),
   );
+  expect(row()).toHaveAccessibleDescription(/community/i);
 });
 
 it("shows plugin actions in the primary sidebar right-click menu", async () => {

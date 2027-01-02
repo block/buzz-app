@@ -5,10 +5,20 @@ import type { ComposerSession } from "../messages/composer-session";
 import type { Profile } from "../relay/contracts";
 import type { MentionRecipient } from "../messages/mention-draft";
 
+/** What a Solo chat's member is known to be. A loaded profile that isn't an
+ * agent's is a person's, even one without a name; without a profile there is
+ * no evidence either way. */
+export function soloMemberKind(
+  profile: Profile | undefined,
+  knownAgent: boolean,
+): "agent" | "person" | undefined {
+  if (knownAgent || profile?.isAgent) return "agent";
+  return profile && "person";
+}
+
 /** Whether a Solo chat has another person in it. Alone, the viewer addresses
- * agents and must tag one; once shared, people can talk without a tag. Only a
- * loaded, non-agent profile counts: a member still loading (or failing to)
- * keeps the tag requirement. */
+ * agents and must tag one; once shared, people can talk without a tag. A
+ * member still loading (or failing to) keeps the tag requirement. */
 export function soloHasPeople(
   members: readonly string[] | undefined,
   viewer: string | undefined,
@@ -18,9 +28,7 @@ export function soloHasPeople(
   return !!members?.some(
     (key) =>
       key !== viewer &&
-      !agents.has(key) &&
-      !!profiles.get(key) &&
-      !profiles.get(key)?.isAgent,
+      soloMemberKind(profiles.get(key), agents.has(key)) === "person",
   );
 }
 

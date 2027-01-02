@@ -1,4 +1,5 @@
 import { FadingLabel } from "./FadingLabel";
+import { RowEnd, type RowEndActions, rowEndHost } from "./RowEnd";
 import { sidebarHome } from "./sidebar-sections";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
 import {
@@ -54,7 +55,6 @@ export function ChannelSidebarRow({
   tooltip,
   tileDetail,
   badge,
-  working = false,
   ordinary = false,
   muted = false,
   dmVisualSpacing = false,
@@ -65,11 +65,11 @@ export function ChannelSidebarRow({
   held = false,
   presenceDescription,
   sharedDescription,
-  sharedAction,
+  mark,
   menuAction,
   rowActionKind,
+  rowEndActions = "shift",
   trailingActionCount,
-  swapBadgesOnAction = false,
   actionMenuOpen = false,
   onSelect,
   navigation,
@@ -91,9 +91,8 @@ export function ChannelSidebarRow({
   tooltip?: string | undefined;
   /** More of the tile's tooltip after its name, such as time left. */
   tileDetail?: ReactNode;
+  /** What is happening here now, at the row's end (see `RowEnd`). */
   badge?: ReactNode;
-  /** Agents are working here; the badge reserves its own trailing space. */
-  working?: boolean;
   /** Ordinary unread backlog emphasises the label. */
   ordinary?: boolean;
   muted?: boolean;
@@ -114,13 +113,14 @@ export function ChannelSidebarRow({
   held?: boolean | undefined;
   presenceDescription?: string | undefined;
   sharedDescription?: string | undefined;
-  sharedAction?: ReactNode;
+  /** What the conversation is, in the row's last spot (see `RowEnd`). */
+  mark?: ReactNode;
   menuAction?: ReactNode;
   rowActionKind?: "channel" | "solo" | "card" | undefined;
+  /** Whether the revealed controls move the badge over or take its place. */
+  rowEndActions?: RowEndActions | undefined;
   /** Number of compact trailing action buttons revealed on hover for `card` rows. */
   trailingActionCount?: number | undefined;
-  /** Hide badges in place when plugin row actions need the trailing space. */
-  swapBadgesOnAction?: boolean | undefined;
   actionMenuOpen?: boolean;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
@@ -368,7 +368,6 @@ export function ChannelSidebarRow({
       data-sidebar-row-id={rowIdentity?.sidebarRowId}
       data-sidebar-channel-id={rowIdentity?.sidebarChannelId}
       data-sidebar-target={rowIdentity?.sidebarTarget}
-      data-working={working || undefined}
       aria-current={rowSelected ? "page" : undefined}
       data-card-held={held || undefined}
       aria-describedby={describedBy}
@@ -413,16 +412,11 @@ export function ChannelSidebarRow({
         )
       }
       trailing={
-        badge &&
-        (tile ? (
-          // Inside the button, like a row's badges, so unread scans that
-          // resolve a marker to its row find it in either display.
-          <span className={styles.tileBadge}>{badge}</span>
-        ) : (
-          <span className={styles.badges} data-working={working || undefined}>
-            {badge}
-          </span>
-        ))
+        // Inside the button in either display, so unread scans that resolve a
+        // marker to its row find it.
+        tile
+          ? badge && <span className={styles.tileBadge}>{badge}</span>
+          : (badge || mark) && <RowEnd live={badge} mark={mark} />
       }
     />
   );
@@ -487,17 +481,14 @@ export function ChannelSidebarRow({
   return (
     <div
       ref={rowRef}
-      className={styles.row}
+      className={`${styles.row} ${rowEndHost}`}
       style={rowStyle}
       data-channel-sidebar-row=""
       data-ordinary={ordinary || undefined}
       data-selected={rowSelected || undefined}
       data-multiline={hasSubtitle || undefined}
-      data-working={working || undefined}
       data-row-action={rowActionKind}
-      data-card-plugin-actions={
-        rowActionKind === "card" && swapBadgesOnAction ? "" : undefined
-      }
+      data-row-end-actions={rowActionKind && rowEndActions}
       data-action-menu-open={actionMenuOpen || undefined}
       onPointerEnter={rowButtonsLent ? refresh : undefined}
       {...trackRowFocus}
@@ -527,8 +518,6 @@ export function ChannelSidebarRow({
           ))}
         </div>
       )}
-      {sharedAction}
-
       {menuAction}
       {channel.channelType === "dm" && onHideDm && (
         <span className={`${styles.more} ${styles.remove}`}>

@@ -16,6 +16,7 @@ import { createRelaySession } from "../../features/relay/session";
 import {
   keypair,
   metadata,
+  ownedProfile,
   profile,
   signed,
 } from "../../features/relay/testing";
@@ -25,12 +26,16 @@ import { createNavigationController } from "../../features/navigation/controller
 import { createMemoryHistory } from "../../features/navigation/history";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { matchesEvent } from "../../features/relay/projection";
-import type { RelayEvent } from "../../features/relay/events";
+import { eventDto, type RelayEvent } from "../../features/relay/events";
 import { PublishRejected } from "../../features/relay/outbox";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
-import { ChannelMembersDialog } from "./ChannelMembersDialog";
+import {
+  ChannelMembersButton,
+  ChannelMembersDialog,
+} from "./ChannelMembersDialog";
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { RelaySession } from "../../features/relay/session";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   formatPublicKey,
   publicKeyLabels,
@@ -355,6 +360,7 @@ function fixture(
     owner.session.channels.list().channels.find((item) => item.id === source);
   return {
     session,
+    profiles,
     placement,
     failDetails(value: boolean) {
       failDetails = value;
@@ -1278,7 +1284,6 @@ it("leaves agents to mentions and shares a view-only link without enrolling or w
   expect(t.published.map((event) => event.kind)).toEqual([9]);
   expect(t.members.get(source)).not.toContain(bot.pubkey);
   expect(t.published[0]?.tags.some(([name]) => name === "p")).toBe(false);
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
 });
 
 it("shows loading and failed current access with refresh, never an empty roster", async () => {
@@ -1397,9 +1402,12 @@ it("groups agents and people by role while only verified additional humans mark 
 
 it("shows Shared on cold render from verified members and cached human evidence without administration demand", async () => {
   const t = fixture();
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  // A person counts even before they have chosen a name.
+  const guest = keypair();
+  t.addProfile(guest, "");
+  t.members.set(source, [t.viewer.pubkey, guest.pubkey]);
   await t.ready();
-  await t.session.profiles.ensure([t.aria.pubkey], "foreground");
+  await t.session.profiles.ensure([guest.pubkey], "foreground");
   const channel = t.channel();
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",
@@ -1416,12 +1424,121 @@ it("shows Shared on cold render from verified members and cached human evidence 
   );
   expect(
     screen.getByRole("button", { name: "Row" }),
-  ).toHaveAccessibleDescription("Shared");
+  ).toHaveAccessibleDescription(/people/i);
   expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /shared/i })).toBeNull();
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",
   );
+});
+
+/** A chat's row mark and its split-view access button, from one summary. */
+function sharingView(session: RelaySession, channel: ChannelSummary) {
+  const list = { ...session.channels.list(), channels: [channel] };
+  const view = {
+    ...session,
+    channels: { ...session.channels, list: () => list },
+  };
+  return (
+    <>
+      <button type="button" aria-describedby={soloSharedMarkId(channel.id)}>
+        Row
+      </button>
+      <ChatSharedMark session={view} channel={channel} />
+      <ChannelMembersButton
+        session={view}
+        channelId={channel.id}
+        label="Share access"
+      />
+    </>
+  );
+}
+
+it("says the community can see an open chat, even with people in it or from cache", async () => {
+  const t = fixture(true, { visibility: "public", joinRole: "guest" });
+  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  await t.ready();
+  await t.session.profiles.ensure([t.aria.pubkey], "foreground");
+  const channel = t.channel();
+  if (!channel) throw new Error("Chat not loaded");
+  const view = render(sharingView(t.session, channel));
+  const row = screen.getByRole("button", { name: "Row" });
+  expect(row).toHaveAccessibleDescription(/community/i);
+  expect(row).not.toHaveAccessibleDescription(/people/i);
+  expect(
+    screen.getByRole("button", { name: /^Share access.*community/ }),
+  ).toBeVisible();
+  const mark = document.querySelector("[data-solo-shared]");
+  if (!mark) throw new Error("Expected a sharing mark");
+  await userEvent.hover(mark);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(/community/i);
+  view.rerender(
+    sharingView(t.session, { ...channel, cached: true, metadataCached: true }),
+  );
+  expect(row).toHaveAccessibleDescription(/community/i);
+  // Joining is claimed only once it is known.
+  for (const [joinRole, reach] of [
+    ["guest", /view/],
+    [undefined, /view/],
+    ["member", /participate/],
+  ] as const) {
+    view.rerender(sharingView(t.session, { ...channel, joinRole }));
+    expect(row).toHaveAccessibleDescription(reach);
+    expect(
+      screen.getByRole("button", { name: /^Share access/ }),
+    ).toHaveAccessibleName(reach);
+  }
+});
+
+it.each<[string, (stranger: string) => Partial<ChannelSummary>]>([
+  ["is unconfirmed", () => ({ visibility: "public", metadataPending: true })],
+  ["is unknown", () => ({ visibility: undefined })],
+  // A dropped connection leaves a current roster beside a saved visibility.
+  ["was saved before a reconnect", () => ({ metadataCached: true })],
+  ["has only a cached roster", () => ({ cached: true })],
+  [
+    "includes someone not identified yet",
+    (stranger) => ({ members: [stranger] }),
+  ],
+])("claims neither shared nor private while access %s", async (_, change) => {
+  const t = fixture(true);
+  await t.ready();
+  const channel = t.channel();
+  if (!channel) throw new Error("Chat not loaded");
+  const view = render(sharingView(t.session, channel));
+  expect(
+    screen.getByRole("button", { name: /^Share access.*private/ }),
+  ).toBeVisible();
+  view.rerender(
+    sharingView(t.session, { ...channel, ...change(keypair().pubkey) }),
+  );
+  expect(screen.getByRole("button", { name: "Share access" })).toBeVisible();
+  expect(document.querySelector("[data-solo-shared]")).toBeNull();
+});
+
+it("calls a chat private only when every agent in it answers to the viewer", async () => {
+  const t = fixture(true);
+  const [mine, theirs, other] = [keypair(), keypair(), keypair()];
+  t.profiles.push(
+    eventDto(await ownedProfile(mine, t.viewer, "Mine")),
+    eventDto(await ownedProfile(theirs, other, "Theirs")),
+  );
+  t.members.set(source, [t.viewer.pubkey, mine.pubkey]);
+  await t.ready();
+  await t.session.profiles.ensure([mine.pubkey, theirs.pubkey], "foreground");
+  const channel = t.channel();
+  if (!channel) throw new Error("Chat not loaded");
+  const view = render(sharingView(t.session, channel));
+  expect(
+    await screen.findByRole("button", { name: /^Share access.*private/ }),
+  ).toBeVisible();
+  view.rerender(
+    sharingView(t.session, {
+      ...channel,
+      members: [t.viewer.pubkey, mine.pubkey, theirs.pubkey],
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Share access" })).toBeVisible();
 });
 
 it("offers matching people and channels as labelled results without public keys", async () => {

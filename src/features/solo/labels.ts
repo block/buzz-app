@@ -51,6 +51,32 @@ export function ownSolo(
   );
 }
 
+/** Who is in the listed private Solo chats. Their rows say whether a chat is
+ * shared with people, so a list needs these profiles before a chat is opened.
+ * An open chat's row says the community can see it, whoever is in it.
+ * Callers keep only so many, so the smallest chats come first: a crowded one
+ * then runs short itself instead of making the others look private. */
+export function privateSoloMembers(
+  channels: readonly ChannelSummary[],
+): string[] {
+  const chats = channels
+    .filter(
+      (channel) =>
+        channel.channelType === "solo" &&
+        channel.visibility === "private" &&
+        !channel.cached &&
+        !channel.archived &&
+        !channel.hidden,
+    )
+    .map(({ id, members = [] }) => ({ id, members }))
+    .sort(
+      (a, b) =>
+        a.members.length - b.members.length ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+  return [...new Set(chats.flatMap((chat) => chat.members))];
+}
+
 export function soloChatLinkName(channel: { id: string; name: string }) {
   // Unnamed chats still carry their starting title from the first prompt.
   return channel.name.trim() || channel.id.slice(0, 8);

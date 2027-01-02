@@ -1,0 +1,225 @@
+/* The end of a sidebar row. Every row that ends in status or revealed controls
+   uses these rules, so they agree on who shows, who yields and where:
+
+   - A mark keeps the last spot. It never hides or moves, so who can see a
+     chat stays in view. The revealed controls sit just before it.
+   - Without a mark, the revealed controls take the last spot.
+   - Live status (working, clock, unread) moves over beside the revealed
+     controls. A plugin's own actions take the place of its trailing text.
+   - Working agents always show. In a tight row the title shortens, and the
+     clock and trailing text drop out.
+
+   The row works out its state once and publishes it as properties. Its parts
+   only read them, so hover never needs a layout pass. */
+.host {
+  /* One 1rem glyph and the gap before it: a mark's room, or the menu's. */
+  --row-end-spot: calc(1rem + var(--space-2));
+  /* Room the revealed controls take from the title and live status. */
+  --row-action-reserve: 0px;
+  /* A mark's room, after the revealed controls. */
+  --row-end-mark-room: 0px;
+  /* The gap before live status that the title takes back in a tight row. */
+  --row-end-title-gap: 0px;
+  /* The gap after a plugin's trailing text, beside a mark. */
+  --row-end-text-gap: 0px;
+}
+.end,
+.live {
+  display: inline-flex;
+  align-items: center;
+}
+.live {
+  gap: var(--space-2);
+  margin-inline: calc(-1 * var(--row-end-title-gap)) var(--row-end-text-gap);
+}
+.mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-subtle);
+}
+.host:has([data-row-end-mark]) {
+  --row-end-mark-room: var(--row-end-spot);
+}
+/* The first control's box overhangs its glyph on both sides; each one after it
+   adds a whole box. */
+.host[data-row-end-actions] {
+  --row-action-reserve: calc(
+    var(--row-end-spot) +
+    (var(--card-action-count, 1) - 1) *
+    var(--sidebar-row-action-size)
+  );
+}
+/* Beside a mark, each drawn status carries the gap after it, so the dot drops
+   its own gap before. Unread that is only spoken takes none. The text's gap
+   sits outside its box, so live status can move by its own width. */
+.end:has(> .mark) > .live:has(> [data-card-row-trailing]) {
+  --row-end-text-gap: var(--space-2);
+}
+.end:has(> .mark)
+  .live
+  > :last-child
+  :is([data-channel-working], [data-channel-temporary]) {
+  margin-inline-end: var(--space-2);
+}
+.end:has(> .mark) .live > :last-child [data-row-end-dot] {
+  margin-inline: 0 var(--space-2);
+}
+.host [data-row-end-action] {
+  flex-shrink: 0;
+}
+/* One menu button, or a group of them. */
+.host button[data-row-end-action],
+.host [data-row-end-action] button {
+  width: var(--sidebar-row-action-size);
+  height: var(--sidebar-row-action-size);
+  min-height: 0;
+}
+/* Large text in a narrow list. Beside a mark or working agents there is no room
+   for the clock or text, so they are only spoken, and the title gives up its
+   last few characters. Written out because @apply would run this file through
+   Tailwind's optimizer, which lists the :has() rules together again. */
+@container (width <= 9.5rem) {
+  .host:has([data-row-end-mark]) {
+    --row-end-title-floor: 0px;
+  }
+  .host:has([data-channel-working]) {
+    --row-end-title-floor: 0px;
+  }
+  .host:has([data-row-end-mark]):has([data-channel-working]) {
+    /* The badge's own padding parts it from the title. */
+    --row-end-title-gap: calc(var(--space-1) + var(--space-half));
+  }
+  .end:has(> .mark) > .live [data-channel-temporary] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .end:has(> .mark) > .live > [data-card-row-trailing] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .live:has([data-channel-working]) > [data-card-row-trailing] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .host[data-row-end-actions] {
+    --row-end-clip-by: calc(
+      var(--row-action-reserve) +
+      var(--row-end-title-gap)
+    );
+    --row-end-clip-to: inset(0 var(--row-end-clip-by) 0 0);
+    --row-end-shift-to: translateX(calc(-1 * var(--row-action-reserve)));
+    --row-end-status-to: translateX(0);
+    --row-end-text-to: 1;
+    --row-end-hold: var(--sidebar-action-hover-duration, 0s);
+  }
+  .host[data-row-end-actions]:where(:dir(rtl)) {
+    --row-end-clip-to: inset(0 0 0 var(--row-end-clip-by));
+    --row-end-shift-to: translateX(var(--row-action-reserve));
+  }
+  /* The text fades where it is. Moving live status past the text and back by its
+     own width puts it beside the controls, however long the text is. */
+  .host[data-row-end-actions="swap"] {
+    --row-end-shift-to: translateX(100%);
+    --row-end-status-to: translateX(calc(-100% - var(--row-action-reserve)));
+    --row-end-text-to: 0;
+  }
+  .host[data-row-end-actions="swap"]:dir(rtl) {
+    --row-end-shift-to: translateX(-100%);
+    --row-end-status-to: translateX(calc(100% + var(--row-action-reserve)));
+  }
+
+  /* Revealed. Two rules with the same declarations: the build wraps a list of
+     :has() selectors in :is(), and WebKit then restyles the whole document. */
+  .host[data-row-end-actions]:is(:hover, [data-action-menu-open]) {
+    --row-end-clip: var(--row-end-clip-to);
+    --row-end-shift: var(--row-end-shift-to);
+    --row-end-status: var(--row-end-status-to);
+    --row-end-text: var(--row-end-text-to);
+    --row-end-action: 1;
+    --row-end-action-events: auto;
+    --row-end-hold: 0s;
+  }
+  html[data-keyboard-navigation]
+    .host[data-row-end-actions]:has(:focus-visible) {
+    --row-end-clip: var(--row-end-clip-to);
+    --row-end-shift: var(--row-end-shift-to);
+    --row-end-status: var(--row-end-status-to);
+    --row-end-text: var(--row-end-text-to);
+    --row-end-action: 1;
+    --row-end-action-events: auto;
+    --row-end-hold: 0s;
+  }
+
+  .host [data-row-end-action] {
+    position: absolute;
+    inset-inline-end: calc(
+      var(--sidebar-row-action-end) +
+      var(--row-end-mark-room)
+    );
+    opacity: var(--row-end-action, 0);
+    pointer-events: var(--row-end-action-events, none);
+    /* Reveal at once; fade out, and let the rest return after the fade. */
+    transition: opacity var(--row-end-hold, 0s) var(--easing-state);
+  }
+  .host .live {
+    transform: var(--row-end-shift, translateX(0));
+    transition: transform var(--row-end-hold, 0s) step-end;
+  }
+  .host .live > [data-channel-indicators] {
+    transform: var(--row-end-status, translateX(0));
+    transition: transform var(--row-end-hold, 0s) step-end;
+  }
+  .host .live > [data-card-row-trailing] {
+    opacity: var(--row-end-text, 1);
+    transition: opacity 0s var(--row-end-hold, 0s);
+  }
+  /* Text that moves over in a narrow list would reach the row's icon. */
+  @container (width <= 9.5rem) {
+    .host .live > [data-card-row-trailing] {
+      opacity: calc(1 - var(--row-end-action, 0));
+    }
+  }
+  /* Clip the title under the controls. */
+  .host
+  /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */ :global(
+    .navigation-item-label
+  ) {
+    clip-path: var(--row-end-clip, none);
+    transition: clip-path var(--row-end-hold, 0s) step-end allow-discrete;
+  }
+}
+
+/* Without hover the controls always show. In a plain row they follow it; beside
+   a mark they keep the same order, so the title and live status end first. */
+@media not all and (hover: hover) and (pointer: fine) {
+  .host:has([data-row-end-mark]) [data-row-end-action] {
+    position: absolute;
+    inset-inline-end: calc(
+      var(--sidebar-row-action-end) +
+      var(--row-end-mark-room)
+    );
+    /* The inset already holds the row's own spacing. */
+    margin-inline-end: 0;
+  }
+  .end:has(> .mark) > .live {
+    margin-inline-end: calc(
+      var(--row-action-reserve) +
+      var(--row-end-text-gap)
+    );
+  }
+}

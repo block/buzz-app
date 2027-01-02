@@ -1889,9 +1889,12 @@ icon and avatar, presence, live title (including Solo inline rename), muted
 `subtitle` preview line, unread, mention and working-agent indicators, hover
 activity popover, and the native context and overflow row menu (including
 other plugins' `sidebarRows.menuItems`, without running `sidebarRows.render`).
-`trailing` text and native indicators appear in the trailing slot at rest and
-swap for revealed hover or focus `actions` (each an icon button that either
-runs `onSelect` or opens a dropdown `menu`) beside the native overflow menu.
+`trailing` text and native indicators appear in the trailing slot at rest. On
+hover or focus, the text swaps for revealed `actions` (each an icon button that
+either runs `onSelect` or opens a dropdown `menu`) beside the native overflow
+menu, and the indicators move over beside them. Without `actions`, both move
+over for the overflow menu instead. A Solo chat's sharing icon keeps the last
+spot in both cases.
 A whole-channel row may set `open: { threadRootId?, messageId? }` to open a
 specific thread or message within `channelId` on click; the row still stays
 selected whenever `channelId` is open, and its menu includes an **Open

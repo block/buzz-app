@@ -38,7 +38,12 @@ import { UnreadBadge } from "./UnreadBadge";
 import { useUnreadChannelIds } from "./useSidebarFilters";
 import { compareRecent } from "./sidebar-sections";
 import { SoloWorkspaces, type ChatListItem } from "./SoloWorkspaces";
-import { soloSharedMarkId, useSharedWithPeople } from "./ChatSharedMark";
+import {
+  ChatSharedMark,
+  soloSharedMarkId,
+  useChatSharing,
+} from "./ChatSharedMark";
+import { RowEnd } from "./RowEnd";
 import { useChannelList } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelSummary } from "../../features/relay/contracts";
@@ -619,8 +624,8 @@ function SoloConversationRow({
     id,
     working,
   );
-  // Describe only by a mark that renders, using the same Shared evidence.
-  const shared = useSharedWithPeople(session, channel);
+  // Describe only by a mark that renders, using the same evidence.
+  const shared = useChatSharing(session, channel);
   return (
     <ChannelActivityPopover
       session={session}
@@ -668,17 +673,22 @@ function SoloConversationRow({
             </span>
           }
           trailing={
-            <span
-              className={channelStyles.indicatorStack}
-              data-solo-working-indicator=""
-            >
-              <WorkingAgentsBadge
-                agents={agents}
-                profiles={agentProfiles}
-                channelName={title}
-                waiting={waiting}
-              />
-            </span>
+            <RowEnd
+              live={
+                <span
+                  className={channelStyles.indicatorRow}
+                  data-solo-working-indicator=""
+                >
+                  <WorkingAgentsBadge
+                    agents={agents}
+                    profiles={agentProfiles}
+                    channelName={title}
+                    waiting={waiting}
+                  />
+                </span>
+              }
+              mark={<ChatSharedMark session={session} channel={channel} />}
+            />
           }
         />
       }

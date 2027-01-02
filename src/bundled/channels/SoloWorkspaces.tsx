@@ -16,7 +16,7 @@ import { sidebarDropRowKinds } from "./sidebar-sections";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
-import { ChatSharedMark } from "./ChatSharedMark";
+import { type RowEndActions, rowEndHost } from "./RowEnd";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
 import { SoloChatName } from "./SoloChatName";
 import { canEditLifetime } from "../../features/solo/Lifetime";
@@ -787,7 +787,7 @@ export function SoloWorkspaces({
               key={draft.id}
               id={`new-chat-draft:${draft.id}`}
               title="New chat"
-              className={styles.organizedRow}
+              className={`${styles.organizedRow} ${rowEndHost}`}
               content={null}
               enabled={false}
             >
@@ -1269,8 +1269,7 @@ const SoloChatEntry = memo(function SoloChatEntry({
     <ChatActionsMenu
       id={id}
       title={title}
-      indicator={<ChatSharedMark session={session} channel={channel} />}
-      className={styles.organizedRow}
+      className={`${styles.organizedRow} ${rowEndHost}`}
       content={
         channel && (
           <>
@@ -1445,7 +1444,6 @@ function ChatActionsMenu({
   className,
   children,
   content,
-  indicator,
   enabled = true,
   independentControls = false,
 }: {
@@ -1458,11 +1456,11 @@ function ChatActionsMenu({
   content:
     | ReactNode
     | ((trigger: RefObject<HTMLButtonElement | null>) => ReactNode);
-  indicator?: ReactNode;
   enabled?: boolean;
   independentControls?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement>();
   const trigger = useRef<HTMLButtonElement>(null);
   const menuContent =
@@ -1481,17 +1479,17 @@ function ChatActionsMenu({
         {typeof children === "function" ? children(null) : children}
       </div>
     );
+  // A heading reveals its own actions; a row's end reveals this one.
+  const inRow = typeof children !== "function";
   const overflow = (
-    <MenuRoot>
+    <MenuRoot open={overflowOpen} onOpenChange={setOverflowOpen}>
       <MenuTrigger
         ref={trigger}
         render={(props) => (
           <IconButton
             {...props}
-            // A heading reveals its own actions; rows reveal theirs here.
-            data-solo-row-action={
-              typeof children === "function" ? undefined : ""
-            }
+            data-solo-row-action={inRow ? "" : undefined}
+            data-row-end-action={inRow ? "" : undefined}
             variant="bare"
             size="compact"
             aria-label={`Actions for ${title}`}
@@ -1518,7 +1516,16 @@ function ChatActionsMenu({
       }}
     >
       <ContextMenuTrigger
-        render={<div className={className} data-solo-menu-id={id} />}
+        render={
+          <div
+            className={className}
+            data-solo-menu-id={id}
+            data-row-end-actions={
+              inRow ? ("shift" satisfies RowEndActions) : undefined
+            }
+            data-action-menu-open={(inRow && overflowOpen) || undefined}
+          />
+        }
         onContextMenu={(event) => {
           if (independentControls && !ownsContextTarget(event))
             event.preventBaseUIHandler();
@@ -1545,7 +1552,6 @@ function ChatActionsMenu({
         ) : (
           <>
             {children}
-            {indicator}
             {overflow}
           </>
         )}
